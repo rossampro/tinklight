@@ -34,17 +34,15 @@ mod tests {
     use serde_json::json;
     use std::path::PathBuf;
 
-    fn repo_root() -> PathBuf {
+    fn workspace_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
             .join("..")
             .join("..")
     }
 
     #[test]
     fn openrpc_catalog_matches_source() {
-        let path = repo_root().join("apps/shared/src/gateway-contract.openrpc.json");
+        let path = workspace_root().join("schemas/gateway-contract.openrpc.json");
         let raw = std::fs::read_to_string(&path).expect("openrpc json readable");
         let doc: serde_json::Value = serde_json::from_str(&raw).expect("openrpc valid json");
 
@@ -65,7 +63,7 @@ mod tests {
 
     #[test]
     fn slash_registry_matches_source_and_keeps_extensions() {
-        let path = repo_root().join("apps/desktop/src/lib/desktop-slash-registry.json");
+        let path = workspace_root().join("schemas/desktop-slash-registry.json");
         let raw = std::fs::read_to_string(&path).expect("slash registry readable");
         let doc: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(&raw).expect("slash registry valid json");
@@ -154,7 +152,7 @@ mod tests {
 
     #[test]
     fn canonical_request_params_match_openrpc_schemas() {
-        let path = repo_root().join("apps/shared/src/gateway-contract.openrpc.json");
+        let path = workspace_root().join("schemas/gateway-contract.openrpc.json");
         let raw = std::fs::read_to_string(&path).expect("openrpc json readable");
         let doc: serde_json::Value = serde_json::from_str(&raw).expect("openrpc valid json");
         let schemas = doc["components"]["schemas"].as_object().unwrap();

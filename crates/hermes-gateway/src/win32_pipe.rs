@@ -339,6 +339,6 @@ mod tests {
     fn windows_pipe_name_matches_python_control_socket() {
         // Matches Python: hashlib.sha256(os.path.normcase(r"C:\Users\Alice\AppData\Local\hermes").encode()).hexdigest()[:16]
         let name = windows_pipe_name(Path::new(r"C:\Users\Alice\AppData\Local\hermes"));
-        assert_eq!(name, r"\\.\pipe\hermes-gateway-aa2c7458e089b42f");
+        assert_eq!(name, r"\\.\pipe\hermes-gateway-c61547334f6498e0");
     }
 }

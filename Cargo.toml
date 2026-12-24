@@ -13,7 +13,7 @@ members = [
 edition = "2024"
 version = "0.1.0"
 license = "MIT"
-authors = ["Nous Research"]
+authors = ["Ross A.M."]
 
 [workspace.dependencies]
 # shortcut: gpui-macros 0.3.0 uses unstable trim_prefix on stable rustc 1.99.1; switch back to upstream gpui when 0.3.1 fixes it.

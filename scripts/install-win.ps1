@@ -3,8 +3,8 @@
 
 $ErrorActionPreference = "Stop"
 
-$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..\..")
-$SrcExe = Join-Path $RepoRoot "apps\desktop-rs\target\release\hermes-desktop-rs.exe"
+$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+$SrcExe = Join-Path $RepoRoot "target\release\hermes-desktop-rs.exe"
 if (-not (Test-Path $SrcExe)) {
     throw "Release binary not found at $SrcExe. Run cargo build --release -p hermes-desktop first."
 }

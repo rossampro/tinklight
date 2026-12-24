@@ -147,10 +147,10 @@ mod tests {
             None,
             Some("-canary"),
             None,
-            Some(Path::new("/home/ross")),
+            Some(Path::new("/home/alice")),
             false,
         );
-        assert_eq!(resolved, PathBuf::from("/home/ross").join(".hermes-canary"));
+        assert_eq!(resolved, PathBuf::from("/home/alice").join(".hermes-canary"));
     }
 
     #[test]
