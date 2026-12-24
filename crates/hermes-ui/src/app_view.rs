@@ -1,0 +1,1950 @@
+use std::time::Duration;
+
+use gpui::{
+    Context, Entity, FocusHandle, FollowMode, KeyDownEvent, ListAlignment, ListState, ScrollHandle,
+    Window, div, prelude::*, px,
+};
+use hermes_gateway::{ConnectionKind, SavedConnection};
+use hermes_host::{EmbeddedWebView, NativePtyManager};
+use hermes_protocol::{
+    DesktopActionId, DesktopCommandSurface, DesktopPickerId, GatewayEvent, canonical_slash_name,
+    fuzzy_rank, lookup_command_surface,
+};
+use hermes_theme::{FONT_BODY, TITLEBAR_HEIGHT, to_hsla};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::bridge::{AppCommand, GatewayUiUpdate};
+use crate::chat_views::{render_composer, render_server_requests, render_transcript};
+use crate::overlays::{PaletteCmd, palette_items, render_overlay, render_status_banner};
+use crate::pages::render_page;
+use crate::primitives::{TextInput, TextInputAction, extract_remote_image_urls};
+use crate::right_sidebar::render_right_sidebar;
+use crate::shell_nav::render_global_nav;
+use crate::shell_sidebar::render_sidebar;
+use crate::shell_statusbar::{STATUSBAR_HEIGHT, render_status_bar};
+use crate::shell_titlebar::render_titlebar;
+use crate::state::{
+    ActiveOverlay, ActivePage, AppState, ChatMessage, ConnectionBanner, RightPaneTab, SessionKey,
+};
+
+pub struct HermesAppView {
+    pub state: AppState,
+    pub transcript_list: ListState,
+    pub palette_scroll: ScrollHandle,
+    pub model_scroll: ScrollHandle,
+    pub sidebar_scroll: ScrollHandle,
+    pub files_scroll: ScrollHandle,
+    pub review_scroll: ScrollHandle,
+    pub page_scroll: ScrollHandle,
+    pub composer_input: Entity<TextInput>,
+    pub search_input: Entity<TextInput>,
+    pub palette_input: Entity<TextInput>,
+    pub model_input: Entity<TextInput>,
+    pub find_input: Entity<TextInput>,
+    pub secret_input: Entity<TextInput>,
+    pub commit_input: Entity<TextInput>,
+    pub preview_url_input: Entity<TextInput>,
+    pub conn_url_input: Entity<TextInput>,
+    pub conn_token_input: Entity<TextInput>,
+    pub bot_name_input: Entity<TextInput>,
+    pub bot_title_input: Entity<TextInput>,
+    pub bot_desc_input: Entity<TextInput>,
+    pub bot_soul_input: Entity<TextInput>,
+    pub group_name_input: Entity<TextInput>,
+    pub group_msg_input: Entity<TextInput>,
+    pub kanban_title_input: Entity<TextInput>,
+    pub skills_filter_input: Entity<TextInput>,
+    pub cron_name_input: Entity<TextInput>,
+    pub cron_sched_input: Entity<TextInput>,
+    pub cron_prompt_input: Entity<TextInput>,
+    pub provider_key_input: Entity<TextInput>,
+    pub subagent_steer_input: Entity<TextInput>,
+    pub steering_subagent_id: Option<String>,
+    pub rename_input: Entity<TextInput>,
+    pub select_msg_input: Entity<TextInput>,
+    pub terminal_focus: FocusHandle,
+    pub pty: NativePtyManager,
+    pub webview: Option<EmbeddedWebView>,
+    pub cmd_tx: UnboundedSender<AppCommand>,
+    pub main_hwnd: isize,
+    pty_polling: bool,
+    composer_dragging: bool,
+    last_viewport: Option<(u32, u32, bool)>,
+    last_synced_key: Option<SessionKey>,
+}
+
+impl HermesAppView {
+    pub fn new(
+        cx: &mut Context<Self>,
+        state: AppState,
+        cmd_tx: UnboundedSender<AppCommand>,
+    ) -> Self {
+        let composer_input = cx
+            .new(|cx| TextInput::new(cx, "Message Hermes, or type / for commands…", true, false));
+        let search_input = cx.new(|cx| TextInput::new(cx, "Filter chats…", false, false));
+        let palette_input = cx.new(|cx| TextInput::new(cx, "Type a command…", false, false));
+        let model_input = cx.new(|cx| TextInput::new(cx, "Filter models…", false, false));
+        let find_input = cx.new(|cx| TextInput::new(cx, "Find in transcript…", false, false));
+        let secret_input = cx.new(|cx| TextInput::new(cx, "Enter value…", false, true));
+        let commit_input = cx.new(|cx| TextInput::new(cx, "Commit message…", false, false));
+        let preview_url_input =
+            cx.new(|cx| TextInput::new(cx, "https:// or http://127.0.0.1:…", false, false));
+        let conn_url_input =
+            cx.new(|cx| TextInput::new(cx, "wss://host/api/ws", false, false));
+        let conn_token_input =
+            cx.new(|cx| TextInput::new(cx, "Bearer token (optional)", false, true));
+        let bot_name_input = cx.new(|cx| TextInput::new(cx, "Bot slug (e.g. research-bot)", false, false));
+        let bot_title_input = cx.new(|cx| TextInput::new(cx, "Display title…", false, false));
+        let bot_desc_input = cx.new(|cx| TextInput::new(cx, "Short description…", false, false));
+        let bot_soul_input = cx.new(|cx| TextInput::new(cx, "SOUL.md instructions…", true, false));
+        let group_name_input = cx.new(|cx| TextInput::new(cx, "New room name…", false, false));
+        let group_msg_input = cx.new(|cx| TextInput::new(cx, "Message the room…", true, false));
+        let kanban_title_input = cx.new(|cx| TextInput::new(cx, "New task title…", false, false));
+        let skills_filter_input = cx.new(|cx| TextInput::new(cx, "Filter skills…", false, false));
+        let cron_name_input = cx.new(|cx| TextInput::new(cx, "Routine name…", false, false));
+        let cron_sched_input = cx.new(|cx| TextInput::new(cx, "Schedule (e.g. 0 9 * * *)", false, false));
+        let cron_prompt_input = cx.new(|cx| TextInput::new(cx, "Prompt to run…", false, false));
+        let provider_key_input = cx.new(|cx| TextInput::new(cx, "Paste API key (sk-…)", false, true));
+        let subagent_steer_input = cx.new(|cx| TextInput::new(cx, "Steer sub-agent…", false, false));
+        let rename_input = cx.new(|cx| TextInput::new(cx, "Session name…", false, false));
+        let select_msg_input = cx.new(|cx| {
+            let mut inp = TextInput::new(cx, "", true, false);
+            inp.read_only = true;
+            inp
+        });
+        let terminal_focus = cx.focus_handle();
+
+        cx.subscribe(&skills_filter_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Changed(q) = action {
+                this.state.skills_filter = q.clone();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&group_msg_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Submit(text) = action
+                && let Some(rid) = this.state.active_group_id.clone()
+                && !text.trim().is_empty()
+            {
+                let trimmed = text.trim().to_string();
+                this.group_msg_input.update(cx, |i, cx| i.clear(cx));
+                let _ = this.cmd_tx.send(AppCommand::SendGroupMessage {
+                    room_id: rid,
+                    text: trimmed,
+                });
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&kanban_title_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Submit(text) = action
+                && !text.trim().is_empty()
+            {
+                let title = text.trim().to_string();
+                let assignee = (!this.state.kanban_assignee.is_empty())
+                    .then(|| this.state.kanban_assignee.clone());
+                let board = this.state.kanban_slug.clone();
+                this.kanban_title_input.update(cx, |i, cx| i.clear(cx));
+                let _ = this.cmd_tx.send(AppCommand::CreateKanbanTask {
+                    board,
+                    title,
+                    assignee,
+                    status: "todo".to_string(),
+                });
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let transcript_list = ListState::new(0, ListAlignment::Bottom, px(300.0));
+        transcript_list.set_follow_mode(FollowMode::Tail);
+
+        cx.subscribe(&composer_input, |this, _, action: &TextInputAction, cx| {
+            match action {
+                TextInputAction::Submit(text) => this.submit_text(text.clone(), cx),
+                TextInputAction::Escape => {
+                    if this.state.overlay != ActiveOverlay::None {
+                        this.state.overlay = ActiveOverlay::None;
+                        cx.notify();
+                    }
+                }
+                TextInputAction::Changed(text) => {
+                    if let Some(sid) = this.state.active_session_id().map(ToString::to_string) {
+                        if text.is_empty() {
+                            this.state.drafts.remove(&sid);
+                        } else {
+                            this.state.drafts.insert(sid, text.clone());
+                        }
+                    }
+                    this.state.slash_selected = 0;
+                    cx.notify();
+                }
+                TextInputAction::Up => {
+                    let cur = this.composer_input.read(cx).text.clone();
+                    if cur.starts_with('/') && !cur.contains(' ') {
+                        this.state.slash_selected = this.state.slash_selected.saturating_sub(1);
+                        cx.notify();
+                    } else if !this.state.prompt_history.is_empty() {
+                        let idx = match this.state.history_cursor {
+                            Some(i) => i.saturating_sub(1),
+                            None => this.state.prompt_history.len() - 1,
+                        };
+                        this.state.history_cursor = Some(idx);
+                        let recalled = this.state.prompt_history[idx].clone();
+                        this.composer_input
+                            .update(cx, |inp, cx| inp.set_text(recalled, cx));
+                    }
+                }
+                TextInputAction::Down => {
+                    let cur = this.composer_input.read(cx).text.clone();
+                    if cur.starts_with('/') && !cur.contains(' ') {
+                        this.state.slash_selected = this.state.slash_selected.saturating_add(1);
+                        cx.notify();
+                    }
+                }
+                TextInputAction::Tab => {
+                    let cur = this.composer_input.read(cx).text.clone();
+                    if cur.starts_with('/') && !cur.contains(' ') {
+                        let q = cur.trim_start_matches('/');
+                        let ranked = fuzzy_rank(q, &this.state.slash_suggestions, |s| &s.name);
+                        if !ranked.is_empty() {
+                            let idx = this.state.slash_selected.min(ranked.len() - 1);
+                            let picked =
+                                format!("{} ", this.state.slash_suggestions[ranked[idx].0].name);
+                            this.composer_input
+                                .update(cx, |inp, cx| inp.set_text(picked, cx));
+                        }
+                    }
+                }
+                TextInputAction::PasteImage { bytes, ext } => {
+                    let count = this.state.attached_files.len() + 1;
+                    this.state
+                        .attached_files
+                        .push(crate::bridge::PendingAttachment::PastedImage {
+                            name: format!("pasted-{count}.{ext}"),
+                            ext: ext.clone(),
+                            bytes: bytes.clone(),
+                        });
+                    cx.notify();
+                }
+                TextInputAction::PasteFiles(paths) => {
+                    for p in paths {
+                        this.state
+                            .attached_files
+                            .push(crate::bridge::PendingAttachment::FilePath(p.clone()));
+                    }
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+
+        cx.subscribe(&search_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Changed(q) = action {
+                this.state.sidebar_filter = q.clone();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&palette_input, |this, _, action: &TextInputAction, cx| {
+            match action {
+                TextInputAction::Escape => {
+                    this.state.overlay = ActiveOverlay::None;
+                    cx.notify();
+                }
+                TextInputAction::Changed(_) => {
+                    this.state.overlay_selected = 0;
+                    this.palette_scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+                TextInputAction::Up => {
+                    this.state.overlay_selected = this.state.overlay_selected.saturating_sub(1);
+                    this.palette_scroll
+                        .scroll_to_item(this.state.overlay_selected);
+                    cx.notify();
+                }
+                TextInputAction::Down => {
+                    let max = palette_items().len().saturating_sub(1);
+                    this.state.overlay_selected =
+                        this.state.overlay_selected.saturating_add(1).min(max);
+                    this.palette_scroll
+                        .scroll_to_item(this.state.overlay_selected);
+                    cx.notify();
+                }
+                TextInputAction::Submit(q) => {
+                    let all = palette_items();
+                    let ranked = fuzzy_rank(q, &all, |(l, _)| l);
+                    if let Some((idx, _)) = ranked.get(this.state.overlay_selected) {
+                        let cmd = all[*idx].1.clone();
+                        this.apply_palette_cmd_no_win(cmd, cx);
+                    }
+                }
+                _ => {}
+            }
+        })
+        .detach();
+
+        cx.subscribe(&model_input, |this, _, action: &TextInputAction, cx| {
+            match action {
+                TextInputAction::Escape => {
+                    this.state.overlay = ActiveOverlay::None;
+                    cx.notify();
+                }
+                TextInputAction::Changed(_) => {
+                    this.state.overlay_selected = 0;
+                    this.model_scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+                TextInputAction::Up => {
+                    this.state.overlay_selected = this.state.overlay_selected.saturating_sub(1);
+                    this.model_scroll
+                        .scroll_to_item(this.state.overlay_selected);
+                    cx.notify();
+                }
+                TextInputAction::Down => {
+                    let q = this.model_input.read(cx).text.clone();
+                    let flat = this.state.flattened_models();
+                    let count = fuzzy_rank(&q, &flat, |(_, _, _, s)| s).len();
+                    if count > 0 {
+                        this.state.overlay_selected =
+                            this.state.overlay_selected.saturating_add(1).min(count - 1);
+                        this.model_scroll
+                            .scroll_to_item(this.state.overlay_selected);
+                    }
+                    cx.notify();
+                }
+                TextInputAction::Submit(q) => {
+                    let flat = this.state.flattened_models();
+                    let ranked = fuzzy_rank(q, &flat, |(_, _, _, s)| s);
+                    if let Some((idx, _)) = ranked
+                        .get(this.state.overlay_selected)
+                        .or_else(|| ranked.first())
+                    {
+                        let (prov, _, model, _) = flat[*idx].clone();
+                        this.apply_model_selection(&prov, &model, cx);
+                    }
+                }
+                _ => {}
+            }
+        })
+        .detach();
+
+        cx.subscribe(&find_input, |this, _, action: &TextInputAction, cx| {
+            match action {
+                TextInputAction::Escape => {
+                    this.state.overlay = ActiveOverlay::None;
+                    this.state.find_matches.clear();
+                    cx.notify();
+                }
+                TextInputAction::Changed(q) => {
+                    this.state.find_query = q.clone();
+                    this.state.recompute_find_matches();
+                    if let Some(&first) = this.state.find_matches.first() {
+                        this.transcript_list.scroll_to_reveal_item(first);
+                    }
+                    cx.notify();
+                }
+                TextInputAction::Submit(_) if !this.state.find_matches.is_empty() => {
+                    this.state.find_cursor =
+                        (this.state.find_cursor + 1) % this.state.find_matches.len();
+                    let row = this.state.find_matches[this.state.find_cursor];
+                    this.transcript_list.scroll_to_reveal_item(row);
+                    cx.notify();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+
+        cx.subscribe(&preview_url_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Submit(url) = action {
+                this.state.preview_url = url.trim().to_string();
+                if let Some(wv) = &this.webview {
+                    match wv.load_url(&this.state.preview_url) {
+                        Ok(()) => this.state.preview_error = None,
+                        Err(e) => this.state.preview_error = Some(e),
+                    }
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+
+        Self {
+            state,
+            transcript_list,
+            palette_scroll: ScrollHandle::new(),
+            model_scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
+            files_scroll: ScrollHandle::new(),
+            review_scroll: ScrollHandle::new(),
+            page_scroll: ScrollHandle::new(),
+            composer_input,
+            search_input,
+            palette_input,
+            model_input,
+            find_input,
+            secret_input,
+            commit_input,
+            preview_url_input,
+            conn_url_input,
+            conn_token_input,
+            bot_name_input,
+            bot_title_input,
+            bot_desc_input,
+            bot_soul_input,
+            group_name_input,
+            group_msg_input,
+            kanban_title_input,
+            skills_filter_input,
+            cron_name_input,
+            cron_sched_input,
+            cron_prompt_input,
+            provider_key_input,
+            subagent_steer_input,
+            steering_subagent_id: None,
+            rename_input,
+            select_msg_input,
+            terminal_focus,
+            pty: NativePtyManager::new(),
+            webview: None,
+            cmd_tx,
+            main_hwnd: 0,
+            pty_polling: false,
+            composer_dragging: false,
+            last_viewport: None,
+            last_synced_key: None,
+        }
+    }
+
+    pub fn set_main_hwnd(&mut self, hwnd: isize) {
+        self.main_hwnd = hwnd;
+    }
+
+    pub fn pop_out_active_session(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let _ = self.cmd_tx.send(AppCommand::PopOutSession {
+                profile: key.profile,
+                session_id: key.session_id,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn interrupt_subagent(&mut self, subagent_id: String, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let _ = self.cmd_tx.send(AppCommand::InterruptSubagent {
+                profile: key.profile,
+                session_id: key.session_id,
+                subagent_id,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn steer_subagent(&mut self, subagent_id: String, text: String, cx: &mut Context<Self>) {
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(key) = self.state.active_key().cloned() {
+            self.subagent_steer_input.update(cx, |i, cx| i.clear(cx));
+            self.steering_subagent_id = None;
+            let _ = self.cmd_tx.send(AppCommand::SteerSubagent {
+                profile: key.profile,
+                session_id: key.session_id,
+                subagent_id,
+                text: trimmed,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn open_subagent_session(&mut self, child_session_id: String, cx: &mut Context<Self>) {
+        let prof = self.state.active_profile.clone();
+        self.resume_session(&prof, &child_session_id, cx);
+    }
+
+    pub fn begin_rename_session(
+        &mut self,
+        profile: String,
+        session_id: String,
+        current_title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.context_menu_session = None;
+        self.state.renaming_session = Some((profile, session_id));
+        self.rename_input
+            .update(cx, |i, cx| i.set_text(current_title, cx));
+        let fh = self.rename_input.read(cx).focus_handle.clone();
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    pub fn commit_rename_session(&mut self, cx: &mut Context<Self>) {
+        let Some((profile, session_id)) = self.state.renaming_session.take() else {
+            return;
+        };
+        let title = self.rename_input.read(cx).text.trim().to_string();
+        if title.is_empty() {
+            cx.notify();
+            return;
+        }
+        let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
+        let revision = self
+            .state
+            .transcripts
+            .get(&key)
+            .map(|t| t.revision)
+            .unwrap_or(0);
+        self.state.apply_session_title(&session_id, &title);
+        let _ = self.cmd_tx.send(AppCommand::MutateRename {
+            profile,
+            session_id,
+            title,
+            revision,
+        });
+        cx.notify();
+    }
+
+    pub fn cancel_rename_session(&mut self, cx: &mut Context<Self>) {
+        self.state.renaming_session = None;
+        cx.notify();
+    }
+
+    pub fn apply_update(&mut self, update: GatewayUiUpdate, cx: &mut Context<Self>) {
+        match update {
+            GatewayUiUpdate::State(s) => {
+                self.state.connection = ConnectionBanner::from(s);
+            }
+            GatewayUiUpdate::AttachTimingMs(ms) => {
+                self.state.gateway_attach_ms = Some(ms);
+            }
+            GatewayUiUpdate::Degraded(msg) => {
+                self.state.connection = ConnectionBanner::Degraded(msg);
+            }
+            GatewayUiUpdate::Profiles(profs) => {
+                if !profs.is_empty() {
+                    self.state.profiles = profs;
+                    self.state.refresh_local_profile_avatars();
+                }
+            }
+            GatewayUiUpdate::ProfileAvatarBytes { name, mime, bytes } => {
+                self.state.set_profile_avatar_bytes(&name, &mime, bytes);
+            }
+            GatewayUiUpdate::RemoteImageLoaded { url, mime, bytes } => {
+                self.state.set_remote_image_bytes(&url, &mime, bytes);
+            }
+            GatewayUiUpdate::Sessions {
+                profile,
+                mut sessions,
+            } => {
+                // Keep any currently open tab (e.g. a fresh 0-message chat) visible under its bot.
+                for tab in &self.state.tabs {
+                    if tab.key.profile == profile
+                        && !sessions
+                            .iter()
+                            .any(|r| r.id == tab.key.session_id || r.effective_id() == tab.key.session_id)
+                    {
+                        let now_secs = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+                        sessions.push(hermes_protocol::SessionListRow {
+                            id: tab.key.session_id.clone(),
+                            title: Some(tab.title.clone()),
+                            started_at: Some(serde_json::json!(now_secs)),
+                            last_active_at: Some(serde_json::json!(now_secs)),
+                            ..Default::default()
+                        });
+                    }
+                }
+                hermes_protocol::sort_session_rows(&mut sessions);
+                self.state.sessions_by_profile.insert(profile, sessions);
+            }
+            GatewayUiUpdate::SessionCreated {
+                profile,
+                result,
+                initial_prompt,
+            } => {
+                let had_initial = initial_prompt.is_some();
+                if !had_initial {
+                    self.save_active_draft(cx);
+                }
+                self.state.apply_session_created(&profile, result);
+                if let Some(text) = initial_prompt
+                    && let Some(tr) = self.state.active_transcript_mut()
+                {
+                    tr.messages.push(ChatMessage::user(text));
+                    tr.running = true;
+                    tr.failed = false;
+                }
+                if !had_initial {
+                    self.load_active_draft(cx);
+                }
+                self.sync_transcript_list_len();
+            }
+            GatewayUiUpdate::SessionSyncMeta {
+                profile,
+                session_id,
+                revision,
+                execution_generation,
+            } => {
+                let key = SessionKey::new(
+                    self.state.connection_id.clone(),
+                    profile,
+                    session_id,
+                );
+                let tr = self.state.transcripts.entry(key).or_default();
+                if let Some(r) = revision {
+                    tr.revision = r;
+                }
+                if let Some(g) = execution_generation {
+                    tr.execution_generation = g;
+                }
+            }
+            GatewayUiUpdate::PromptQueued {
+                profile,
+                session_id,
+                admission_id,
+                text,
+            } => {
+                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let tr = self.state.transcripts.entry(key).or_default();
+                if !tr.queued_prompts.iter().any(|q| q.admission_id == admission_id) {
+                    tr.queued_prompts.push(crate::state::QueuedPrompt {
+                        admission_id,
+                        text,
+                    });
+                }
+            }
+            GatewayUiUpdate::PromptQueueRemoved {
+                profile,
+                session_id,
+                admission_id,
+                promoted,
+            } => {
+                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                if let Some(tr) = self.state.transcripts.get_mut(&key)
+                    && let Some(pos) = tr
+                        .queued_prompts
+                        .iter()
+                        .position(|q| q.admission_id == admission_id)
+                {
+                    let item = tr.queued_prompts.remove(pos);
+                    if promoted {
+                        tr.messages.push(ChatMessage::user(item.text));
+                        tr.running = true;
+                        self.sync_transcript_list_len();
+                    }
+                }
+            }
+            GatewayUiUpdate::SubagentsList {
+                profile,
+                session_id,
+                result,
+            } => {
+                self.state.apply_subagent_list(&profile, &session_id, result);
+            }
+            GatewayUiUpdate::SessionRewound {
+                profile,
+                session_id,
+                restore_text,
+            } => {
+                if !restore_text.is_empty() {
+                    self.composer_input
+                        .update(cx, |inp, cx| inp.set_text(restore_text, cx));
+                }
+                self.resume_session(&profile, &session_id, cx);
+            }
+            GatewayUiUpdate::SessionResumed { profile, result } => {
+                let prev_sid = self.state.active_session_id().map(ToString::to_string);
+                self.save_active_draft(cx);
+                self.state.apply_session_resumed(&profile, result);
+                if self.state.active_session_id() != prev_sid.as_deref() {
+                    self.load_active_draft(cx);
+                }
+                if let Some(tr) = self.state.active_transcript() {
+                    let texts: Vec<String> = tr.messages.iter().map(|m| m.text.clone()).collect();
+                    for t in texts {
+                        self.queue_remote_images_for_text(&t);
+                    }
+                }
+                self.sync_transcript_list_len();
+            }
+            GatewayUiUpdate::SessionGone { session_id } => {
+                if let Some(restored) = self.state.handle_gone_session(&session_id)
+                    && self.composer_input.read(cx).text.trim().is_empty()
+                {
+                    self.composer_input
+                        .update(cx, |inp, cx| inp.set_text(restored, cx));
+                }
+                self.sync_transcript_list_len();
+            }
+            GatewayUiUpdate::Models(m) => self.state.apply_models(m),
+            GatewayUiUpdate::Catalog(c) => self.state.apply_catalog(c),
+            GatewayUiUpdate::SlashOutput { session_id, output } => {
+                let key = SessionKey::new(
+                    self.state.connection_id.clone(),
+                    self.state.active_profile.clone(),
+                    session_id,
+                );
+                let tr = self.state.transcripts.entry(key).or_default();
+                tr.messages.push(ChatMessage::system_note(output));
+                self.sync_transcript_list_len();
+            }
+            GatewayUiUpdate::SkillPrompt {
+                profile,
+                session_id,
+                message,
+            } => {
+                let _ = self.cmd_tx.send(AppCommand::SubmitPrompt {
+                    profile,
+                    session_id,
+                    text: message,
+                    attachments: Vec::new(),
+                    queued: false,
+                    reply_to: None,
+                });
+            }
+            GatewayUiUpdate::Event(env) => {
+                let completed = matches!(env.event, GatewayEvent::MessageComplete { .. });
+                let is_active_event = env.session_id.is_some()
+                    && env.session_id.as_deref() == self.state.active_session_id();
+                if completed {
+                    let prof = env
+                        .session_id
+                        .as_deref()
+                        .and_then(|sid| {
+                            self.state
+                                .tabs
+                                .iter()
+                                .find(|t| t.key.session_id == sid)
+                                .map(|t| t.key.profile.clone())
+                        })
+                        .unwrap_or_else(|| self.state.active_profile.clone());
+                    let _ = self.cmd_tx.send(AppCommand::RefreshSessions { profile: prof });
+                }
+                if self.state.prefs.notifications_enabled && completed {
+                    let is_active_foreground = hermes_host::is_window_foreground(self.main_hwnd)
+                        && is_active_event;
+                    if !is_active_foreground {
+                        let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
+                            title: "Hermes finished".to_string(),
+                            body: format!(
+                                "Response ready in {}",
+                                env.session_id.as_deref().unwrap_or(&self.state.active_profile)
+                            ),
+                        });
+                    }
+                }
+                self.state.apply_gateway_event(env);
+                if is_active_event {
+                    if completed
+                        && let Some(tr) = self.state.active_transcript()
+                        && let Some(last) = tr.messages.last()
+                    {
+                        let txt = last.text.clone();
+                        self.queue_remote_images_for_text(&txt);
+                    }
+                    self.sync_transcript_list_len();
+                }
+            }
+            GatewayUiUpdate::ServerRequest(req) => {
+                if self.state.prefs.notifications_enabled {
+                    let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
+                        title: "Hermes needs input".to_string(),
+                        body: format!(
+                            "Approval or input requested ({}) in {}",
+                            req.method, self.state.active_profile
+                        ),
+                    });
+                }
+                self.state.push_server_request(req);
+            }
+            GatewayUiUpdate::FocusQuickEntry => {
+                self.state.active_page = ActivePage::Chat;
+                self.state.overlay = ActiveOverlay::None;
+            }
+            GatewayUiUpdate::CronData(v) => self.state.cron_data = Some(v),
+            GatewayUiUpdate::SkillsData(v) => self.state.skills_data = Some(v),
+            GatewayUiUpdate::SkillsNotice(msg) => self.state.skills_notice = Some(msg),
+            GatewayUiUpdate::MessagingData(v) => self.state.messaging_data = Some(v),
+            GatewayUiUpdate::PairingData(v) => self.state.pairing_data = Some(v),
+            GatewayUiUpdate::MessagingNotice(msg) => self.state.messaging_notice = Some(msg),
+            GatewayUiUpdate::AccountData { free_tier, billing } => {
+                self.state.account_free_tier = free_tier;
+                self.state.account_billing = billing;
+            }
+            GatewayUiUpdate::ConnectorsAndVault { connectors, vault } => {
+                self.state.connectors_data = connectors;
+                self.state.vault_data = vault;
+            }
+            GatewayUiUpdate::PromptHistory(entries) => {
+                self.state.prompt_history_remote = entries;
+            }
+            GatewayUiUpdate::SettingsNotice(msg) => {
+                self.state.settings_notice = Some(msg);
+            }
+            GatewayUiUpdate::ProfileDescribed(detail) => {
+                let row = self.state.profiles.iter().find(|r| r.name == detail.name);
+                let title = row
+                    .and_then(|r| r.bot_meta_title())
+                    .unwrap_or("")
+                    .to_string();
+                let color = row
+                    .and_then(|r| r.bot_meta_color())
+                    .unwrap_or("#2a4bf0")
+                    .to_string();
+                self.state.editing_profile = Some(detail.name.clone());
+                self.state.bot_color_pick = color;
+                self.bot_title_input
+                    .update(cx, |i, cx| i.set_text(title, cx));
+                self.bot_desc_input
+                    .update(cx, |i, cx| i.set_text(detail.description.clone(), cx));
+                self.bot_soul_input
+                    .update(cx, |i, cx| i.set_text(detail.soul.clone(), cx));
+                self.state.profile_detail = Some(detail);
+            }
+            GatewayUiUpdate::BotStatusNotice(msg) => {
+                self.state.bot_status_msg = Some(msg);
+            }
+            GatewayUiUpdate::GroupsCaps(caps) => {
+                self.state.groups_caps = Some(caps);
+            }
+            GatewayUiUpdate::GroupsList(rooms) => {
+                self.state.group_rooms = rooms;
+            }
+            GatewayUiUpdate::GroupOpened { state, events } => {
+                let rid = state.room.room_id.clone();
+                self.state.active_group_id = Some(rid.clone());
+                self.state.group_events.insert(rid.clone(), events);
+                if let Some(ds) = state.driver_status {
+                    self.state.group_driver_status.insert(rid, ds);
+                }
+            }
+            GatewayUiUpdate::GroupSendRestored {
+                room_id,
+                text,
+                error,
+            } => {
+                if self.state.active_group_id.as_deref() == Some(room_id.as_str())
+                    && self.group_msg_input.read(cx).text.trim().is_empty()
+                {
+                    self.group_msg_input
+                        .update(cx, |i, cx| i.set_text(text, cx));
+                }
+                self.state.group_status_msg = Some(format!("Message not admitted: {error}"));
+            }
+            GatewayUiUpdate::GroupStatusNotice(msg) => {
+                self.state.group_status_msg = Some(msg);
+            }
+            GatewayUiUpdate::KanbanData {
+                board,
+                boards,
+                error,
+            } => {
+                self.state.kanban_board = board;
+                self.state.kanban_boards = boards;
+                self.state.kanban_status_msg = error;
+            }
+            GatewayUiUpdate::ErrorNotice {
+                session_id,
+                message,
+            } => {
+                if let Some(sid) = session_id {
+                    let key = SessionKey::new(
+                        self.state.connection_id.clone(),
+                        self.state.active_profile.clone(),
+                        sid,
+                    );
+                    let tr = self.state.transcripts.entry(key).or_default();
+                    tr.running = false;
+                    tr.failed = true;
+                    tr.messages
+                        .push(ChatMessage::system_note(format!("Error: {message}")));
+                    self.sync_transcript_list_len();
+                } else {
+                    self.state.connection = ConnectionBanner::Degraded(message);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn sync_transcript_list_len(&mut self) {
+        let active_key = self.state.active_key().cloned();
+        let len = self
+            .state
+            .active_transcript()
+            .map(|t| t.messages.len())
+            .unwrap_or(0);
+        let old_len = self.transcript_list.item_count();
+        if active_key != self.last_synced_key {
+            self.last_synced_key = active_key;
+            self.transcript_list.reset(len);
+            if len > 0 {
+                self.transcript_list.scroll_to_end();
+            }
+        } else if len > old_len {
+            self.transcript_list.splice(old_len..old_len, len - old_len);
+        } else if len < old_len {
+            self.transcript_list.reset(len);
+        } else if len > 0 {
+            self.transcript_list.splice((len - 1)..len, 1);
+        }
+    }
+
+    fn save_active_draft(&mut self, cx: &Context<Self>) {
+        let Some(sid) = self.state.active_session_id().map(ToString::to_string) else {
+            return;
+        };
+        let text = self.composer_input.read(cx).text.clone();
+        if text.is_empty() {
+            self.state.drafts.remove(&sid);
+        } else {
+            self.state.drafts.insert(sid, text);
+        }
+    }
+
+    fn load_active_draft(&mut self, cx: &mut Context<Self>) {
+        let next = self
+            .state
+            .active_session_id()
+            .and_then(|sid| self.state.drafts.get(sid))
+            .cloned()
+            .unwrap_or_default();
+        self.composer_input
+            .update(cx, |inp, cx| inp.set_text(next, cx));
+    }
+
+    pub fn open_page(&mut self, page: ActivePage, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.active_page = page;
+        match page {
+            ActivePage::Agents => {
+                let name = self
+                    .state
+                    .editing_profile
+                    .clone()
+                    .unwrap_or_else(|| self.state.active_profile.clone());
+                self.state.editing_profile = Some(name.clone());
+                let _ = self.cmd_tx.send(AppCommand::DescribeProfile { name });
+            }
+            ActivePage::Groups => {
+                let _ = self.cmd_tx.send(AppCommand::FetchGroups);
+            }
+            ActivePage::Board => {
+                let _ = self.cmd_tx.send(AppCommand::FetchKanban {
+                    board: self.state.kanban_slug.clone(),
+                });
+            }
+            ActivePage::Routines => {
+                let _ = self.cmd_tx.send(AppCommand::FetchCron);
+            }
+            ActivePage::Skills => {
+                let _ = self.cmd_tx.send(AppCommand::FetchSkills {
+                    profile: self.state.active_profile.clone(),
+                });
+            }
+            ActivePage::Messaging => {
+                let _ = self.cmd_tx.send(AppCommand::FetchMessaging {
+                    profile: self.state.active_profile.clone(),
+                });
+            }
+            ActivePage::Settings => {
+                let _ = self.cmd_tx.send(AppCommand::FetchAccountStatus);
+            }
+            _ => {}
+        }
+        self.sync_preview_webview(window, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_right_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.right_open = !self.state.right_open;
+        if self.state.right_open {
+            self.ensure_right_tab_loaded(window, cx);
+        }
+        self.sync_preview_webview(window, cx);
+        cx.notify();
+    }
+
+    pub fn select_right_tab(
+        &mut self,
+        tab: RightPaneTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.right_tab = tab;
+        self.state.right_open = true;
+        self.ensure_right_tab_loaded(window, cx);
+        self.sync_preview_webview(window, cx);
+        cx.notify();
+    }
+
+    fn ensure_right_tab_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.state.right_tab {
+            RightPaneTab::Terminal => {
+                let _ = self.pty.ensure_started(&self.state.workspace_root, 88, 28);
+                self.sync_terminal_size(window);
+                self.state.terminal_lines = self.pty.snapshot_lines();
+                self.state.terminal_styled = self.pty.snapshot_styled_lines();
+                self.start_pty_poll(cx);
+            }
+            RightPaneTab::Files => {
+                if self.state.fs_entries.is_empty() {
+                    self.state.rebuild_fs_entries();
+                }
+            }
+            RightPaneTab::Review => {
+                self.refresh_git_review();
+            }
+            RightPaneTab::Preview => {
+                self.sync_preview_webview(window, cx);
+            }
+        }
+    }
+
+    pub fn sync_terminal_size(&mut self, window: &Window) {
+        let vp = window.viewport_size();
+        let pane_w: f32 = if self.state.right_wide { 600.0 } else { 420.0 };
+        let usable_w = (pane_w - 24.0).max(160.0);
+        let usable_h = (f32::from(vp.height) - TITLEBAR_HEIGHT - 96.0).max(120.0);
+        let cols = (usable_w / 7.3).floor().clamp(24.0, 240.0) as u16;
+        let rows = (usable_h / 17.0).floor().clamp(6.0, 120.0) as u16;
+        self.pty.resize(cols, rows);
+    }
+
+    fn start_pty_poll(&mut self, cx: &mut Context<Self>) {
+        if self.pty_polling {
+            return;
+        }
+        self.pty_polling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        if view.pty.take_dirty() {
+                            view.state.terminal_lines = view.pty.snapshot_lines();
+                            view.state.terminal_styled = view.pty.snapshot_styled_lines();
+                            cx.notify();
+                        }
+                        view.state.right_open && view.state.right_tab == RightPaneTab::Terminal
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    let _ = this.update(cx, |view, _| view.pty_polling = false);
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn handle_terminal_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let ks = &event.keystroke;
+        let ctrl = ks.modifiers.control;
+        let shift = ks.modifiers.shift;
+        if ctrl {
+            match ks.key.as_str() {
+                "c" if shift => {
+                    let text = self.pty.snapshot_lines().join("\n");
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    return;
+                }
+                "v" if shift => {
+                    if let Some(item) = cx.read_from_clipboard()
+                        && let Some(text) = item.text()
+                    {
+                        self.pty.write_bytes(text.as_bytes());
+                    }
+                }
+                "c" => self.pty.write_bytes(&[0x03]),
+                "d" => self.pty.write_bytes(&[0x04]),
+                "l" => self.pty.write_bytes(&[0x0c]),
+                _ => return,
+            }
+        } else {
+            match ks.key.as_str() {
+                "enter" => self.pty.write_bytes(b"\r"),
+                "backspace" => self.pty.write_bytes(&[0x7f]),
+                "tab" => self.pty.write_bytes(b"\t"),
+                "escape" => self.pty.write_bytes(b"\x1b"),
+                "up" => self.pty.write_bytes(b"\x1b[A"),
+                "down" => self.pty.write_bytes(b"\x1b[B"),
+                "right" => self.pty.write_bytes(b"\x1b[C"),
+                "left" => self.pty.write_bytes(b"\x1b[D"),
+                "space" => self.pty.write_bytes(b" "),
+                _ => {
+                    if let Some(ch) = &ks.key_char {
+                        self.pty.write_bytes(ch.as_bytes());
+                    } else if ks.key.chars().count() == 1 {
+                        let s = if ks.modifiers.shift {
+                            ks.key.to_uppercase()
+                        } else {
+                            ks.key.clone()
+                        };
+                        self.pty.write_bytes(s.as_bytes());
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn refresh_git_review(&mut self) {
+        match hermes_host::git_status(&self.state.workspace_root) {
+            Ok(snap) => {
+                self.state.git_snapshot = Some(snap);
+            }
+            Err(e) => {
+                self.state.git_snapshot = None;
+                self.state.git_status_msg = Some(e);
+            }
+        }
+    }
+
+    pub fn open_git_diff(&mut self, file: String, staged: bool, cx: &mut Context<Self>) {
+        if let Some(snap) = &self.state.git_snapshot {
+            self.state.git_diff_text = hermes_host::git_file_diff(&snap.repo_root, &file, staged)
+                .unwrap_or_else(|e| e);
+            self.state.git_selected_file = Some((file, staged));
+        }
+        cx.notify();
+    }
+
+    /// Hide child WebView2 whenever Preview tab is inactive or any modal overlay is open,
+    /// so the native HWND never z-occludes GPUI dialogs.
+    pub fn sync_preview_webview(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        let should_show = self.state.right_open
+            && self.state.right_tab == RightPaneTab::Preview
+            && self.state.active_page == ActivePage::Chat
+            && self.state.overlay == ActiveOverlay::None;
+
+        if !should_show {
+            if let Some(wv) = &self.webview {
+                wv.set_visible(false);
+            }
+            return;
+        }
+
+        let vp = window.viewport_size();
+        let pane_w: f32 = if self.state.right_wide { 600.0 } else { 420.0 };
+        let top_y = (TITLEBAR_HEIGHT + 44.0) as f64;
+        let x = (f32::from(vp.width) - pane_w).max(0.0) as f64;
+        let h = (f32::from(vp.height) - top_y as f32 - STATUSBAR_HEIGHT).max(120.0) as f64;
+
+        if let Some(wv) = &self.webview {
+            wv.set_bounds(x, top_y, pane_w as f64, h);
+            wv.set_visible(true);
+        } else {
+            let init_url = (!self.state.preview_url.is_empty()).then_some(self.state.preview_url.as_str());
+            match EmbeddedWebView::create_child(window, x, top_y, pane_w as f64, h, init_url) {
+                Ok(wv) => {
+                    self.webview = Some(wv);
+                    self.state.preview_error = None;
+                }
+                Err(e) => {
+                    self.state.preview_error = Some(e);
+                }
+            }
+        }
+    }
+
+    pub fn load_preview_url(&mut self, raw: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.preview_url = raw.trim().to_string();
+        self.sync_preview_webview(window, cx);
+        if let Some(wv) = &self.webview {
+            match wv.load_url(&self.state.preview_url) {
+                Ok(()) => self.state.preview_error = None,
+                Err(e) => self.state.preview_error = Some(e),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn load_preview_artifact_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_preview_webview(window, cx);
+        if let Some(wv) = &self.webview {
+            let _ = wv.load_html(hermes_host::DEFAULT_ARTIFACT_HTML);
+            self.state.preview_error = None;
+        }
+        cx.notify();
+    }
+
+    pub fn switch_connection(
+        &mut self,
+        conn: SavedConnection,
+        token: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let resolved_token = token.or_else(|| {
+            if conn.kind == ConnectionKind::RemoteUrl {
+                hermes_host::load_secret(&hermes_host::credential_target(&conn.id))
+            } else {
+                None
+            }
+        });
+        self.state.connection_registry.active_id = conn.id.clone();
+        let _ = self.state.connection_registry.save();
+        self.state.soft_rehome(conn.id.clone(), conn.label.clone());
+        self.state.conn_status_msg = Some(format!("Switched to {}", conn.label));
+        self.sync_transcript_list_len();
+        let _ = self.cmd_tx.send(AppCommand::SwitchConnection {
+            connection: conn,
+            token: resolved_token,
+        });
+        cx.notify();
+    }
+
+    pub fn open_overlay(
+        &mut self,
+        overlay: ActiveOverlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.overlay = overlay;
+        self.state.overlay_selected = 0;
+        let fh = match overlay {
+            ActiveOverlay::CommandPalette => {
+                self.palette_input.update(cx, |inp, cx| inp.clear(cx));
+                Some(self.palette_input.read(cx).focus_handle.clone())
+            }
+            ActiveOverlay::ModelPicker => {
+                self.model_input.update(cx, |inp, cx| inp.clear(cx));
+                Some(self.model_input.read(cx).focus_handle.clone())
+            }
+            ActiveOverlay::FindBar => Some(self.find_input.read(cx).focus_handle.clone()),
+            ActiveOverlay::None => None,
+        };
+        if let Some(h) = fh {
+            window.focus(&h, cx);
+        }
+        self.sync_preview_webview(window, cx);
+        cx.notify();
+    }
+
+    pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.overlay = ActiveOverlay::None;
+        let fh = self.composer_input.read(cx).focus_handle.clone();
+        window.focus(&fh, cx);
+        self.sync_preview_webview(window, cx);
+        cx.notify();
+    }
+
+    pub fn select_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.state.tabs.len() {
+            let changed = self.state.active_tab != Some(idx);
+            if changed {
+                self.save_active_draft(cx);
+            }
+            self.state.active_tab = Some(idx);
+            let key = self.state.tabs[idx].key.clone();
+            self.state.active_profile = key.profile.clone();
+            self.state.active_page = ActivePage::Chat;
+            if let Some(tr) = self.state.transcripts.get_mut(&key) {
+                tr.unread = false;
+            }
+            if changed {
+                self.load_active_draft(cx);
+            }
+            self.sync_transcript_list_len();
+            cx.notify();
+        }
+    }
+
+    pub fn close_tab_at(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let prev_sid = self.state.active_session_id().map(ToString::to_string);
+        self.save_active_draft(cx);
+        self.state.close_tab(idx);
+        if self.state.active_session_id() != prev_sid.as_deref() {
+            self.load_active_draft(cx);
+        }
+        self.sync_transcript_list_len();
+        cx.notify();
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.state.sidebar_open = !self.state.sidebar_open;
+        cx.notify();
+    }
+
+    pub fn toggle_select_message(
+        &mut self,
+        msg_id: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.selecting_message_id.as_deref() == Some(msg_id.as_str()) {
+            self.state.selecting_message_id = None;
+            let fh = self.composer_input.read(cx).focus_handle.clone();
+            window.focus(&fh, cx);
+        } else {
+            self.state.selecting_message_id = Some(msg_id);
+            self.select_msg_input
+                .update(cx, |inp, cx| inp.set_text(text, cx));
+            let fh = self.select_msg_input.read(cx).focus_handle.clone();
+            window.focus(&fh, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn queue_remote_images_for_text(&mut self, text: &str) {
+        for url in extract_remote_image_urls(text) {
+            if self.state.remote_images.contains_key(&url)
+                || !self.state.remote_images_requested.insert(url.clone())
+            {
+                continue;
+            }
+            let _ = self.cmd_tx.send(AppCommand::FetchRemoteImage { url });
+        }
+    }
+
+    /// Strict canonical Bot Chat invariant (`apps/desktop/src/AGENTS.md`):
+    /// always resolve `(profile, "Bot Chat")` server-side, never via stored session-id pin.
+    pub fn open_profile(&mut self, profile: &str, cx: &mut Context<Self>) {
+        self.state.active_profile = profile.to_string();
+        self.state.active_page = ActivePage::Chat;
+        let _ = self.cmd_tx.send(AppCommand::OpenCanonicalBotChat {
+            profile: profile.to_string(),
+        });
+        let needs_refresh = self
+            .state
+            .sessions_by_profile
+            .get(profile)
+            .is_none_or(Vec::is_empty);
+        if needs_refresh {
+            let _ = self.cmd_tx.send(AppCommand::RefreshSessions {
+                profile: profile.to_string(),
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn create_session(&mut self, profile: &str, cx: &mut Context<Self>) {
+        let _ = self.cmd_tx.send(AppCommand::CreateSession {
+            profile: profile.to_string(),
+            initial_prompt: None,
+            attachments: Vec::new(),
+            reply_to: None,
+        });
+        cx.notify();
+    }
+
+    pub fn set_composer_dragging(&mut self, dragging: bool) {
+        self.composer_dragging = dragging;
+    }
+
+    pub fn is_composer_dragging(&self) -> bool {
+        self.composer_dragging
+    }
+
+    pub fn set_reply_quote(&mut self, msg_id: String, text: &str, cx: &mut Context<Self>) {
+        let snippet: String = text.trim().chars().take(120).collect();
+        self.state.reply_to = Some((msg_id, snippet));
+        cx.notify();
+    }
+
+    pub fn branch_message(&mut self, through_message_id: Option<i64>, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let (revision, generation) = self
+                .state
+                .transcripts
+                .get(&key)
+                .map(|t| (t.revision, t.execution_generation))
+                .unwrap_or((0, 0));
+            let _ = self.cmd_tx.send(AppCommand::MutateBranch {
+                profile: key.profile,
+                session_id: key.session_id,
+                through_message_id,
+                revision,
+                generation,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn rewind_message(
+        &mut self,
+        target_message_id: i64,
+        restore_text: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let (revision, generation) = self
+                .state
+                .transcripts
+                .get(&key)
+                .map(|t| (t.revision, t.execution_generation))
+                .unwrap_or((0, 0));
+            let _ = self.cmd_tx.send(AppCommand::MutateRewind {
+                profile: key.profile,
+                session_id: key.session_id,
+                target_message_id,
+                restore_text,
+                revision,
+                generation,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn cycle_reasoning_effort(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.state.active_key().cloned() else {
+            return;
+        };
+        let (next, revision, generation) = {
+            let tr = self.state.transcripts.entry(key.clone()).or_default();
+            let next = match tr.reasoning_effort.as_deref() {
+                None | Some("") => Some("low"),
+                Some("low") => Some("medium"),
+                Some("medium") => Some("high"),
+                Some("high") => Some("xhigh"),
+                Some("xhigh") => Some("none"),
+                _ => None,
+            }
+            .map(ToString::to_string);
+            tr.reasoning_effort = next.clone();
+            (next, tr.revision, tr.execution_generation)
+        };
+        let _ = self.cmd_tx.send(AppCommand::MutateReasoning {
+            profile: key.profile,
+            session_id: key.session_id,
+            effort: next,
+            revision,
+            generation,
+        });
+        cx.notify();
+    }
+
+    pub fn compress_active_session(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let (revision, generation) = self
+                .state
+                .transcripts
+                .get(&key)
+                .map(|t| (t.revision, t.execution_generation))
+                .unwrap_or((0, 0));
+            let _ = self.cmd_tx.send(AppCommand::MutateCompress {
+                profile: key.profile,
+                session_id: key.session_id,
+                revision,
+                generation,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn steer_queued_prompt(&mut self, admission_id: String, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let _ = self.cmd_tx.send(AppCommand::SteerQueued {
+                profile: key.profile,
+                session_id: key.session_id,
+                admission_id,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn cancel_queued_prompt(&mut self, admission_id: String, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            if let Some(tr) = self.state.transcripts.get_mut(&key) {
+                tr.queued_prompts.retain(|q| q.admission_id != admission_id);
+            }
+            let _ = self.cmd_tx.send(AppCommand::CancelQueued {
+                profile: key.profile,
+                session_id: key.session_id,
+                admission_id,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn preview_html_artifact(
+        &mut self,
+        html: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.right_open = true;
+        self.state.right_tab = RightPaneTab::Preview;
+        self.sync_preview_webview(window, cx);
+        if let Some(wv) = &self.webview {
+            match wv.load_html(&html) {
+                Ok(()) => self.state.preview_error = None,
+                Err(e) => self.state.preview_error = Some(e),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn resume_session(&mut self, profile: &str, session_id: &str, cx: &mut Context<Self>) {
+        let _ = self.cmd_tx.send(AppCommand::ResumeSession {
+            profile: profile.to_string(),
+            session_id: session_id.to_string(),
+        });
+        cx.notify();
+    }
+
+    pub fn archive_session(&mut self, profile: &str, session_id: &str, cx: &mut Context<Self>) {
+        let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+        let (revision, generation) = self
+            .state
+            .transcripts
+            .get(&key)
+            .map(|t| (t.revision, t.execution_generation))
+            .unwrap_or((0, 0));
+        self.state.remove_session_locally(profile, session_id);
+        self.sync_transcript_list_len();
+        let _ = self.cmd_tx.send(AppCommand::ArchiveSession {
+            profile: profile.to_string(),
+            session_id: session_id.to_string(),
+            revision,
+            generation,
+        });
+        cx.notify();
+    }
+
+    pub fn delete_session(&mut self, profile: &str, session_id: &str, cx: &mut Context<Self>) {
+        let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+        let (revision, generation) = self
+            .state
+            .transcripts
+            .get(&key)
+            .map(|t| (t.revision, t.execution_generation))
+            .unwrap_or((0, 0));
+        self.state.remove_session_locally(profile, session_id);
+        self.sync_transcript_list_len();
+        let _ = self.cmd_tx.send(AppCommand::DeleteSession {
+            profile: profile.to_string(),
+            session_id: session_id.to_string(),
+            revision,
+            generation,
+        });
+        cx.notify();
+    }
+
+    pub fn request_reconnect(&mut self, cx: &mut Context<Self>) {
+        self.state.connection = ConnectionBanner::Connecting;
+        let _ = self.cmd_tx.send(AppCommand::Reconnect);
+        cx.notify();
+    }
+
+    pub fn interrupt_active(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let execution_generation = self
+                .state
+                .transcripts
+                .get(&key)
+                .map(|t| t.execution_generation)
+                .unwrap_or(0);
+            let _ = self.cmd_tx.send(AppCommand::InterruptSession {
+                profile: key.profile,
+                session_id: key.session_id,
+                execution_generation,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn remove_pending_request(&mut self, req_id: &str) {
+        for tr in self.state.transcripts.values_mut() {
+            tr.pending_requests.retain(|r| r.id != req_id);
+        }
+    }
+
+    fn apply_model_selection(&mut self, provider: &str, model: &str, cx: &mut Context<Self>) {
+        self.state.active_provider = provider.to_string();
+        self.state.active_model = model.to_string();
+        // Keep prompt cache sacred: mutate session model via session.mutate, never global config.set.
+        if let Some(key) = self.state.active_key().cloned() {
+            let (revision, generation) = self
+                .state
+                .transcripts
+                .get(&key)
+                .map(|t| (t.revision, t.execution_generation))
+                .unwrap_or((0, 0));
+            let _ = self.cmd_tx.send(AppCommand::MutateModel {
+                profile: key.profile,
+                session_id: key.session_id,
+                provider: provider.to_string(),
+                model: model.to_string(),
+                revision,
+                generation,
+            });
+        }
+        self.state.overlay = ActiveOverlay::None;
+        cx.notify();
+    }
+
+    pub fn select_model(
+        &mut self,
+        provider: &str,
+        model: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_model_selection(provider, model, cx);
+        self.close_overlay(window, cx);
+    }
+
+    pub fn exec_palette_cmd(
+        &mut self,
+        cmd: PaletteCmd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match cmd {
+            PaletteCmd::ModelPicker => {
+                self.open_overlay(ActiveOverlay::ModelPicker, window, cx);
+                return;
+            }
+            PaletteCmd::FindInPage => {
+                self.open_overlay(ActiveOverlay::FindBar, window, cx);
+                return;
+            }
+            PaletteCmd::ToggleRightSidebar => {
+                self.close_overlay(window, cx);
+                self.toggle_right_sidebar(window, cx);
+                return;
+            }
+            PaletteCmd::OpenPage(pg) => {
+                self.close_overlay(window, cx);
+                self.open_page(pg, window, cx);
+                return;
+            }
+            other => self.apply_palette_cmd_no_win(other, cx),
+        }
+        self.close_overlay(window, cx);
+    }
+
+    fn apply_palette_cmd_no_win(&mut self, cmd: PaletteCmd, cx: &mut Context<Self>) {
+        match cmd {
+            PaletteCmd::NewChat => {
+                let prof = self.state.active_profile.clone();
+                self.create_session(&prof, cx);
+            }
+            PaletteCmd::ToggleRightSidebar => {
+                self.state.right_open = !self.state.right_open;
+            }
+            PaletteCmd::ToggleTheme => {
+                self.state.set_theme_mode(self.state.prefs.mode.toggled());
+            }
+            PaletteCmd::SetAccent(ac) => self.state.set_accent(ac),
+            PaletteCmd::SetDensity(st) => self.state.set_sidebar_style(st),
+            PaletteCmd::OpenPage(pg) => self.state.active_page = pg,
+            PaletteCmd::Reconnect => self.request_reconnect(cx),
+            PaletteCmd::OpenLogs => {
+                let _ = hermes_host::open_logs_dir();
+            }
+            PaletteCmd::ToggleTimestamps => {
+                self.state.prefs.show_timestamps = !self.state.prefs.show_timestamps;
+                self.state.prefs.save();
+            }
+            PaletteCmd::PopOutWindow => self.pop_out_active_session(cx),
+            PaletteCmd::ModelPicker => self.state.overlay = ActiveOverlay::ModelPicker,
+            PaletteCmd::FindInPage => self.state.overlay = ActiveOverlay::FindBar,
+        }
+        if !matches!(
+            cmd,
+            PaletteCmd::ModelPicker | PaletteCmd::FindInPage
+        ) {
+            self.state.overlay = ActiveOverlay::None;
+        }
+        cx.notify();
+    }
+
+    pub fn submit_text(&mut self, raw: String, cx: &mut Context<Self>) {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() && self.state.attached_files.is_empty() {
+            return;
+        }
+        self.composer_input.update(cx, |inp, cx| inp.clear(cx));
+        self.state.history_cursor = None;
+        if !trimmed.is_empty() {
+            self.state.prompt_history.push(trimmed.clone());
+        }
+
+        if trimmed.starts_with('/') {
+            let name = canonical_slash_name(&trimmed);
+            match lookup_command_surface(&name) {
+                DesktopCommandSurface::Action(DesktopActionId::New) => {
+                    let prof = self.state.active_profile.clone();
+                    self.create_session(&prof, cx);
+                    return;
+                }
+                DesktopCommandSurface::Action(DesktopActionId::Stop) => {
+                    self.interrupt_active(cx);
+                    return;
+                }
+                DesktopCommandSurface::Action(DesktopActionId::Timestamps) => {
+                    self.state.prefs.show_timestamps = !self.state.prefs.show_timestamps;
+                    self.state.prefs.save();
+                    cx.notify();
+                    return;
+                }
+                DesktopCommandSurface::Action(DesktopActionId::Palette) => {
+                    self.state.overlay = ActiveOverlay::CommandPalette;
+                    cx.notify();
+                    return;
+                }
+                DesktopCommandSurface::Picker(DesktopPickerId::Model) => {
+                    self.state.overlay = ActiveOverlay::ModelPicker;
+                    cx.notify();
+                    return;
+                }
+                DesktopCommandSurface::Action(DesktopActionId::Help) => {
+                    let list = self
+                        .state
+                        .slash_suggestions
+                        .iter()
+                        .take(30)
+                        .map(|s| format!("{:<18} {}", s.name, s.description))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if let Some(tr) = self.state.active_transcript_mut() {
+                        tr.messages
+                            .push(ChatMessage::system_note(format!("Commands:\n{list}")));
+                        self.sync_transcript_list_len();
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {
+                    if let Some(key) = self.state.active_key().cloned() {
+                        let _ = self.cmd_tx.send(AppCommand::SlashExec {
+                            profile: key.profile,
+                            session_id: key.session_id,
+                            command: trimmed,
+                        });
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
+
+        let attachments = std::mem::take(&mut self.state.attached_files);
+        let reply_to = self
+            .state
+            .reply_to
+            .take()
+            .map(|(id, preview)| serde_json::json!({ "message_id": id, "preview": preview }));
+
+        let key = match self.state.active_key().cloned() {
+            Some(k) => k,
+            None => {
+                let prof = self.state.active_profile.clone();
+                let _ = self.cmd_tx.send(AppCommand::CreateSession {
+                    profile: prof,
+                    initial_prompt: Some(trimmed),
+                    attachments,
+                    reply_to,
+                });
+                cx.notify();
+                return;
+            }
+        };
+
+        let is_running = self
+            .state
+            .transcripts
+            .get(&key)
+            .is_some_and(|t| t.running);
+        if !is_running {
+            let tr = self.state.transcripts.entry(key.clone()).or_default();
+            let display_text = if attachments.is_empty() {
+                trimmed.clone()
+            } else {
+                let refs = attachments
+                    .iter()
+                    .map(|a| format!("[Attachment: {}]", a.display_name()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if trimmed.is_empty() {
+                    refs
+                } else {
+                    format!("{trimmed}\n\n{refs}")
+                }
+            };
+            tr.messages.push(ChatMessage::user(display_text));
+            tr.running = true;
+            tr.failed = false;
+            self.sync_transcript_list_len();
+            self.transcript_list.scroll_to_end();
+        }
+        self.state.drafts.remove(&key.session_id);
+
+        // Optimistic title from first user prompt until the gateway emits session.title.
+        let needs_title = self
+            .state
+            .sessions_by_profile
+            .get(&key.profile)
+            .and_then(|rows| rows.iter().find(|r| r.id == key.session_id))
+            .is_some_and(|r| {
+                let t = r.title.as_deref().unwrap_or("").trim();
+                t.is_empty() || t.eq_ignore_ascii_case("New chat") || t.eq_ignore_ascii_case("Chat")
+            });
+        if needs_title && !trimmed.is_empty() {
+            let preview: String = trimmed
+                .lines()
+                .next()
+                .unwrap_or(&trimmed)
+                .trim()
+                .chars()
+                .take(48)
+                .collect();
+            if !preview.is_empty() {
+                self.state.apply_session_title(&key.session_id, &preview);
+            }
+        }
+        self.state.touch_session_activity(&key.profile, &key.session_id);
+
+        let _ = self.cmd_tx.send(AppCommand::SubmitPrompt {
+            profile: key.profile,
+            session_id: key.session_id,
+            text: trimmed,
+            attachments,
+            queued: is_running,
+            reply_to,
+        });
+        cx.notify();
+    }
+
+    fn on_global_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &event.keystroke;
+        let ctrl = ks.modifiers.control || ks.modifiers.platform;
+        if ctrl {
+            match ks.key.as_str() {
+                "k" => self.open_overlay(ActiveOverlay::CommandPalette, window, cx),
+                "n" => {
+                    let prof = self.state.active_profile.clone();
+                    self.create_session(&prof, cx);
+                }
+                "f" => self.open_overlay(ActiveOverlay::FindBar, window, cx),
+                "\\" => self.toggle_right_sidebar(window, cx),
+                "b" => self.toggle_sidebar(cx),
+                "w" => {
+                    if let Some(idx) = self.state.active_tab {
+                        self.close_tab_at(idx, cx);
+                    }
+                }
+                "tab" if !self.state.tabs.is_empty() => {
+                    let len = self.state.tabs.len();
+                    let cur = self.state.active_tab.unwrap_or(0);
+                    let next = if ks.modifiers.shift {
+                        (cur + len - 1) % len
+                    } else {
+                        (cur + 1) % len
+                    };
+                    self.select_tab(next, cx);
+                }
+                k if k.len() == 1 && ('1'..='9').contains(&k.chars().next().unwrap()) => {
+                    let idx = (k.as_bytes()[0] - b'1') as usize;
+                    if idx < self.state.tabs.len() {
+                        self.select_tab(idx, cx);
+                    }
+                }
+                _ => {}
+            }
+        } else if ks.key == "escape" {
+            if self.state.overlay != ActiveOverlay::None {
+                self.close_overlay(window, cx);
+            } else if self.state.selecting_message_id.is_some() {
+                self.state.selecting_message_id = None;
+                let fh = self.composer_input.read(cx).focus_handle.clone();
+                window.focus(&fh, cx);
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl Render for HermesAppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vp = window.viewport_size();
+        let vp_key = (
+            f32::from(vp.width) as u32,
+            f32::from(vp.height) as u32,
+            self.state.right_wide,
+        );
+        if self.last_viewport != Some(vp_key) {
+            self.last_viewport = Some(vp_key);
+            if self.state.right_open {
+                match self.state.right_tab {
+                    RightPaneTab::Preview => self.sync_preview_webview(window, cx),
+                    RightPaneTab::Terminal => self.sync_terminal_size(window),
+                    _ => {}
+                }
+            }
+        }
+
+        let bg = to_hsla(self.state.palette.canvas);
+        let fg = to_hsla(self.state.palette.text_primary);
+        let banner = render_status_banner(self, cx);
+        let server_reqs = render_server_requests(self, window, cx);
+        let overlay = render_overlay(self, window, cx);
+        let right_pane = self
+            .state
+            .right_open
+            .then(|| render_right_sidebar(self, window, cx));
+
+        let center = if self.state.active_page == ActivePage::Chat {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+                .child(render_transcript(self, window, cx))
+                .children(server_reqs)
+                .child(render_composer(self, window, cx))
+                .into_any_element()
+        } else {
+            render_page(self, window, cx).into_any_element()
+        };
+        let chat_sidebar = (self.state.active_page == ActivePage::Chat && self.state.sidebar_open)
+            .then(|| render_sidebar(self, window, cx));
+
+        div()
+            .id("hermes-root")
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_hidden()
+            .bg(bg)
+            .text_color(fg)
+            .font_family(FONT_BODY)
+            .on_key_down(cx.listener(|this, ev, win, cx| this.on_global_key_down(ev, win, cx)))
+            .child(render_titlebar(self, window, cx))
+            .children(banner)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .w_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(render_global_nav(self, window, cx))
+                    .children(chat_sidebar)
+                    .child(center)
+                    .children(right_pane),
+            )
+            .child(render_status_bar(self, window, cx))
+            .children(overlay)
+    }
+}

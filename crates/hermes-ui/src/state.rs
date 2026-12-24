@@ -1,0 +1,1943 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+
+use hermes_gateway::{ConnectionRegistry, ConnectionState as WsState};
+use hermes_host::{FsEntry, GitReviewSnapshot};
+use hermes_protocol::{
+    CommandsCatalogResult, DesktopSlashSuggestion, GatewayEvent, GatewayEventEnvelope,
+    GroupRoom, GroupRoomEvent, GroupsCapabilitiesResult, ModelOptionProvider, ModelOptionsResult,
+    ProfileRow, ProfilesDescribeResult, ServerRequestKind, SessionCreateResult, SessionListRow,
+    SessionResumeResult, SubagentListResult, TranscriptMessage, filter_desktop_catalog_suggestions,
+    offline_slash_suggestions,
+};
+use hermes_theme::{PortalAccent, PortalPalette, SidebarStyle, ThemeMode};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SessionKey {
+    pub connection_id: String,
+    pub profile: String,
+    pub session_id: String,
+}
+
+impl SessionKey {
+    pub fn new(
+        connection_id: impl Into<String>,
+        profile: impl Into<String>,
+        session_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            connection_id: connection_id.into(),
+            profile: profile.into(),
+            session_id: session_id.into(),
+        }
+    }
+}
+
+/// Ordered attention priority per DESIGN.md:
+/// Approval > Input (Clarify/Sudo/Secret) > Failure > Running > Unread > None.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum AttentionLevel {
+    #[default]
+    None = 0,
+    Unread = 1,
+    Running = 2,
+    Failure = 3,
+    Input = 4,
+    Approval = 5,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActivePage {
+    #[default]
+    Chat,
+    Agents,
+    Groups,
+    Board,
+    Routines,
+    Skills,
+    Messaging,
+    Connections,
+    Settings,
+}
+
+impl ActivePage {
+    pub const ALL: &'static [ActivePage] = &[
+        Self::Chat,
+        Self::Agents,
+        Self::Groups,
+        Self::Board,
+        Self::Routines,
+        Self::Skills,
+        Self::Messaging,
+        Self::Connections,
+        Self::Settings,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "Chat",
+            Self::Agents => "Agents",
+            Self::Groups => "Groups",
+            Self::Board => "Board",
+            Self::Routines => "Routines",
+            Self::Skills => "Skills",
+            Self::Messaging => "Messaging",
+            Self::Connections => "Connections",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RightPaneTab {
+    #[default]
+    Terminal,
+    Files,
+    Review,
+    Preview,
+}
+
+impl RightPaneTab {
+    pub const ALL: &'static [RightPaneTab] = &[
+        Self::Terminal,
+        Self::Files,
+        Self::Review,
+        Self::Preview,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Terminal => "Terminal",
+            Self::Files => "Files",
+            Self::Review => "Review",
+            Self::Preview => "Preview",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiPreferences {
+    #[serde(default)]
+    pub mode: ThemeMode,
+    #[serde(default)]
+    pub accent: PortalAccent,
+    #[serde(default)]
+    pub sidebar_style: SidebarStyle,
+    #[serde(default)]
+    pub show_timestamps: bool,
+    #[serde(default)]
+    pub nav_collapsed: bool,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
+    #[serde(default = "default_true")]
+    pub global_hotkey_enabled: bool,
+    #[serde(default)]
+    pub hidden_agents: Vec<String>,
+    #[serde(default)]
+    pub collapsed_agents: Vec<String>,
+    #[serde(default)]
+    pub hidden_agents_expanded: bool,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            mode: ThemeMode::Dark,
+            accent: PortalAccent::Blue,
+            sidebar_style: SidebarStyle::Cards,
+            show_timestamps: false,
+            nav_collapsed: false,
+            notifications_enabled: true,
+            global_hotkey_enabled: true,
+            hidden_agents: Vec::new(),
+            collapsed_agents: Vec::new(),
+            hidden_agents_expanded: false,
+        }
+    }
+}
+
+impl UiPreferences {
+    pub fn load() -> Self {
+        let path = hermes_host::preferences_path();
+        if let Ok(raw) = fs::read_to_string(path)
+            && let Ok(prefs) = serde_json::from_str::<Self>(&raw)
+        {
+            return prefs;
+        }
+        Self::default()
+    }
+
+    pub fn save(&self) {
+        let path = hermes_host::preferences_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(raw) = serde_json::to_string_pretty(self) {
+            let _ = fs::write(path, raw);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionBanner {
+    Booting,
+    Connecting,
+    Connected,
+    Reconnecting { attempt: u32, next_retry_ms: u64 },
+    Degraded(String),
+    Exhausted(String),
+}
+
+impl From<WsState> for ConnectionBanner {
+    fn from(s: WsState) -> Self {
+        match s {
+            WsState::Idle => Self::Booting,
+            WsState::Connecting => Self::Connecting,
+            WsState::Open => Self::Connected,
+            WsState::Reconnecting {
+                attempt,
+                next_retry_ms,
+            } => Self::Reconnecting {
+                attempt,
+                next_retry_ms,
+            },
+            WsState::Closed => Self::Degraded("Gateway connection closed".to_string()),
+            WsState::Exhausted(msg) => Self::Exhausted(msg),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolCallItem {
+    pub tool_id: String,
+    pub name: String,
+    pub context: Option<String>,
+    pub args_preview: Option<String>,
+    pub result_text: Option<String>,
+    pub duration_s: Option<f64>,
+    pub image_path: Option<String>,
+    pub done: bool,
+    pub expanded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageRole {
+    User,
+    Assistant,
+    System,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatMessage {
+    pub id: String,
+    pub row_id: Option<i64>,
+    pub role: MessageRole,
+    pub text: String,
+    pub media_paths: Vec<String>,
+    pub thinking: String,
+    pub thinking_expanded: bool,
+    pub tools: Vec<ToolCallItem>,
+    pub streaming: bool,
+    pub error: Option<String>,
+    pub timestamp: Option<String>,
+    pub usage_summary: Option<String>,
+}
+
+impl ChatMessage {
+    pub fn user(text: String) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            row_id: None,
+            role: MessageRole::User,
+            text,
+            media_paths: Vec::new(),
+            thinking: String::new(),
+            thinking_expanded: false,
+            tools: Vec::new(),
+            streaming: false,
+            error: None,
+            timestamp: Some(now_hm()),
+            usage_summary: None,
+        }
+    }
+
+    pub fn system_note(text: String) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            row_id: None,
+            role: MessageRole::System,
+            text,
+            media_paths: Vec::new(),
+            thinking: String::new(),
+            thinking_expanded: false,
+            tools: Vec::new(),
+            streaming: false,
+            error: None,
+            timestamp: Some(now_hm()),
+            usage_summary: None,
+        }
+    }
+
+    pub fn assistant_streaming() -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            row_id: None,
+            role: MessageRole::Assistant,
+            text: String::new(),
+            media_paths: Vec::new(),
+            thinking: String::new(),
+            thinking_expanded: false,
+            tools: Vec::new(),
+            streaming: true,
+            error: None,
+            timestamp: Some(now_hm()),
+            usage_summary: None,
+        }
+    }
+
+    pub fn from_transcript(msg: &TranscriptMessage) -> Option<Self> {
+        let role = match msg.role.as_str() {
+            "user" => MessageRole::User,
+            "assistant" => MessageRole::Assistant,
+            "system" => MessageRole::System,
+            _ => return None,
+        };
+        let text = msg.body_text();
+        let media_paths = msg.media_urls();
+        if text.trim().is_empty()
+            && media_paths.is_empty()
+            && msg.reasoning.as_deref().unwrap_or("").is_empty()
+        {
+            return None;
+        }
+        let row_id = msg.row_id.as_ref().and_then(Value::as_i64);
+        Some(Self {
+            id: msg
+                .row_id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            row_id,
+            role,
+            text,
+            media_paths,
+            thinking: msg.reasoning.clone().unwrap_or_default(),
+            thinking_expanded: false,
+            tools: Vec::new(),
+            streaming: false,
+            error: None,
+            timestamp: msg
+                .timestamp
+                .as_ref()
+                .and_then(|v| v.as_str().map(ToString::to_string)),
+            usage_summary: None,
+        })
+    }
+}
+
+pub struct PendingRequest {
+    pub id: String,
+    pub method: String,
+    pub session_id: Option<String>,
+    pub kind: ServerRequestKind,
+    pub handle: std::sync::Arc<hermes_gateway::ServerRequestHandle>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QueuedPrompt {
+    pub admission_id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubagentItem {
+    pub id: String,
+    pub goal: String,
+    pub status: String,
+    pub model: Option<String>,
+    pub child_session_id: Option<String>,
+    pub current_tool: Option<String>,
+    pub tool_count: u64,
+    pub duration_s: Option<f64>,
+    pub summary: Option<String>,
+    pub recent_activity: Vec<String>,
+    pub expanded: bool,
+}
+
+impl SubagentItem {
+    pub fn is_live(&self) -> bool {
+        matches!(self.status.as_str(), "queued" | "running")
+    }
+
+    fn push_activity(&mut self, line: String, replace_prefix: Option<&str>) {
+        if line.trim().is_empty() {
+            return;
+        }
+        if let Some(prefix) = replace_prefix
+            && let Some(last) = self.recent_activity.last_mut()
+            && last.starts_with(prefix)
+        {
+            *last = line;
+            return;
+        }
+        self.recent_activity.push(line);
+        if self.recent_activity.len() > 12 {
+            let drain = self.recent_activity.len() - 12;
+            self.recent_activity.drain(0..drain);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct TranscriptState {
+    pub messages: Vec<ChatMessage>,
+    pub queued_prompts: Vec<QueuedPrompt>,
+    pub subagents: Vec<SubagentItem>,
+    pub subagents_collapsed: bool,
+    pub running: bool,
+    pub failed: bool,
+    pub unread: bool,
+    pub last_seq: u64,
+    pub revision: u64,
+    pub execution_generation: u64,
+    pub replay_epoch: Option<String>,
+    pub status_text: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub total_tokens: Option<(u64, u64)>,
+    pub title: Option<String>,
+    pub pending_requests: Vec<PendingRequest>,
+}
+
+/// Pure priority ordering helper matching DESIGN.md.
+pub fn compute_attention(
+    has_approval: bool,
+    has_input: bool,
+    failed: bool,
+    running: bool,
+    unread: bool,
+) -> AttentionLevel {
+    if has_approval {
+        AttentionLevel::Approval
+    } else if has_input {
+        AttentionLevel::Input
+    } else if failed {
+        AttentionLevel::Failure
+    } else if running {
+        AttentionLevel::Running
+    } else if unread {
+        AttentionLevel::Unread
+    } else {
+        AttentionLevel::None
+    }
+}
+
+impl TranscriptState {
+    pub fn attention(&self) -> AttentionLevel {
+        let has_approval = self
+            .pending_requests
+            .iter()
+            .any(|r| matches!(r.kind, ServerRequestKind::Approval(_)));
+        let has_input = !self.pending_requests.is_empty();
+        compute_attention(has_approval, has_input, self.failed, self.running, self.unread)
+    }
+
+    pub fn ensure_streaming_assistant(&mut self) -> &mut ChatMessage {
+        let needs_new = self
+            .messages
+            .last()
+            .is_none_or(|m| m.role != MessageRole::Assistant || !m.streaming);
+        if needs_new {
+            self.messages.push(ChatMessage::assistant_streaming());
+        }
+        self.messages.last_mut().unwrap()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTab {
+    pub key: SessionKey,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveOverlay {
+    #[default]
+    None,
+    CommandPalette,
+    ModelPicker,
+    FindBar,
+}
+
+pub struct AppState {
+    pub prefs: UiPreferences,
+    pub palette: PortalPalette,
+    pub active_page: ActivePage,
+    pub connection: ConnectionBanner,
+    pub connection_registry: ConnectionRegistry,
+    pub connection_id: String,
+    pub machine_label: String,
+    pub machine_collapsed: bool,
+    pub profiles: Vec<ProfileRow>,
+    pub profile_avatars: HashMap<String, gpui::ImageSource>,
+    pub remote_images: HashMap<String, gpui::ImageSource>,
+    pub remote_images_requested: HashSet<String>,
+    pub active_profile: String,
+    pub sessions_by_profile: HashMap<String, Vec<SessionListRow>>,
+    pub transcripts: HashMap<SessionKey, TranscriptState>,
+    pub tabs: Vec<SessionTab>,
+    pub active_tab: Option<usize>,
+    pub drafts: HashMap<String, String>,
+    pub gone_draft_notice: Option<String>,
+    pub active_model: String,
+    pub active_provider: String,
+    pub model_providers: Vec<ModelOptionProvider>,
+    pub slash_suggestions: Vec<DesktopSlashSuggestion>,
+    pub slash_selected: usize,
+    pub overlay: ActiveOverlay,
+    pub overlay_selected: usize,
+    pub sidebar_filter: String,
+    pub sidebar_open: bool,
+    pub sidebar_search_open: bool,
+    pub selecting_message_id: Option<String>,
+    pub context_menu_session: Option<(String, String)>,
+    pub renaming_session: Option<(String, String)>,
+    pub find_query: String,
+    pub find_matches: Vec<usize>,
+    pub find_cursor: usize,
+    pub attached_files: Vec<crate::bridge::PendingAttachment>,
+    pub reply_to: Option<(String, String)>,
+    pub copied_notice_id: Option<String>,
+    pub prompt_history: Vec<String>,
+    pub history_cursor: Option<usize>,
+    pub skin_override: Option<Value>,
+    pub hidden_set: HashSet<String>,
+    pub collapsed_set: HashSet<String>,
+    pub spawn_to_window_ms: Option<u64>,
+    pub gateway_attach_ms: Option<u64>,
+
+    // Right sidebar (Phase 3)
+    pub right_open: bool,
+    pub right_wide: bool,
+    pub right_tab: RightPaneTab,
+    pub workspace_root: PathBuf,
+    pub fs_expanded: HashSet<PathBuf>,
+    pub fs_entries: Vec<FsEntry>,
+    pub preview_file_path: Option<PathBuf>,
+    pub preview_file_text: Option<String>,
+    pub git_snapshot: Option<GitReviewSnapshot>,
+    pub git_selected_file: Option<(String, bool)>,
+    pub git_diff_text: String,
+    pub git_status_msg: Option<String>,
+    pub preview_url: String,
+    pub preview_error: Option<String>,
+    pub terminal_lines: Vec<String>,
+    pub terminal_styled: Vec<hermes_host::TerminalLine>,
+
+    // Phase 4 page data
+    pub cron_data: Option<Value>,
+    pub skills_data: Option<Value>,
+    pub skills_notice: Option<String>,
+    pub skills_filter: String,
+    pub messaging_data: Option<Value>,
+    pub pairing_data: Option<Value>,
+    pub messaging_notice: Option<String>,
+    pub expanded_platform_id: Option<String>,
+    pub connectors_data: Option<Value>,
+    pub vault_data: Option<Value>,
+    pub prompt_history_remote: Vec<String>,
+    pub settings_notice: Option<String>,
+    pub provider_slug_pick: String,
+    pub account_free_tier: Option<Value>,
+    pub account_billing: Option<Value>,
+    pub conn_status_msg: Option<String>,
+
+    // Milestone 2: Bot Mode, Groups, Kanban
+    pub editing_profile: Option<String>,
+    pub profile_detail: Option<ProfilesDescribeResult>,
+    pub bot_color_pick: String,
+    pub bot_status_msg: Option<String>,
+    pub groups_caps: Option<GroupsCapabilitiesResult>,
+    pub group_rooms: Vec<GroupRoom>,
+    pub active_group_id: Option<String>,
+    pub group_events: HashMap<String, Vec<GroupRoomEvent>>,
+    pub group_driver_status: HashMap<String, Value>,
+    pub new_group_members: HashSet<String>,
+    pub group_status_msg: Option<String>,
+    pub kanban_board: Option<Value>,
+    pub kanban_boards: Vec<Value>,
+    pub kanban_slug: String,
+    pub kanban_assignee: String,
+    pub kanban_status_msg: Option<String>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new(UiPreferences::default(), "default".to_string())
+    }
+}
+
+impl AppState {
+    pub fn new(prefs: UiPreferences, active_profile: String) -> Self {
+        let palette = PortalPalette::build(prefs.mode, prefs.accent);
+        let hidden_set = prefs.hidden_agents.iter().cloned().collect();
+        let collapsed_set = prefs.collapsed_agents.iter().cloned().collect();
+        let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let connection_registry = ConnectionRegistry::load();
+        let connection_id = connection_registry.active().id.clone();
+        let machine_label = connection_registry.active().label.clone();
+        let mut st = Self {
+            prefs,
+            palette,
+            active_page: ActivePage::Chat,
+            connection: ConnectionBanner::Booting,
+            connection_registry,
+            connection_id,
+            machine_label,
+            machine_collapsed: false,
+            profiles: vec![ProfileRow {
+                name: active_profile.clone(),
+                is_default: true,
+                display_name: Some("Hermes".to_string()),
+                ..Default::default()
+            }],
+            profile_avatars: HashMap::new(),
+            remote_images: HashMap::new(),
+            remote_images_requested: HashSet::new(),
+            active_profile,
+            sessions_by_profile: HashMap::new(),
+            transcripts: HashMap::new(),
+            tabs: Vec::new(),
+            active_tab: None,
+            drafts: HashMap::new(),
+            gone_draft_notice: None,
+            active_model: String::new(),
+            active_provider: String::new(),
+            model_providers: Vec::new(),
+            slash_suggestions: offline_slash_suggestions(),
+            slash_selected: 0,
+            overlay: ActiveOverlay::None,
+            overlay_selected: 0,
+            sidebar_filter: String::new(),
+            sidebar_open: true,
+            sidebar_search_open: false,
+            selecting_message_id: None,
+            context_menu_session: None,
+            renaming_session: None,
+            find_query: String::new(),
+            find_matches: Vec::new(),
+            find_cursor: 0,
+            attached_files: Vec::new(),
+            reply_to: None,
+            copied_notice_id: None,
+            prompt_history: Vec::new(),
+            history_cursor: None,
+            skin_override: None,
+            hidden_set,
+            collapsed_set,
+            spawn_to_window_ms: None,
+            gateway_attach_ms: None,
+            right_open: false,
+            right_wide: false,
+            right_tab: RightPaneTab::Terminal,
+            workspace_root,
+            fs_expanded: HashSet::new(),
+            fs_entries: Vec::new(),
+            preview_file_path: None,
+            preview_file_text: None,
+            git_snapshot: None,
+            git_selected_file: None,
+            git_diff_text: String::new(),
+            git_status_msg: None,
+            preview_url: String::new(),
+            preview_error: None,
+            terminal_lines: Vec::new(),
+            terminal_styled: Vec::new(),
+            cron_data: None,
+            skills_data: None,
+            skills_notice: None,
+            skills_filter: String::new(),
+            messaging_data: None,
+            pairing_data: None,
+            messaging_notice: None,
+            expanded_platform_id: None,
+            connectors_data: None,
+            vault_data: None,
+            prompt_history_remote: Vec::new(),
+            settings_notice: None,
+            provider_slug_pick: "openrouter".to_string(),
+            account_free_tier: None,
+            account_billing: None,
+            conn_status_msg: None,
+            editing_profile: None,
+            profile_detail: None,
+            bot_color_pick: "#2a4bf0".to_string(),
+            bot_status_msg: None,
+            groups_caps: None,
+            group_rooms: Vec::new(),
+            active_group_id: None,
+            group_events: HashMap::new(),
+            group_driver_status: HashMap::new(),
+            new_group_members: HashSet::new(),
+            group_status_msg: None,
+            kanban_board: None,
+            kanban_boards: Vec::new(),
+            kanban_slug: String::new(),
+            kanban_assignee: String::new(),
+            kanban_status_msg: None,
+        };
+        st.rebuild_fs_entries();
+        st
+    }
+
+    /// Soft re-home per `apps/desktop/AGENTS.md`: wipe gateway-bound caches explicitly,
+    /// keep shell and UI preferences intact, then dial the new connection.
+    pub fn soft_rehome(&mut self, connection_id: String, machine_label: String) {
+        self.connection_id = connection_id;
+        self.machine_label = machine_label;
+        self.connection = ConnectionBanner::Connecting;
+        self.sessions_by_profile.clear();
+        self.transcripts.clear();
+        self.tabs.clear();
+        self.active_tab = None;
+        self.active_model.clear();
+        self.active_provider.clear();
+        self.model_providers.clear();
+        self.profile_avatars.clear();
+        self.remote_images.clear();
+        self.remote_images_requested.clear();
+        self.selecting_message_id = None;
+        self.context_menu_session = None;
+        self.renaming_session = None;
+        self.slash_suggestions = offline_slash_suggestions();
+        self.cron_data = None;
+        self.skills_data = None;
+        self.skills_notice = None;
+        self.messaging_data = None;
+        self.pairing_data = None;
+        self.messaging_notice = None;
+        self.expanded_platform_id = None;
+        self.connectors_data = None;
+        self.vault_data = None;
+        self.prompt_history_remote.clear();
+        self.account_free_tier = None;
+        self.account_billing = None;
+        self.profile_detail = None;
+        self.groups_caps = None;
+        self.group_rooms.clear();
+        self.active_group_id = None;
+        self.group_events.clear();
+        self.group_driver_status.clear();
+        self.kanban_board = None;
+        self.kanban_boards.clear();
+    }
+
+    pub fn rebuild_fs_entries(&mut self) {
+        let mut out = Vec::new();
+        self.collect_fs_dir(&self.workspace_root.clone(), 0, &mut out);
+        self.fs_entries = out;
+    }
+
+    fn collect_fs_dir(&self, dir: &std::path::Path, depth: usize, out: &mut Vec<FsEntry>) {
+        if depth > 4 || out.len() > 600 {
+            return;
+        }
+        for entry in hermes_host::list_dir_children(dir, depth) {
+            let is_dir = entry.is_dir;
+            let path = entry.path.clone();
+            out.push(entry);
+            if is_dir && self.fs_expanded.contains(&path) {
+                self.collect_fs_dir(&path, depth + 1, out);
+            }
+        }
+    }
+
+    pub fn active_key(&self) -> Option<&SessionKey> {
+        self.active_tab
+            .and_then(|idx| self.tabs.get(idx))
+            .map(|t| &t.key)
+    }
+
+    pub fn active_transcript(&self) -> Option<&TranscriptState> {
+        self.active_key().and_then(|k| self.transcripts.get(k))
+    }
+
+    pub fn active_transcript_mut(&mut self) -> Option<&mut TranscriptState> {
+        let key = self.active_key()?.clone();
+        Some(self.transcripts.entry(key).or_default())
+    }
+
+    pub fn active_session_id(&self) -> Option<&str> {
+        self.active_key().map(|k| k.session_id.as_str())
+    }
+
+    pub fn refresh_local_profile_avatars(&mut self) {
+        let is_local = self.connection_id == "local";
+        let profiles = self.profiles.clone();
+        for prof in profiles {
+            if !prof.has_avatar {
+                self.profile_avatars.remove(&prof.name);
+                continue;
+            }
+            if !is_local {
+                continue;
+            }
+            if self.profile_avatars.contains_key(&prof.name) {
+                continue;
+            }
+            let from_row = (!prof.path.trim().is_empty())
+                .then(|| hermes_host::profile_avatar_in_dir(std::path::Path::new(&prof.path)))
+                .flatten();
+            let resolved = from_row.or_else(|| hermes_host::profile_avatar_path(&prof.name));
+            if let Some(path) = resolved {
+                self.profile_avatars
+                    .insert(prof.name, gpui::ImageSource::from(path));
+            }
+        }
+    }
+
+    pub fn set_profile_avatar_bytes(&mut self, profile: &str, mime: &str, bytes: Vec<u8>) {
+        let format = match mime.trim().to_ascii_lowercase().as_str() {
+            "image/png" => gpui::ImageFormat::Png,
+            "image/jpeg" | "image/jpg" => gpui::ImageFormat::Jpeg,
+            "image/webp" => gpui::ImageFormat::Webp,
+            _ => return,
+        };
+        let img = std::sync::Arc::new(gpui::Image::from_bytes(format, bytes));
+        self.profile_avatars
+            .insert(profile.to_string(), gpui::ImageSource::Image(img));
+    }
+
+    pub fn set_remote_image_bytes(&mut self, url: &str, mime: &str, bytes: Vec<u8>) {
+        let format = match mime.trim().to_ascii_lowercase().as_str() {
+            "image/png" => gpui::ImageFormat::Png,
+            "image/jpeg" | "image/jpg" => gpui::ImageFormat::Jpeg,
+            "image/webp" => gpui::ImageFormat::Webp,
+            "image/gif" => gpui::ImageFormat::Gif,
+            _ => return,
+        };
+        let img = std::sync::Arc::new(gpui::Image::from_bytes(format, bytes));
+        self.remote_images
+            .insert(url.to_string(), gpui::ImageSource::Image(img));
+    }
+
+    pub fn refresh_palette(&mut self) {
+        let mut p = PortalPalette::build(self.prefs.mode, self.prefs.accent);
+        if let Some(skin) = &self.skin_override {
+            p.apply_skin_json(skin);
+        }
+        self.palette = p;
+    }
+
+    pub fn set_theme_mode(&mut self, mode: ThemeMode) {
+        self.prefs.mode = mode;
+        self.refresh_palette();
+        self.prefs.save();
+    }
+
+    pub fn set_accent(&mut self, accent: PortalAccent) {
+        self.prefs.accent = accent;
+        self.refresh_palette();
+        self.prefs.save();
+    }
+
+    pub fn set_sidebar_style(&mut self, style: SidebarStyle) {
+        self.prefs.sidebar_style = style;
+        self.prefs.save();
+    }
+
+    pub fn toggle_agent_hidden(&mut self, profile: &str) {
+        if self.hidden_set.contains(profile) {
+            self.hidden_set.remove(profile);
+        } else {
+            self.hidden_set.insert(profile.to_string());
+        }
+        self.prefs.hidden_agents = self.hidden_set.iter().cloned().collect();
+        self.prefs.save();
+    }
+
+    pub fn toggle_agent_collapsed(&mut self, profile: &str) {
+        if self.collapsed_set.contains(profile) {
+            self.collapsed_set.remove(profile);
+        } else {
+            self.collapsed_set.insert(profile.to_string());
+        }
+        self.prefs.collapsed_agents = self.collapsed_set.iter().cloned().collect();
+        self.prefs.save();
+    }
+
+    pub fn open_or_focus_tab(&mut self, key: SessionKey, title: String) {
+        if let Some(idx) = self.tabs.iter().position(|t| t.key == key) {
+            self.active_tab = Some(idx);
+        } else {
+            self.tabs.push(SessionTab {
+                key: key.clone(),
+                title,
+            });
+            self.active_tab = Some(self.tabs.len() - 1);
+        }
+        self.active_profile = key.profile.clone();
+        self.active_page = ActivePage::Chat;
+        if let Some(tr) = self.transcripts.get_mut(&key) {
+            tr.unread = false;
+        }
+        self.gone_draft_notice = None;
+    }
+
+    pub fn close_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(idx);
+        if self.tabs.is_empty() {
+            self.active_tab = None;
+        } else if let Some(active) = self.active_tab {
+            if active == idx {
+                self.active_tab = Some(idx.min(self.tabs.len() - 1));
+            } else if active > idx {
+                self.active_tab = Some(active - 1);
+            }
+        }
+    }
+
+    pub fn remove_session_locally(&mut self, profile: &str, session_id: &str) {
+        if let Some(rows) = self.sessions_by_profile.get_mut(profile) {
+            rows.retain(|r| r.id != session_id);
+        }
+        if let Some(idx) = self.tabs.iter().position(|t| t.key.session_id == session_id) {
+            self.close_tab(idx);
+        }
+    }
+
+    pub fn handle_gone_session(&mut self, missing_id: &str) -> Option<String> {
+        let unsent = self.drafts.remove(missing_id).filter(|s| !s.is_empty());
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.key.session_id == missing_id)
+        {
+            self.close_tab(idx);
+        }
+        if let Some(text) = &unsent {
+            self.gone_draft_notice = Some(
+                "Previous session no longer exists — restored your unsent draft.".to_string(),
+            );
+            return Some(text.clone());
+        }
+        None
+    }
+
+    pub fn apply_session_created(&mut self, profile: &str, res: SessionCreateResult) {
+        let key = SessionKey::new(self.connection_id.clone(), profile, &res.session_id);
+        let title = res
+            .info
+            .as_ref()
+            .and_then(|i| i.title.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "New chat".to_string());
+        let tr = self.transcripts.entry(key.clone()).or_default();
+        tr.running = res.running;
+        tr.revision = res.revision;
+        tr.execution_generation = res.execution_generation;
+        if res.replay_epoch.is_some() {
+            tr.replay_epoch = res.replay_epoch;
+        }
+        tr.last_seq = tr.last_seq.max(res.last_sequence);
+        if let Some(info) = &res.info {
+            tr.model = info.model.clone();
+            tr.provider = info.provider.clone();
+            tr.reasoning_effort = info.reasoning_effort.clone();
+            if let Some(m) = &info.model {
+                self.active_model = m.clone();
+            }
+            if let Some(p) = &info.provider {
+                self.active_provider = p.clone();
+            }
+        }
+        tr.messages = res
+            .messages
+            .iter()
+            .filter_map(ChatMessage::from_transcript)
+            .collect();
+        let rows = self
+            .sessions_by_profile
+            .entry(profile.to_string())
+            .or_default();
+        if !rows.iter().any(|r| r.id == res.session_id) {
+            let now_secs = chrono::Utc::now().timestamp() as f64;
+            rows.push(SessionListRow {
+                id: res.session_id.clone(),
+                title: Some(title.clone()),
+                started_at: Some(serde_json::json!(now_secs)),
+                last_active_at: Some(serde_json::json!(now_secs)),
+                ..Default::default()
+            });
+            hermes_protocol::sort_session_rows(rows);
+        }
+        self.open_or_focus_tab(key, title);
+    }
+
+    pub fn apply_session_resumed(&mut self, profile: &str, res: SessionResumeResult) {
+        let key = SessionKey::new(self.connection_id.clone(), profile, &res.session_id);
+        let title = res
+            .info
+            .as_ref()
+            .and_then(|i| i.title.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                self.sessions_by_profile
+                    .get(profile)
+                    .and_then(|rows| rows.iter().find(|r| r.id == res.session_id))
+                    .map(|r| r.display_title().to_string())
+                    .unwrap_or_else(|| "Chat".to_string())
+            });
+        let tr = self.transcripts.entry(key.clone()).or_default();
+        tr.running = res.running;
+        tr.revision = res.revision;
+        tr.execution_generation = res.execution_generation;
+        if res.replay_epoch.is_some() {
+            tr.replay_epoch = res.replay_epoch;
+        }
+        tr.last_seq = tr.last_seq.max(res.last_sequence);
+        if let Some(info) = &res.info {
+            tr.model = info.model.clone();
+            tr.provider = info.provider.clone();
+            tr.reasoning_effort = info.reasoning_effort.clone();
+            if let Some(m) = &info.model {
+                self.active_model = m.clone();
+            }
+            if let Some(p) = &info.provider {
+                self.active_provider = p.clone();
+            }
+        }
+        tr.messages = res
+            .messages
+            .iter()
+            .filter_map(ChatMessage::from_transcript)
+            .collect();
+        self.open_or_focus_tab(key, title);
+    }
+
+    pub fn apply_models(&mut self, res: ModelOptionsResult) {
+        if !res.model.is_empty() {
+            self.active_model = res.model;
+        }
+        if !res.provider.is_empty() {
+            self.active_provider = res.provider;
+        }
+        self.model_providers = res.providers;
+    }
+
+    pub fn flattened_models(&self) -> Vec<(String, String, String, String)> {
+        // (provider_slug, provider_name, model_id, search_text)
+        let mut out = Vec::new();
+        for prov in &self.model_providers {
+            for m in prov.model_ids() {
+                let search = format!("{} {} {}", prov.name, prov.slug, m);
+                out.push((prov.slug.clone(), prov.name.clone(), m, search));
+            }
+        }
+        out
+    }
+
+    pub fn apply_catalog(&mut self, catalog: CommandsCatalogResult) {
+        self.slash_suggestions = filter_desktop_catalog_suggestions(&catalog);
+    }
+
+    pub fn apply_gateway_event(&mut self, env: GatewayEventEnvelope) {
+        if let Some(sid) = env.session_id.as_deref() {
+            let key = self.find_or_default_key(sid);
+            if let Some(tr) = self.transcripts.get_mut(&key) {
+                if let Some(seq) = env.seq {
+                    tr.last_seq = tr.last_seq.max(seq);
+                }
+                if let Some(exec_gen) = env.execution_generation {
+                    tr.execution_generation = tr.execution_generation.max(exec_gen);
+                }
+            }
+        }
+
+        match env.event {
+            GatewayEvent::GatewayReady { skin, .. } => {
+                self.connection = ConnectionBanner::Connected;
+                if let Some(s) = skin {
+                    self.skin_override = Some(s);
+                    self.refresh_palette();
+                }
+            }
+            GatewayEvent::MessageStart { .. } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.running = true;
+                    tr.failed = false;
+                    tr.ensure_streaming_assistant();
+                }
+            }
+            GatewayEvent::MessageDelta { text, .. } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.running = true;
+                    let msg = tr.ensure_streaming_assistant();
+                    msg.text.push_str(&text);
+                }
+            }
+            GatewayEvent::MessageInterim { text } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.status_text = Some(text);
+                }
+            }
+            GatewayEvent::ThinkingDelta { text } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.running = true;
+                    let msg = tr.ensure_streaming_assistant();
+                    msg.thinking.push_str(&text);
+                }
+            }
+            GatewayEvent::ToolStart {
+                tool_id,
+                name,
+                context,
+                args,
+            } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.running = true;
+                    let msg = tr.ensure_streaming_assistant();
+                    let args_preview = args
+                        .as_ref()
+                        .and_then(|v| serde_json::to_string(v).ok())
+                        .map(|s| truncate_chars(&s, 220));
+                    if !msg
+                        .tools
+                        .iter()
+                        .any(|t| t.tool_id == tool_id && !tool_id.is_empty())
+                    {
+                        msg.tools.push(ToolCallItem {
+                            tool_id,
+                            name,
+                            context,
+                            args_preview,
+                            result_text: None,
+                            duration_s: None,
+                            image_path: None,
+                            done: false,
+                            expanded: false,
+                        });
+                    }
+                }
+            }
+            GatewayEvent::ToolComplete {
+                tool_id,
+                name,
+                duration_s,
+                summary,
+                result_text,
+                result,
+                image_path,
+            } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    let msg = tr.ensure_streaming_assistant();
+                    let text = result_text
+                        .or(summary)
+                        .or_else(|| result.map(|r| r.to_string()))
+                        .map(|s| truncate_chars(&s, 1200));
+                    if let Some(ref img_p) = image_path
+                        && !img_p.trim().is_empty()
+                        && !msg.media_paths.contains(img_p)
+                    {
+                        msg.media_paths.push(img_p.clone());
+                    }
+                    if let Some(item) = msg
+                        .tools
+                        .iter_mut()
+                        .rev()
+                        .find(|t| (!tool_id.is_empty() && t.tool_id == tool_id) || t.name == name)
+                    {
+                        item.done = true;
+                        item.duration_s = duration_s;
+                        item.result_text = text;
+                        item.image_path = image_path;
+                    }
+                }
+            }
+            GatewayEvent::MessageComplete {
+                text,
+                reasoning,
+                error,
+                usage,
+                ..
+            } => {
+                if let Some(sid) = env.session_id {
+                    let is_active = self.active_session_id() == Some(sid.as_str());
+                    let key = self.find_or_default_key(&sid);
+                    let prof = key.profile.clone();
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.running = false;
+                    tr.status_text = None;
+                    if error.is_some() {
+                        tr.failed = true;
+                    }
+                    if !is_active {
+                        tr.unread = true;
+                    }
+                    let msg = tr.ensure_streaming_assistant();
+                    msg.streaming = false;
+                    if let Some(t) = text
+                        && (msg.text.is_empty() || t.len() >= msg.text.len())
+                    {
+                        msg.text = t;
+                    }
+                    if let Some(r) = reasoning
+                        && msg.thinking.is_empty()
+                    {
+                        msg.thinking = r;
+                    }
+                    msg.error = error;
+                    if let Some(u) = usage {
+                        let inp = u.get("input_tokens").and_then(Value::as_u64);
+                        let out = u.get("output_tokens").and_then(Value::as_u64);
+                        if let (Some(i), Some(o)) = (inp, out) {
+                            msg.usage_summary = Some(format!("{i} in / {o} out"));
+                            tr.total_tokens = Some((i, o));
+                        }
+                    }
+                    if !tr.queued_prompts.is_empty() {
+                        let next = tr.queued_prompts.remove(0);
+                        tr.messages.push(ChatMessage::user(next.text));
+                        tr.running = true;
+                    }
+                    self.touch_session_activity(&prof, &sid);
+                }
+            }
+            GatewayEvent::SessionUsage {
+                input_tokens,
+                output_tokens,
+                ..
+            } => {
+                if let Some(sid) = env.session_id
+                    && let (Some(i), Some(o)) = (input_tokens, output_tokens)
+                {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.total_tokens = Some((i, o));
+                }
+            }
+            GatewayEvent::SessionTitle { session_id, title } => {
+                if !title.trim().is_empty() {
+                    if !session_id.is_empty() {
+                        self.apply_session_title(&session_id, &title);
+                    }
+                    if let Some(outer_sid) = env.session_id.as_deref()
+                        && outer_sid != session_id
+                    {
+                        self.apply_session_title(outer_sid, &title);
+                    }
+                }
+            }
+            GatewayEvent::SessionInfo { raw } => {
+                if let Some(title) = raw.get("title").and_then(Value::as_str)
+                    && !title.trim().is_empty()
+                {
+                    if let Some(inner_sid) = raw.get("session_id").and_then(Value::as_str) {
+                        self.apply_session_title(inner_sid, title);
+                    }
+                    if let Some(outer_sid) = env.session_id.as_deref() {
+                        self.apply_session_title(outer_sid, title);
+                    }
+                }
+            }
+            GatewayEvent::StatusUpdate { text, .. } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.status_text = text;
+                }
+            }
+            GatewayEvent::RequestCancel { id, .. } => {
+                for tr in self.transcripts.values_mut() {
+                    tr.pending_requests.retain(|r| r.id != id);
+                }
+            }
+            GatewayEvent::ApprovalCancelled {
+                session_id,
+                request_ids,
+                ..
+            } => {
+                let key = self.find_or_default_key(&session_id);
+                if let Some(tr) = self.transcripts.get_mut(&key) {
+                    tr.pending_requests
+                        .retain(|r| !request_ids.contains(&r.id));
+                }
+            }
+            GatewayEvent::Subagent { kind, raw } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    let sub_id = raw
+                        .get("subagent_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| {
+                            format!("task-{}", raw.get("task_index").and_then(Value::as_u64).unwrap_or(0))
+                        });
+                    let pos = tr.subagents.iter().position(|s| s.id == sub_id);
+                    let item = if let Some(idx) = pos {
+                        &mut tr.subagents[idx]
+                    } else {
+                        tr.subagents.push(SubagentItem {
+                            id: sub_id,
+                            goal: String::new(),
+                            status: "queued".to_string(),
+                            model: None,
+                            child_session_id: None,
+                            current_tool: None,
+                            tool_count: 0,
+                            duration_s: None,
+                            summary: None,
+                            recent_activity: Vec::new(),
+                            expanded: false,
+                        });
+                        tr.subagents.last_mut().unwrap()
+                    };
+
+                    if let Some(goal) = raw.get("goal").and_then(Value::as_str)
+                        && !goal.trim().is_empty()
+                    {
+                        item.goal = goal.to_string();
+                    }
+                    if let Some(model) = raw.get("model").and_then(Value::as_str)
+                        && !model.trim().is_empty()
+                    {
+                        item.model = Some(model.to_string());
+                    }
+                    if let Some(csid) = raw.get("child_session_id").and_then(Value::as_str)
+                        && !csid.trim().is_empty()
+                    {
+                        item.child_session_id = Some(csid.to_string());
+                    }
+                    if let Some(tc) = raw.get("tool_count").and_then(Value::as_u64) {
+                        item.tool_count = tc;
+                    }
+                    if let Some(dur) = raw.get("duration_seconds").and_then(Value::as_f64) {
+                        item.duration_s = Some(dur);
+                    }
+                    if let Some(sum) = raw.get("summary").and_then(Value::as_str)
+                        && !sum.trim().is_empty()
+                    {
+                        item.summary = Some(truncate_chars(sum, 400));
+                    }
+
+                    match kind.as_str() {
+                        "subagent.spawn_requested" => {
+                            if !item.is_live()
+                                && !matches!(
+                                    item.status.as_str(),
+                                    "completed" | "failed" | "interrupted"
+                                )
+                            {
+                                item.status = "queued".to_string();
+                            }
+                        }
+                        "subagent.start" => {
+                            item.status = "running".to_string();
+                        }
+                        "subagent.tool" => {
+                            item.status = "running".to_string();
+                            let tool_name = raw
+                                .get("tool_name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool");
+                            item.current_tool = Some(tool_name.to_string());
+                            if raw.get("tool_count").is_none() {
+                                item.tool_count = item.tool_count.saturating_add(1);
+                            }
+                            let preview = raw
+                                .get("tool_preview")
+                                .or_else(|| raw.get("text"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let line = if preview.trim().is_empty() {
+                                format!("⚙ {tool_name}")
+                            } else {
+                                format!("⚙ {tool_name}: {}", truncate_chars(preview.trim(), 96))
+                            };
+                            item.push_activity(line, None);
+                        }
+                        "subagent.progress" => {
+                            item.status = "running".to_string();
+                            if let Some(text) = raw.get("text").and_then(Value::as_str) {
+                                item.push_activity(truncate_chars(text.trim(), 140), None);
+                            }
+                        }
+                        "subagent.thinking" => {
+                            item.status = "running".to_string();
+                            if let Some(text) = raw.get("text").and_then(Value::as_str)
+                                && !text.trim().is_empty()
+                            {
+                                item.push_activity(
+                                    format!("💭 {}", truncate_chars(text.trim(), 140)),
+                                    Some("💭 "),
+                                );
+                            }
+                        }
+                        "subagent.text" => {
+                            item.status = "running".to_string();
+                            if let Some(text) = raw.get("text").and_then(Value::as_str)
+                                && !text.trim().is_empty()
+                            {
+                                item.push_activity(
+                                    format!("› {}", truncate_chars(text.trim(), 140)),
+                                    Some("› "),
+                                );
+                            }
+                        }
+                        "subagent.complete" => {
+                            let status = raw
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("completed");
+                            item.status = status.to_string();
+                            item.current_tool = None;
+                            if let Some(sum) = item.summary.clone() {
+                                item.push_activity(format!("✓ {}", truncate_chars(&sum, 160)), None);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn apply_subagent_list(
+        &mut self,
+        profile: &str,
+        session_id: &str,
+        res: SubagentListResult,
+    ) {
+        let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
+        let tr = self.transcripts.entry(key).or_default();
+
+        for row in res.subagents {
+            let Some(id) = row.subagent_id.filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if let Some(existing) = tr.subagents.iter_mut().find(|s| s.id == id) {
+                if let Some(g) = row.goal.filter(|s| !s.trim().is_empty()) {
+                    existing.goal = g;
+                }
+                if let Some(st) = row.status.filter(|s| !s.is_empty()) {
+                    existing.status = st;
+                }
+                if row.model.is_some() {
+                    existing.model = row.model;
+                }
+                if row.child_session_id.is_some() {
+                    existing.child_session_id = row.child_session_id;
+                }
+                if let Some(tc) = row.tool_count {
+                    existing.tool_count = existing.tool_count.max(tc);
+                }
+                if row.duration_seconds.is_some() {
+                    existing.duration_s = row.duration_seconds;
+                }
+                if row.summary.is_some() {
+                    existing.summary = row.summary;
+                }
+                if row.current_tool.is_some() {
+                    existing.current_tool = row.current_tool;
+                }
+            } else {
+                tr.subagents.push(SubagentItem {
+                    id,
+                    goal: row.goal.unwrap_or_default(),
+                    status: row.status.unwrap_or_else(|| "running".to_string()),
+                    model: row.model,
+                    child_session_id: row.child_session_id,
+                    current_tool: row.current_tool,
+                    tool_count: row.tool_count.unwrap_or(0),
+                    duration_s: row.duration_seconds,
+                    summary: row.summary,
+                    recent_activity: Vec::new(),
+                    expanded: false,
+                });
+            }
+        }
+
+        for out in res.outcomes {
+            let Some(id) = out.get("subagent_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if tr.subagents.iter().any(|s| s.id == id) {
+                continue;
+            }
+            let status = out
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("completed")
+                .to_string();
+            let goal = out
+                .get("goal")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            tr.subagents.push(SubagentItem {
+                id: id.to_string(),
+                goal,
+                status,
+                model: out.get("model").and_then(Value::as_str).map(ToString::to_string),
+                child_session_id: out
+                    .get("child_session_id")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+                current_tool: None,
+                tool_count: out.get("tool_count").and_then(Value::as_u64).unwrap_or(0),
+                duration_s: out.get("duration_seconds").and_then(Value::as_f64),
+                summary: out
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(|s| truncate_chars(s, 400)),
+                recent_activity: Vec::new(),
+                expanded: false,
+            });
+        }
+    }
+
+    pub fn active_subagent_count(&self, profile: &str, session_id: &str) -> usize {
+        let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
+        self.transcripts
+            .get(&key)
+            .map(|t| t.subagents.iter().filter(|s| s.is_live()).count())
+            .unwrap_or(0)
+    }
+
+    pub fn toggle_subagent_expanded(&mut self, subagent_id: &str) {
+        if let Some(tr) = self.active_transcript_mut()
+            && let Some(item) = tr.subagents.iter_mut().find(|s| s.id == subagent_id)
+        {
+            item.expanded = !item.expanded;
+        }
+    }
+
+    pub fn clear_finished_subagents(&mut self) {
+        if let Some(tr) = self.active_transcript_mut() {
+            tr.subagents.retain(SubagentItem::is_live);
+        }
+    }
+
+    pub fn push_server_request(&mut self, req: hermes_gateway::InboundServerRequest) {
+        let sid = req.kind.session_id().map(ToString::to_string);
+        let key = match sid.as_deref() {
+            Some(s) => self.find_or_default_key(s),
+            None => match self.active_key() {
+                Some(k) => k.clone(),
+                None => SessionKey::new(
+                    self.connection_id.clone(),
+                    self.active_profile.clone(),
+                    "pending",
+                ),
+            },
+        };
+        let tr = self.transcripts.entry(key).or_default();
+        tr.pending_requests.push(PendingRequest {
+            id: req.id,
+            method: req.method,
+            session_id: sid,
+            kind: req.kind,
+            handle: req.handle,
+        });
+    }
+
+    pub fn toggle_thinking(&mut self, msg_id: &str) {
+        if let Some(tr) = self.active_transcript_mut()
+            && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
+        {
+            msg.thinking_expanded = !msg.thinking_expanded;
+        }
+    }
+
+    pub fn toggle_tool(&mut self, msg_id: &str, tool_idx: usize) {
+        if let Some(tr) = self.active_transcript_mut()
+            && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
+            && let Some(t) = msg.tools.get_mut(tool_idx)
+        {
+            t.expanded = !t.expanded;
+        }
+    }
+
+    pub fn touch_session_activity(&mut self, profile: &str, session_id: &str) {
+        let now_secs = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+        let fallback_title = self
+            .tabs
+            .iter()
+            .find(|t| t.key.session_id == session_id)
+            .map(|t| t.title.clone());
+        let rows = self
+            .sessions_by_profile
+            .entry(profile.to_string())
+            .or_default();
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.id == session_id || r.effective_id() == session_id)
+        {
+            row.last_active_at = Some(serde_json::json!(now_secs));
+        } else {
+            rows.push(SessionListRow {
+                id: session_id.to_string(),
+                title: fallback_title,
+                started_at: Some(serde_json::json!(now_secs)),
+                last_active_at: Some(serde_json::json!(now_secs)),
+                ..Default::default()
+            });
+        }
+        hermes_protocol::sort_session_rows(rows);
+    }
+
+    pub fn apply_session_title(&mut self, session_id: &str, title: &str) {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = self.find_or_default_key(session_id);
+        if let Some(tr) = self.transcripts.get_mut(&key) {
+            tr.title = Some(trimmed.to_string());
+        }
+        for tab in &mut self.tabs {
+            if tab.key.session_id == session_id {
+                tab.title = trimmed.to_string();
+            }
+        }
+        for rows in self.sessions_by_profile.values_mut() {
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|r| r.id == session_id || r.effective_id() == session_id)
+            {
+                row.title = Some(trimmed.to_string());
+            }
+        }
+    }
+
+    pub fn session_attention(&self, profile: &str, session_id: &str) -> AttentionLevel {
+        let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
+        self.transcripts
+            .get(&key)
+            .map(TranscriptState::attention)
+            .unwrap_or(AttentionLevel::None)
+    }
+
+    pub fn agent_attention(&self, profile: &str) -> AttentionLevel {
+        let mut max_level = AttentionLevel::None;
+        if let Some(rows) = self.sessions_by_profile.get(profile) {
+            for r in rows {
+                let lvl = self.session_attention(profile, &r.id);
+                if lvl > max_level {
+                    max_level = lvl;
+                }
+            }
+        }
+        max_level
+    }
+
+    pub fn recompute_find_matches(&mut self) {
+        self.find_cursor = 0;
+        let q = self.find_query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            self.find_matches.clear();
+            return;
+        }
+        let matches = self
+            .active_transcript()
+            .map(|tr| {
+                tr.messages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, msg)| {
+                        msg.text.to_ascii_lowercase().contains(&q)
+                            || msg.thinking.to_ascii_lowercase().contains(&q)
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.find_matches = matches;
+    }
+
+    fn find_or_default_key(&self, session_id: &str) -> SessionKey {
+        if let Some(tab) = self.tabs.iter().find(|t| t.key.session_id == session_id) {
+            return tab.key.clone();
+        }
+        for (profile, rows) in &self.sessions_by_profile {
+            if rows.iter().any(|r| r.id == session_id) {
+                return SessionKey::new(self.connection_id.clone(), profile.clone(), session_id);
+            }
+        }
+        SessionKey::new(self.connection_id.clone(), self.active_profile.clone(), session_id)
+    }
+}
+
+/// Extract the first fenced ```html artifact block from assistant markdown, if any.
+pub fn extract_html_code_block(markdown: &str) -> Option<String> {
+    let mut in_html = false;
+    let mut buf = String::new();
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if !in_html {
+            if let Some(rest) = trimmed.strip_prefix("```") {
+                let lang = rest.trim().to_ascii_lowercase();
+                if lang == "html" || lang == "htm" {
+                    in_html = true;
+                }
+            }
+        } else if trimmed.starts_with("```") {
+            return (!buf.trim().is_empty()).then_some(buf);
+        } else {
+            buf.push_str(line);
+            buf.push('\n');
+        }
+    }
+    None
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+fn now_hm() -> String {
+    chrono::Local::now().format("%H:%M").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gone_session_adopts_unsent_draft_once() {
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s-dead");
+        st.open_or_focus_tab(key, "Old".into());
+        st.drafts.insert("s-dead".into(), "unsent prompt".into());
+
+        let restored = st.handle_gone_session("s-dead");
+        assert_eq!(restored.as_deref(), Some("unsent prompt"));
+        assert!(st.tabs.is_empty());
+        assert!(st.gone_draft_notice.is_some());
+        assert!(st.handle_gone_session("s-dead").is_none());
+    }
+
+    #[test]
+    fn background_events_never_steal_active_tab() {
+        let mut st = AppState::default();
+        st.open_or_focus_tab(SessionKey::new("local", "default", "s-fg"), "FG".into());
+        st.open_or_focus_tab(SessionKey::new("local", "default", "s-bg"), "BG".into());
+        st.active_tab = Some(0);
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.complete".into(),
+            session_id: Some("s-bg".into()),
+            seq: Some(7),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageComplete {
+                text: Some("done".into()),
+                reasoning: None,
+                status: None,
+                error: None,
+                usage: None,
+                raw: Value::Null,
+            },
+        });
+        assert_eq!(st.active_session_id(), Some("s-fg"));
+        assert_eq!(
+            st.session_attention("default", "s-bg"),
+            AttentionLevel::Unread
+        );
+    }
+
+    #[test]
+    fn attention_priority_orders_approval_highest() {
+        assert_eq!(
+            compute_attention(true, true, true, true, true),
+            AttentionLevel::Approval
+        );
+        assert_eq!(
+            compute_attention(false, true, true, true, true),
+            AttentionLevel::Input
+        );
+        assert_eq!(
+            compute_attention(false, false, true, true, true),
+            AttentionLevel::Failure
+        );
+        assert_eq!(
+            compute_attention(false, false, false, true, true),
+            AttentionLevel::Running
+        );
+        assert_eq!(
+            compute_attention(false, false, false, false, true),
+            AttentionLevel::Unread
+        );
+        assert_eq!(
+            compute_attention(false, false, false, false, false),
+            AttentionLevel::None
+        );
+    }
+
+    #[test]
+    fn soft_rehome_clears_gateway_state_preserves_prefs() {
+        let mut st = AppState::default();
+        st.set_accent(PortalAccent::Violet);
+        st.open_or_focus_tab(SessionKey::new("local", "default", "s1"), "One".into());
+        st.active_model = "gpt-5".into();
+        st.cron_data = Some(serde_json::json!({"jobs": []}));
+
+        st.soft_rehome("remote-1".into(), "VPS".into());
+        assert_eq!(st.connection_id, "remote-1");
+        assert!(st.tabs.is_empty());
+        assert!(st.sessions_by_profile.is_empty());
+        assert!(st.active_model.is_empty());
+        assert!(st.cron_data.is_none());
+        // UI preferences survive soft re-home.
+        assert_eq!(st.prefs.accent, PortalAccent::Violet);
+    }
+
+    #[test]
+    fn extract_html_code_block_finds_first_fenced_html() {
+        let md = "Intro\n```rust\nfn main() {}\n```\n```html\n<h1>Hello</h1>\n```\nDone";
+        assert_eq!(
+            extract_html_code_block(md).as_deref(),
+            Some("<h1>Hello</h1>\n")
+        );
+        assert!(extract_html_code_block("no html here").is_none());
+    }
+
+    #[test]
+    fn subagent_lifecycle_tracks_spawn_tool_and_completion() {
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s1");
+        st.open_or_focus_tab(key, "Main".into());
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "subagent.start".into(),
+            session_id: Some("s1".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::Subagent {
+                kind: "subagent.start".into(),
+                raw: serde_json::json!({
+                    "subagent_id": "sub-1",
+                    "goal": "Run tests",
+                    "model": "claude-sonnet",
+                    "child_session_id": "child-1"
+                }),
+            },
+        });
+        assert_eq!(st.active_subagent_count("default", "s1"), 1);
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "subagent.tool".into(),
+            session_id: Some("s1".into()),
+            seq: Some(2),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::Subagent {
+                kind: "subagent.tool".into(),
+                raw: serde_json::json!({
+                    "subagent_id": "sub-1",
+                    "tool_name": "terminal",
+                    "tool_preview": "cargo test"
+                }),
+            },
+        });
+        {
+            let sub = &st.active_transcript().unwrap().subagents[0];
+            assert_eq!(sub.tool_count, 1);
+            assert_eq!(sub.current_tool.as_deref(), Some("terminal"));
+            assert_eq!(sub.child_session_id.as_deref(), Some("child-1"));
+        }
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "subagent.complete".into(),
+            session_id: Some("s1".into()),
+            seq: Some(3),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::Subagent {
+                kind: "subagent.complete".into(),
+                raw: serde_json::json!({
+                    "subagent_id": "sub-1",
+                    "status": "completed",
+                    "duration_seconds": 4.2,
+                    "summary": "All passed"
+                }),
+            },
+        });
+        assert_eq!(st.active_subagent_count("default", "s1"), 0);
+        let sub = &st.active_transcript().unwrap().subagents[0];
+        assert_eq!(sub.status, "completed");
+        assert!(sub.current_tool.is_none());
+        assert_eq!(sub.duration_s, Some(4.2));
+        assert_eq!(sub.summary.as_deref(), Some("All passed"));
+    }
+
+    #[test]
+    fn queued_followup_drains_on_message_complete() {
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s1");
+        st.open_or_focus_tab(key.clone(), "Main".into());
+        {
+            let tr = st.transcripts.entry(key.clone()).or_default();
+            tr.running = true;
+            tr.queued_prompts.push(QueuedPrompt {
+                admission_id: "adm-2".into(),
+                text: "follow up".into(),
+            });
+        }
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.complete".into(),
+            session_id: Some("s1".into()),
+            seq: Some(5),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageComplete {
+                text: Some("first answer".into()),
+                reasoning: None,
+                status: None,
+                error: None,
+                usage: None,
+                raw: Value::Null,
+            },
+        });
+        let tr = st.transcripts.get(&key).unwrap();
+        assert!(tr.queued_prompts.is_empty());
+        assert!(tr.running);
+        assert!(
+            tr.messages
+                .iter()
+                .any(|m| m.role == MessageRole::User && m.text == "follow up")
+        );
+    }
+}

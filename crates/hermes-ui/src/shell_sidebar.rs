@@ -1,0 +1,1012 @@
+use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
+use hermes_theme::{
+    AGENT_COLLAPSE_GUTTER, AGENT_TILE_SIZE, INDENT_GUIDE_X, MACHINE_RADIUS, SIDEBAR_WIDTH,
+    TITLE_ALIGN_X, TYPE_BODY, TYPE_META, to_hsla,
+};
+
+use crate::app_view::HermesAppView;
+use crate::primitives::{PortalIcon, render_icon};
+use crate::state::{AttentionLevel, ConnectionBanner};
+
+fn attention_dot_color(level: AttentionLevel, p: &hermes_theme::PortalPalette) -> Option<gpui::Rgba> {
+    match level {
+        AttentionLevel::Approval => Some(p.status_attention),
+        AttentionLevel::Input => Some(p.status_pending),
+        AttentionLevel::Failure => Some(p.status_error),
+        AttentionLevel::Running => Some(p.text_brand),
+        AttentionLevel::Unread => Some(p.status_online),
+        AttentionLevel::None => None,
+    }
+}
+
+fn parse_hex_color(s: &str) -> Option<gpui::Rgba> {
+    let hex = s.trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok().map(rgb)
+}
+
+fn agent_tile_color(name: &str) -> gpui::Rgba {
+    const PALETTE: &[u32] = &[
+        0x2a4bf0, 0x6d28d9, 0xb0124f, 0x0f766e, 0xa33f00, 0x1d4ed8, 0x047857,
+    ];
+    let hash = name.bytes().fold(0usize, |acc, b| acc.wrapping_add(b as usize));
+    rgb(PALETTE[hash % PALETTE.len()])
+}
+
+pub(crate) fn render_bot_avatar(
+    avatar: Option<&gpui::ImageSource>,
+    label: &str,
+    tile_color: gpui::Rgba,
+    size_px: f32,
+    radius_px: f32,
+) -> gpui::Div {
+    if let Some(src) = avatar {
+        div()
+            .flex_shrink_0()
+            .w(px(size_px))
+            .h(px(size_px))
+            .rounded(px(radius_px))
+            .overflow_hidden()
+            .bg(to_hsla(tile_color))
+            .child(
+                gpui::img(src.clone())
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+    } else {
+        let initial = label
+            .chars()
+            .next()
+            .unwrap_or('H')
+            .to_ascii_uppercase()
+            .to_string();
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(size_px))
+            .h(px(size_px))
+            .rounded(px(radius_px))
+            .bg(to_hsla(tile_color))
+            .text_size(px((size_px * 0.55).max(9.0)))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(to_hsla(rgb(0xf2f2f2)))
+            .child(initial)
+    }
+}
+
+pub fn render_sidebar(
+    view: &HermesAppView,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Div {
+    let p = &view.state.palette;
+    let density = view.state.prefs.sidebar_style;
+    let hover = to_hsla(p.surface_hover);
+    let query = view.state.sidebar_filter.trim().to_ascii_lowercase();
+    let active_sid = view.state.active_session_id().map(ToString::to_string);
+    let search_focused = view.search_input.read(cx).focus_handle.is_focused(window);
+
+    let mut visible_profiles = Vec::new();
+    let mut hidden_profiles = Vec::new();
+    for prof in &view.state.profiles {
+        if view.state.hidden_set.contains(&prof.name) {
+            hidden_profiles.push(prof.clone());
+        } else {
+            visible_profiles.push(prof.clone());
+        }
+    }
+
+    let mut machine_body = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .w_full()
+        .px(px(6.0))
+        .py(px(6.0));
+    if !view.state.machine_collapsed {
+        for prof in visible_profiles {
+            let pname = prof.name.clone();
+            let pname_toggle = pname.clone();
+            let pname_open = pname.clone();
+            let pname_new = pname.clone();
+            let pname_edit = pname.clone();
+            let pname_hide = pname.clone();
+            let collapsed = view.state.collapsed_set.contains(&pname);
+            let is_active_profile = view.state.active_profile == pname;
+            let sessions = view
+                .state
+                .sessions_by_profile
+                .get(&pname)
+                .cloned()
+                .unwrap_or_default();
+            let filtered: Vec<_> = if query.is_empty() {
+                sessions
+            } else {
+                sessions
+                    .into_iter()
+                    .filter(|s| s.display_title().to_ascii_lowercase().contains(&query))
+                    .collect()
+            };
+            let agent_attn = attention_dot_color(view.state.agent_attention(&pname), p);
+            let tile_color = prof
+                .bot_meta_color()
+                .and_then(parse_hex_color)
+                .unwrap_or_else(|| agent_tile_color(&pname));
+            let display_label = prof.display_label();
+            let avatar = view.state.profile_avatars.get(&pname);
+            let avatar_size = match density {
+                hermes_theme::SidebarStyle::Cards => AGENT_TILE_SIZE,
+                hermes_theme::SidebarStyle::Slim => 24.0,
+                hermes_theme::SidebarStyle::Rows => 20.0,
+            };
+
+            let mut agent_row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .h(px(density.agent_row_height()))
+                .px(px(8.0))
+                .rounded(px(9.0))
+                .bg(to_hsla(if is_active_profile {
+                    p.surface_brand_selected
+                } else {
+                    p.elevated
+                }))
+                .border_1()
+                .border_color(to_hsla(if is_active_profile {
+                    p.stroke_brand
+                } else {
+                    p.stroke_hairline
+                }))
+                .hover(move |s| s.bg(hover))
+                // 16px leading collapse chevron gutter.
+                .child(
+                    div()
+                        .id(SharedString::from(format!("agent-col-{pname}")))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(AGENT_COLLAPSE_GUTTER))
+                        .h(px(24.0))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.state.toggle_agent_collapsed(&pname_toggle);
+                            cx.notify();
+                        }))
+                        .child(render_icon(
+                            if collapsed {
+                                PortalIcon::ChevronRight
+                            } else {
+                                PortalIcon::ChevronDown
+                            },
+                            12.0,
+                            p.text_quaternary,
+                        )),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("agent-open-{pname}")))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.open_profile(&pname_open, cx);
+                        }))
+                        .child(
+                            render_bot_avatar(
+                                avatar,
+                                &display_label,
+                                tile_color,
+                                avatar_size,
+                                999.0,
+                            )
+                            .ml(px(4.0)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pl(px(8.0))
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(if is_active_profile {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(to_hsla(p.text_primary))
+                                .truncate()
+                                .child(display_label),
+                        ),
+                );
+
+            if let Some(dot) = agent_attn {
+                agent_row = agent_row.child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .mr(px(6.0))
+                        .rounded_full()
+                        .bg(to_hsla(dot)),
+                );
+            }
+
+            if density.show_inline_count() && !filtered.is_empty() {
+                agent_row = agent_row.child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_quaternary))
+                        .mr(px(4.0))
+                        .child(filtered.len().to_string()),
+                );
+            }
+
+            agent_row = agent_row
+                .child(
+                    div()
+                        .id(SharedString::from(format!("agent-edit-{pname}")))
+                        .cursor_pointer()
+                        .px(px(4.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_quaternary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, win, cx| {
+                            this.state.editing_profile = Some(pname_edit.clone());
+                            this.open_page(crate::state::ActivePage::Agents, win, cx);
+                        }))
+                        .child("⚙"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("agent-new-{pname}")))
+                        .cursor_pointer()
+                        .px(px(5.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .text_size(px(13.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.create_session(&pname_new, cx);
+                        }))
+                        .child("+"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("agent-hide-{pname}")))
+                        .cursor_pointer()
+                        .px(px(4.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_quaternary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.state.toggle_agent_hidden(&pname_hide);
+                            cx.notify();
+                        }))
+                        .child("×"),
+                );
+
+            let mut group = div().flex().flex_col().w_full().child(agent_row);
+
+            if !collapsed && !filtered.is_empty() {
+                for row in filtered {
+                    let sid = row.id.clone();
+                    let sid_click = sid.clone();
+                    let sid_del = sid.clone();
+                    let sid_ctx = sid.clone();
+                    let sid_ren = sid.clone();
+                    let sid_pop = sid.clone();
+                    let sid_menu_arch = sid.clone();
+                    let sid_menu_del = sid.clone();
+                    let p_click = pname.clone();
+                    let p_del = pname.clone();
+                    let p_ctx = pname.clone();
+                    let p_ren = pname.clone();
+                    let p_pop = pname.clone();
+                    let p_menu_arch = pname.clone();
+                    let p_menu_del = pname.clone();
+                    let is_active = active_sid.as_deref() == Some(sid.as_str());
+                    let s_attn = attention_dot_color(view.state.session_attention(&pname, &sid), p);
+                    let live_subs = view.state.active_subagent_count(&pname, &sid);
+                    let title = row.display_title().to_string();
+                    let title_ren = title.clone();
+                    let is_renaming = view
+                        .state
+                        .renaming_session
+                        .as_ref()
+                        .is_some_and(|(rp, rs)| rp == &pname && rs == &sid);
+                    let menu_open = view
+                        .state
+                        .context_menu_session
+                        .as_ref()
+                        .is_some_and(|(mp, ms)| mp == &pname && ms == &sid);
+
+                    if is_renaming {
+                        let ren_focused =
+                            view.rename_input.read(cx).focus_handle.is_focused(window);
+                        let ren_fh = view.rename_input.read(cx).focus_handle.clone();
+                        let rename_row = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .w_full()
+                            .pl(px(TITLE_ALIGN_X - 4.0))
+                            .pr(px(6.0))
+                            .py(px(2.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sess-ren-in-{pname}-{sid}")))
+                                    .cursor_text()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .border_1()
+                                    .border_color(to_hsla(if ren_focused {
+                                        p.stroke_brand
+                                    } else {
+                                        p.stroke_field
+                                    }))
+                                    .track_focus(&ren_fh)
+                                    .on_key_down(cx.listener(
+                                        |this, ev: &gpui::KeyDownEvent, win, cx| {
+                                            match ev.keystroke.key.as_str() {
+                                                "enter" => this.commit_rename_session(cx),
+                                                "escape" => this.cancel_rename_session(cx),
+                                                _ => {
+                                                    this.rename_input.update(cx, |inp, cx| {
+                                                        inp.handle_key_down(ev, win, cx);
+                                                    });
+                                                }
+                                            }
+                                        },
+                                    ))
+                                    .child(view.rename_input.read(cx).render_box(p, ren_focused)),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sess-ren-ok-{pname}-{sid}")))
+                                    .cursor_pointer()
+                                    .px(px(5.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_brand))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_on_brand))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        this.commit_rename_session(cx);
+                                    }))
+                                    .child("Save"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sess-ren-x-{pname}-{sid}")))
+                                    .cursor_pointer()
+                                    .px(px(4.0))
+                                    .py(px(2.0))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        this.cancel_rename_session(cx);
+                                    }))
+                                    .child("×"),
+                            );
+                        group = group.child(rename_row);
+                        continue;
+                    }
+
+                    let mut srow = div()
+                        .id(SharedString::from(format!("sess-{pname}-{sid}")))
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .relative()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .mx(px(4.0))
+                        .my(px(2.0))
+                        .h(px(density.session_row_height()))
+                        .pr(px(8.0))
+                        .rounded(px(6.0))
+                        .when(is_active, |d| {
+                            d.bg(to_hsla(p.surface_brand_selected))
+                                .border_1()
+                                .border_color(to_hsla(p.stroke_brand))
+                        })
+                        .hover(move |s| s.bg(hover))
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |this, _ev: &gpui::MouseDownEvent, _win, cx| {
+                                cx.stop_propagation();
+                                let cur = (p_ctx.clone(), sid_ctx.clone());
+                                if this.state.context_menu_session.as_ref() == Some(&cur) {
+                                    this.state.context_menu_session = None;
+                                } else {
+                                    this.state.renaming_session = None;
+                                    this.state.context_menu_session = Some(cur);
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        // 1px 20% indent guide at 36px from machine card edge.
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(INDENT_GUIDE_X))
+                                .top(px(0.0))
+                                .bottom(px(0.0))
+                                .w(px(1.0))
+                                .bg(to_hsla(p.indent_guide)),
+                        )
+                        // Titles align with agent names at 54px.
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pl(px(TITLE_ALIGN_X))
+                                .text_size(px(TYPE_BODY))
+                                .text_color(to_hsla(if is_active {
+                                    p.text_primary
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .truncate()
+                                .child(title),
+                        );
+                    if live_subs > 0 {
+                        srow = srow.child(
+                            div()
+                                .flex_shrink_0()
+                                .mr(px(4.0))
+                                .px(px(4.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_brand_selected))
+                                .font_family(hermes_theme::FONT_MONO)
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .child(format!("⚡{live_subs}")),
+                        );
+                    }
+                    if let Some(dot) = s_attn {
+                        srow = srow.child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .mr(px(4.0))
+                                .rounded_full()
+                                .bg(to_hsla(dot)),
+                        );
+                    }
+                    srow = srow
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("sess-del-{pname}-{sid}")))
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .px(px(3.0))
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_quaternary))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    cx.stop_propagation();
+                                    this.delete_session(&p_del, &sid_del, cx);
+                                }))
+                                .child("×"),
+                        )
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.state.context_menu_session = None;
+                            this.resume_session(&p_click, &sid_click, cx);
+                        }));
+                    group = group.child(srow);
+
+                    if menu_open {
+                        group = group.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(4.0))
+                                .ml(px(TITLE_ALIGN_X - 4.0))
+                                .mr(px(8.0))
+                                .mb(px(3.0))
+                                .px(px(6.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(to_hsla(p.floating))
+                                .border_1()
+                                .border_color(to_hsla(p.stroke_floating))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("ctx-ren-{pname}-{sid}")))
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(p.text_primary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, win, cx| {
+                                            this.begin_rename_session(
+                                                p_ren.clone(),
+                                                sid_ren.clone(),
+                                                title_ren.clone(),
+                                                win,
+                                                cx,
+                                            );
+                                        }))
+                                        .child("Rename"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("ctx-pop-{pname}-{sid}")))
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.state.context_menu_session = None;
+                                            let _ = this.cmd_tx.send(
+                                                crate::bridge::AppCommand::PopOutSession {
+                                                    profile: p_pop.clone(),
+                                                    session_id: sid_pop.clone(),
+                                                },
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .child("Pop out"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("ctx-arc-{pname}-{sid}")))
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.state.context_menu_session = None;
+                                            this.archive_session(&p_menu_arch, &sid_menu_arch, cx);
+                                        }))
+                                        .child("Archive"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("ctx-del-{pname}-{sid}")))
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(p.text_danger))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.state.context_menu_session = None;
+                                            this.delete_session(&p_menu_del, &sid_menu_del, cx);
+                                        }))
+                                        .child("Delete"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("ctx-x-{pname}-{sid}")))
+                                        .cursor_pointer()
+                                        .px(px(4.0))
+                                        .py(px(2.0))
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(p.text_quaternary))
+                                        .on_click(cx.listener(|this, _, _win, cx| {
+                                            this.state.context_menu_session = None;
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                ),
+                        );
+                    }
+                }
+            }
+            machine_body = machine_body.child(group);
+        }
+    }
+
+    let show_status_word = matches!(density, hermes_theme::SidebarStyle::Cards)
+        || !matches!(view.state.connection, ConnectionBanner::Connected);
+    let machine_status = match &view.state.connection {
+        ConnectionBanner::Connected => ("Connected", p.status_online),
+        ConnectionBanner::Connecting | ConnectionBanner::Booting => ("Connecting", p.status_pending),
+        ConnectionBanner::Reconnecting { .. } => ("Reconnecting", p.status_pending),
+        ConnectionBanner::Degraded(_) | ConnectionBanner::Exhausted(_) => ("Offline", p.status_error),
+    };
+
+    let machine_header = div()
+        .id("machine-header")
+        .cursor_pointer()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .h(px(density.machine_header_height()))
+        .px(px(10.0))
+        .bg(to_hsla(p.surface_machine_header))
+        .rounded_t(px(MACHINE_RADIUS))
+        .when(view.state.machine_collapsed, |d| {
+            d.rounded_b(px(MACHINE_RADIUS))
+        })
+        .on_click(cx.listener(|this, _, _win, cx| {
+            this.state.machine_collapsed = !this.state.machine_collapsed;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(render_icon(
+                    if view.state.machine_collapsed {
+                        PortalIcon::ChevronRight
+                    } else {
+                        PortalIcon::ChevronDown
+                    },
+                    12.0,
+                    p.text_quaternary,
+                ))
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_primary))
+                        .child(view.state.machine_label.clone()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(to_hsla(machine_status.1)),
+                )
+                .when(show_status_word, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(machine_status.1))
+                            .child(machine_status.0),
+                    )
+                }),
+        );
+
+    let machine_card = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(MACHINE_RADIUS))
+        .bg(to_hsla(p.surface_machine))
+        .overflow_hidden()
+        .child(machine_header)
+        .when(!view.state.machine_collapsed, |d| d.child(machine_body));
+
+    // Pinned Hidden Agents disclosure OUTSIDE main scroll viewport (DESIGN.md invariant).
+    let hidden_count = hidden_profiles.len();
+    let hidden_footer = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .border_t_1()
+        .border_color(to_hsla(p.stroke_divider))
+        .px(px(10.0))
+        .py(px(8.0))
+        .when(hidden_count > 0, |d| {
+            d.child(
+                div()
+                    .id("hidden-agents-toggle")
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .py(px(4.0))
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .on_click(cx.listener(|this, _, _win, cx| {
+                        this.state.prefs.hidden_agents_expanded =
+                            !this.state.prefs.hidden_agents_expanded;
+                        this.state.prefs.save();
+                        cx.notify();
+                    }))
+                    .child(format!("Hidden agents ({hidden_count})"))
+                    .child(render_icon(
+                        if view.state.prefs.hidden_agents_expanded {
+                            PortalIcon::ChevronDown
+                        } else {
+                            PortalIcon::ChevronRight
+                        },
+                        12.0,
+                        p.text_quaternary,
+                    )),
+            )
+            .when(view.state.prefs.hidden_agents_expanded, |list| {
+                let mut rows = div().flex().flex_col().gap(px(2.0)).max_h(px(120.0));
+                for hp in hidden_profiles {
+                    let hname = hp.name.clone();
+                    let hlabel = hp.display_label();
+                    let hcolor = hp
+                        .bot_meta_color()
+                        .and_then(parse_hex_color)
+                        .unwrap_or_else(|| agent_tile_color(&hname));
+                    let havatar = view.state.profile_avatars.get(&hname);
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .px(px(6.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(render_bot_avatar(havatar, &hlabel, hcolor, 16.0, 3.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(TYPE_META))
+                                            .text_color(to_hsla(p.text_secondary))
+                                            .child(hlabel),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("show-agent-{hname}")))
+                                    .cursor_pointer()
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.state.toggle_agent_hidden(&hname);
+                                        cx.notify();
+                                    }))
+                                    .child("Show"),
+                            ),
+                    );
+                }
+                list.child(rows)
+            })
+        })
+        .child(
+            // Quick density cycler in footer.
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .pt(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_quaternary))
+                        .child("Density"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(4.0))
+                        .children(hermes_theme::SidebarStyle::ALL.iter().map(|&st| {
+                            let active = view.state.prefs.sidebar_style == st;
+                            let lbl = match st {
+                                hermes_theme::SidebarStyle::Cards => "Cards",
+                                hermes_theme::SidebarStyle::Slim => "Slim",
+                                hermes_theme::SidebarStyle::Rows => "Rows",
+                            };
+                            div()
+                                .id(SharedString::from(format!("density-{lbl}")))
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .text_size(px(11.0))
+                                .bg(to_hsla(if active {
+                                    p.surface_brand_selected
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .text_color(to_hsla(if active {
+                                    p.text_brand
+                                } else {
+                                    p.text_tertiary
+                                }))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    this.state.set_sidebar_style(st);
+                                    cx.notify();
+                                }))
+                                .child(lbl)
+                        })),
+                ),
+        );
+
+    let search_handle = view.search_input.read(cx).focus_handle.clone();
+    let show_search =
+        view.state.sidebar_search_open || !view.state.sidebar_filter.trim().is_empty();
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .w(px(SIDEBAR_WIDTH))
+        .h_full()
+        .bg(to_hsla(p.sidebar))
+        .border_r_1()
+        .border_color(to_hsla(p.stroke_divider))
+        // Portal Chats wordmark header + toggleable search + subtle New chat row.
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .px(px(16.0))
+                .pt(px(16.0))
+                .pb(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_family(hermes_theme::FONT_DISPLAY)
+                                .text_size(px(26.0))
+                                .text_color(to_hsla(p.text_primary))
+                                .child("Chats"),
+                        )
+                        .child(
+                            div()
+                                .id("sidebar-search-toggle")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(to_hsla(if show_search {
+                                    p.surface_brand_selected
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .border_1()
+                                .border_color(to_hsla(if show_search {
+                                    p.stroke_brand
+                                } else {
+                                    p.stroke_hairline
+                                }))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(if show_search {
+                                    p.text_brand
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, win, cx| {
+                                    this.state.sidebar_search_open =
+                                        !this.state.sidebar_search_open;
+                                    if this.state.sidebar_search_open {
+                                        let fh = this.search_input.read(cx).focus_handle.clone();
+                                        win.focus(&fh, cx);
+                                    } else {
+                                        this.state.sidebar_filter.clear();
+                                        this.search_input.update(cx, |i, cx| i.clear(cx));
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("Search"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("sidebar-new-chat")
+                        .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .h(px(36.0))
+                        .px(px(12.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .text_color(to_hsla(p.text_primary))
+                        .text_size(px(TYPE_BODY))
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            let prof = this.state.active_profile.clone();
+                            this.create_session(&prof, cx);
+                        }))
+                        .child("+ New chat")
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_machine))
+                                .font_family(hermes_theme::FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child("Ctrl+N"),
+                        ),
+                )
+                .when(show_search, |d| {
+                    d.child(
+                        div()
+                            .id("sidebar-search-box")
+                            .cursor_text()
+                            .track_focus(&search_handle)
+                            .on_key_down(cx.listener(|this, ev, win, cx| {
+                                this.search_input
+                                    .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                            }))
+                            .on_click(cx.listener(|this, _, win, cx| {
+                                let fh = this.search_input.read(cx).focus_handle.clone();
+                                win.focus(&fh, cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .h(px(30.0))
+                            .px(px(9.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .border_1()
+                            .border_color(to_hsla(if search_focused {
+                                p.stroke_brand
+                            } else {
+                                p.stroke_hairline
+                            }))
+                            .child(view.search_input.read(cx).render_box(p, search_focused)),
+                    )
+                }),
+        )
+        // Scrollable machine/agent/session list area.
+        .child(
+            div()
+                .id("sidebar-scroll")
+                .flex_1()
+                .overflow_y_scroll()
+                .track_scroll(&view.sidebar_scroll)
+                .px(px(12.0))
+                .pb(px(12.0))
+                .child(machine_card),
+        )
+        .child(hidden_footer)
+}

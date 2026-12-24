@@ -1,0 +1,19 @@
+[package]
+name = "hermes-ui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+gpui.workspace = true
+hermes-gateway.workspace = true
+hermes-host.workspace = true
+hermes-protocol.workspace = true
+hermes-theme.workspace = true
+pulldown-cmark.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

@@ -1,0 +1,2068 @@
+use gpui::{
+    AnyElement, ClipboardItem, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    SharedString, Window, div, list, prelude::*, px,
+};
+use hermes_protocol::{ApprovalChoice, ServerRequestKind, fuzzy_rank};
+use hermes_theme::{
+    FONT_DISPLAY, FONT_MONO, TYPE_BODY, TYPE_COMPOSER, TYPE_DISPLAY_LG, TYPE_META, to_hsla,
+};
+use serde_json::json;
+
+use crate::app_view::HermesAppView;
+use crate::bridge::PendingAttachment;
+use crate::primitives::{render_image_card, render_markdown, resolve_image_source};
+use crate::state::{ChatMessage, MessageRole, PendingRequest, extract_html_code_block};
+
+pub fn render_transcript(
+    view: &HermesAppView,
+    _window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> AnyElement {
+    let p = view.state.palette;
+    let Some(tr) = view.state.active_transcript() else {
+        return render_empty_hero(view, cx).into_any_element();
+    };
+
+    if tr.messages.is_empty() && tr.pending_requests.is_empty() {
+        return render_empty_hero(view, cx).into_any_element();
+    }
+
+    let messages = tr.messages.clone();
+    let show_ts = view.state.prefs.show_timestamps;
+    let find_matches = view.state.find_matches.clone();
+    let remote_images = view.state.remote_images.clone();
+    let selecting_id = view.state.selecting_message_id.clone();
+    let select_input = view.select_msg_input.clone();
+    let list_state = view.transcript_list.clone();
+    let view_entity = cx.entity();
+
+    let list_el = list(list_state, move |idx, win, cx| {
+        let Some(msg) = messages.get(idx) else {
+            return div().into_any_element();
+        };
+        let is_match = find_matches.contains(&idx);
+        let is_selecting = selecting_id.as_deref() == Some(msg.id.as_str());
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .justify_center()
+            .child(render_message_row(
+                msg,
+                &p,
+                show_ts,
+                is_match,
+                is_selecting,
+                &remote_images,
+                select_input.clone(),
+                view_entity.clone(),
+                win,
+                cx,
+            ))
+            .into_any_element()
+    })
+    .size_full();
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .overflow_hidden()
+        .bg(to_hsla(p.stage))
+        .child(div().flex_1().w_full().child(list_el))
+        .into_any_element()
+}
+
+fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gpui::Div {
+    let p = &view.state.palette;
+    let active_prof = view
+        .state
+        .profiles
+        .iter()
+        .find(|pr| pr.name == view.state.active_profile);
+    let bot_label = active_prof
+        .map(|pr| pr.display_label())
+        .unwrap_or_else(|| view.state.active_profile.clone());
+    let bot_color = active_prof
+        .and_then(|pr| pr.bot_meta_color())
+        .and_then(|hex| {
+            u32::from_str_radix(hex.trim().trim_start_matches('#'), 16)
+                .ok()
+                .map(gpui::rgb)
+        })
+        .unwrap_or(p.surface_brand);
+    let bot_avatar = view.state.profile_avatars.get(&view.state.active_profile);
+    let model = if view.state.active_model.is_empty() {
+        "Waiting for gateway model...".to_string()
+    } else {
+        view.state.active_model.clone()
+    };
+    let timing = view
+        .state
+        .spawn_to_window_ms
+        .map(|ms| format!("Window {ms}ms"))
+        .unwrap_or_default();
+
+    let starters = [
+        "Summarize this repository",
+        "Check git status and recent commits",
+        "Run /help to list commands",
+    ];
+    let hover = to_hsla(p.surface_hover);
+
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .flex_1()
+        .w_full()
+        .gap(px(14.0))
+        .px(px(24.0))
+        .bg(to_hsla(p.stage))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.0))
+                .child(crate::shell_sidebar::render_bot_avatar(
+                    bot_avatar,
+                    &bot_label,
+                    bot_color,
+                    48.0,
+                    10.0,
+                ))
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(bot_label),
+                ),
+        )
+        .child(
+            div()
+                .font_family(FONT_DISPLAY)
+                .text_size(px(TYPE_DISPLAY_LG))
+                .text_color(to_hsla(p.text_primary))
+                .child("WHAT SHOULD WE BUILD?"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(999.0))
+                        .bg(to_hsla(p.surface_brand_selected))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_brand))
+                        .child(model),
+                )
+                .when(!timing.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_quaternary))
+                            .child(timing),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .pt(px(8.0))
+                .children(starters.iter().enumerate().map(|(i, prompt)| {
+                    let text = (*prompt).to_string();
+                    div()
+                        .id(SharedString::from(format!("starter-{i}")))
+                        .cursor_pointer()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.submit_text(text.clone(), cx);
+                        }))
+                        .child(*prompt)
+                })),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_message_row(
+    msg: &ChatMessage,
+    p: &hermes_theme::PortalPalette,
+    show_ts: bool,
+    is_find_match: bool,
+    is_selecting: bool,
+    remote_images: &std::collections::HashMap<String, gpui::ImageSource>,
+    select_input: gpui::Entity<crate::primitives::TextInput>,
+    view_entity: gpui::Entity<HermesAppView>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> gpui::Div {
+    let outer = div()
+        .w_full()
+        .max_w(px(780.0))
+        .px(px(20.0))
+        .py(px(10.0))
+        .when(is_find_match, |d| d.bg(to_hsla(p.surface_brand_selected)));
+
+    match msg.role {
+        MessageRole::User => {
+            let actions = render_message_actions(msg, p, is_selecting, view_entity.clone(), true);
+            let mut extra_media = div().flex().flex_col().items_end().gap(px(6.0));
+            let mut has_media = false;
+            for (mi, raw_media) in msg.media_paths.iter().enumerate() {
+                if let Some((src, local_path, label)) = resolve_image_source(raw_media) {
+                    has_media = true;
+                    extra_media = extra_media.child(render_image_card(
+                        src,
+                        label,
+                        local_path,
+                        p,
+                        format!("user-img-open-{}-{mi}", msg.id),
+                    ));
+                }
+            }
+            let bubble = if is_selecting {
+                render_select_box(msg.id.clone(), select_input, view_entity, p, window, cx)
+            } else {
+                div()
+                    .max_w(px(680.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(10.0))
+                    .bg(to_hsla(p.user_bubble))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .text_size(px(TYPE_BODY))
+                    .line_height(px(21.0))
+                    .text_color(to_hsla(p.text_primary))
+                    .child(msg.text.clone())
+                    .into_any_element()
+            };
+            outer.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .w_full()
+                    .gap(px(3.0))
+                    .when(!msg.text.is_empty(), |d| d.child(bubble))
+                    .when(has_media, |d| d.child(extra_media))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .when(show_ts && msg.timestamp.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(p.text_quaternary))
+                                        .child(msg.timestamp.clone().unwrap_or_default()),
+                                )
+                            })
+                            .child(actions),
+                    ),
+            )
+        }
+        MessageRole::System => outer.child(
+            div()
+                .w_full()
+                .max_w(px(760.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .font_family(FONT_MONO)
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(p.text_secondary))
+                .child(msg.text.clone()),
+        ),
+        MessageRole::Assistant => {
+            let mut body = div().flex().flex_col().gap(px(8.0)).w_full().max_w(px(780.0));
+
+            if !msg.thinking.is_empty() {
+                let think_id = SharedString::from(format!("think-toggle-{}", msg.id));
+                let mid = msg.id.clone();
+                let ve = view_entity.clone();
+                let preview = if msg.thinking_expanded {
+                    msg.thinking.clone()
+                } else {
+                    format!("{} chars — click to expand", msg.thinking.len())
+                };
+                body = body.child(
+                    div()
+                        .id(think_id)
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_l_2()
+                        .border_color(to_hsla(p.stroke_control))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .on_click(move |_, _, cx| {
+                            let mid = mid.clone();
+                            ve.update(cx, |v, cx| {
+                                v.state.toggle_thinking(&mid);
+                                cx.notify();
+                            });
+                        })
+                        .child(format!(
+                            "{} Thinking: {preview}",
+                            if msg.thinking_expanded { "▾" } else { "▸" }
+                        )),
+                );
+            }
+
+            for (t_idx, tool) in msg.tools.iter().enumerate() {
+                let (badge_fill, badge_ink, status_lbl) = if tool.done {
+                    (p.badge_green_fill, p.badge_green_ink, "done")
+                } else {
+                    (p.badge_amber_fill, p.badge_amber_ink, "running")
+                };
+                let dur = tool
+                    .duration_s
+                    .map(|d| format!(" {:.1}s", d))
+                    .unwrap_or_default();
+                let tid = SharedString::from(format!("tool-toggle-{}-{t_idx}", msg.id));
+                let mid = msg.id.clone();
+                let ve = view_entity.clone();
+                let mut card = div()
+                    .id(tid)
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .on_click(move |_, _, cx| {
+                        let mid = mid.clone();
+                        ve.update(cx, |v, cx| {
+                            v.state.toggle_tool(&mid, t_idx);
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_quaternary))
+                                    .child(if tool.expanded { "▾" } else { "▸" }),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(badge_fill))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(to_hsla(badge_ink))
+                                    .child(status_lbl),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(TYPE_META))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(to_hsla(p.text_primary))
+                                    .child(format!("{}{}", tool.name, dur)),
+                            ),
+                    );
+                if tool.expanded {
+                    if let Some(args) = &tool.args_preview {
+                        card = card.child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child(args.clone()),
+                        );
+                    }
+                    if let Some(res) = &tool.result_text {
+                        card = card.child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .child(res.clone()),
+                        );
+                    }
+                }
+                body = body.child(card);
+            }
+
+            if is_selecting && !msg.text.is_empty() {
+                body = body.child(render_select_box(
+                    msg.id.clone(),
+                    select_input,
+                    view_entity.clone(),
+                    p,
+                    window,
+                    cx,
+                ));
+            } else if !msg.text.is_empty() {
+                body = body.child(render_markdown(&msg.text, p, &msg.id, remote_images));
+            } else if msg.streaming {
+                body = body.child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child("Thinking…"),
+                );
+            }
+
+            for (mi, raw_media) in msg.media_paths.iter().enumerate() {
+                if !msg.text.contains(raw_media.as_str())
+                    && let Some((src, local_path, label)) = resolve_image_source(raw_media)
+                {
+                    body = body.child(render_image_card(
+                        src,
+                        label,
+                        local_path,
+                        p,
+                        format!("asst-img-open-{}-{mi}", msg.id),
+                    ));
+                }
+            }
+
+            if let Some(err) = &msg.error {
+                body = body.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.danger_tint))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_danger))
+                        .child(err.clone()),
+                );
+            }
+
+            if !msg.streaming && !msg.text.is_empty() {
+                let mut footer = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .pt(px(2.0));
+                if show_ts || msg.usage_summary.is_some() {
+                    let mut meta_parts = Vec::new();
+                    if show_ts && let Some(ts) = &msg.timestamp {
+                        meta_parts.push(ts.clone());
+                    }
+                    if let Some(u) = &msg.usage_summary {
+                        meta_parts.push(u.clone());
+                    }
+                    if !meta_parts.is_empty() {
+                        footer = footer.child(
+                            div()
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_quaternary))
+                                .child(meta_parts.join(" · ")),
+                        );
+                    }
+                }
+                footer = footer.child(render_message_actions(msg, p, is_selecting, view_entity, false));
+                body = body.child(footer);
+            }
+
+            outer.child(body)
+        }
+    }
+}
+
+fn render_select_box(
+    msg_id: String,
+    select_input: gpui::Entity<crate::primitives::TextInput>,
+    view_entity: gpui::Entity<HermesAppView>,
+    p: &hermes_theme::PortalPalette,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    let focused = select_input.read(cx).focus_handle.is_focused(window);
+    let fh = select_input.read(cx).focus_handle.clone();
+    let si_down = select_input.clone();
+    let si_move = select_input.clone();
+    let si_key = select_input.clone();
+    let ve_done = view_entity.clone();
+    let mid_done = msg_id.clone();
+    let hover = to_hsla(p.surface_hover);
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .w_full()
+        .p(px(10.0))
+        .rounded(px(8.0))
+        .bg(to_hsla(p.surface_machine))
+        .border_1()
+        .border_color(to_hsla(p.stroke_brand))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.0))
+                        .text_color(to_hsla(p.text_brand))
+                        .child("Drag to select text · Ctrl+C to copy · Esc to close"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("msg-select-done-{msg_id}")))
+                        .cursor_pointer()
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_primary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(move |_, win, cx| {
+                            let mid = mid_done.clone();
+                            ve_done.update(cx, |v, cx| {
+                                v.toggle_select_message(mid, String::new(), win, cx);
+                            });
+                        })
+                        .child("Done"),
+                ),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("msg-select-box-{msg_id}")))
+                .cursor_text()
+                .w_full()
+                .track_focus(&fh)
+                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
+                    win.focus(&fh, cx);
+                    si_down.update(cx, |i, cx| {
+                        i.handle_mouse_down(ev.position, ev.click_count, ev.modifiers.shift, cx);
+                    });
+                })
+                .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
+                    let dragging = ev.pressed_button == Some(MouseButton::Left);
+                    si_move.update(cx, |i, cx| {
+                        i.handle_mouse_move(ev.position, dragging, cx);
+                    });
+                })
+                .on_key_down(move |ev: &gpui::KeyDownEvent, win, cx| {
+                    si_key.update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                })
+                .child(select_input.read(cx).render_box(p, focused)),
+        )
+        .into_any_element()
+}
+
+fn render_message_actions(
+    msg: &ChatMessage,
+    p: &hermes_theme::PortalPalette,
+    is_selecting: bool,
+    view_entity: gpui::Entity<HermesAppView>,
+    is_user: bool,
+) -> gpui::Div {
+    let hover = to_hsla(p.surface_hover);
+    let mid = msg.id.clone();
+    let copy_text = msg.text.clone();
+    let select_text = msg.text.clone();
+    let select_id = msg.id.clone();
+    let quote_text = msg.text.clone();
+    let quote_id = msg.id.clone();
+    let row_id = msg.row_id;
+    let html_artifact = (!is_user).then(|| extract_html_code_block(&msg.text)).flatten();
+
+    let ve_select = view_entity.clone();
+    let ve_quote = view_entity.clone();
+    let ve_branch = view_entity.clone();
+    let ve_rewind = view_entity.clone();
+    let ve_html = view_entity;
+
+    let mut bar = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            div()
+                .id(SharedString::from(format!("msg-copy-{mid}")))
+                .cursor_pointer()
+                .px(px(5.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_size(px(11.0))
+                .text_color(to_hsla(p.text_quaternary))
+                .hover(move |s| s.bg(hover))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                })
+                .child("Copy"),
+        )
+        .when(!msg.text.is_empty(), |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("msg-select-{mid}")))
+                    .cursor_pointer()
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(to_hsla(if is_selecting {
+                        p.text_brand
+                    } else {
+                        p.text_quaternary
+                    }))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(move |_, win, cx| {
+                        let sid = select_id.clone();
+                        let st = select_text.clone();
+                        ve_select.update(cx, |v, cx| v.toggle_select_message(sid, st, win, cx));
+                    })
+                    .child(if is_selecting { "Done" } else { "Select" }),
+            )
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("msg-quote-{mid}")))
+                .cursor_pointer()
+                .px(px(5.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_size(px(11.0))
+                .text_color(to_hsla(p.text_quaternary))
+                .hover(move |s| s.bg(hover))
+                .on_click(move |_, _, cx| {
+                    let qid = quote_id.clone();
+                    let qt = quote_text.clone();
+                    ve_quote.update(cx, |v, cx| v.set_reply_quote(qid, &qt, cx));
+                })
+                .child("Quote"),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("msg-branch-{mid}")))
+                .cursor_pointer()
+                .px(px(5.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_size(px(11.0))
+                .text_color(to_hsla(p.text_quaternary))
+                .hover(move |s| s.bg(hover))
+                .on_click(move |_, _, cx| {
+                    ve_branch.update(cx, |v, cx| v.branch_message(row_id, cx));
+                })
+                .child("Branch"),
+        );
+
+    if is_user && let Some(rid) = row_id {
+        let rewind_text = msg.text.clone();
+        bar = bar.child(
+            div()
+                .id(SharedString::from(format!("msg-rewind-{mid}")))
+                .cursor_pointer()
+                .px(px(5.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_size(px(11.0))
+                .text_color(to_hsla(p.text_quaternary))
+                .hover(move |s| s.bg(hover))
+                .on_click(move |_, _, cx| {
+                    let rt = rewind_text.clone();
+                    ve_rewind.update(cx, |v, cx| v.rewind_message(rid, rt, cx));
+                })
+                .child("Edit/Rewind"),
+        );
+    }
+
+    if let Some(html) = html_artifact {
+        bar = bar.child(
+            div()
+                .id(SharedString::from(format!("msg-preview-html-{mid}")))
+                .cursor_pointer()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .bg(to_hsla(p.surface_brand_selected))
+                .text_size(px(11.0))
+                .text_color(to_hsla(p.text_brand))
+                .hover(move |s| s.bg(hover))
+                .on_click(move |_, win, cx| {
+                    let h = html.clone();
+                    ve_html.update(cx, |v, cx| v.preview_html_artifact(h, win, cx));
+                })
+                .child("Preview HTML"),
+        );
+    }
+
+    bar
+}
+
+pub fn render_server_requests(
+    view: &HermesAppView,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> Option<gpui::Div> {
+    let tr = view.state.active_transcript()?;
+    if tr.pending_requests.is_empty() {
+        return None;
+    }
+    let p = &view.state.palette;
+    let mut stack = div().flex().flex_col().gap(px(8.0)).px(px(28.0)).pb(px(8.0));
+
+    for (idx, req) in tr.pending_requests.iter().enumerate() {
+        stack = stack.child(render_single_request(idx, req, view, p, window, cx));
+    }
+    Some(stack)
+}
+
+fn render_single_request(
+    idx: usize,
+    req: &PendingRequest,
+    view: &HermesAppView,
+    p: &hermes_theme::PortalPalette,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Div {
+    let card = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .bg(to_hsla(p.elevated))
+        .border_1()
+        .border_color(to_hsla(p.stroke_floating));
+
+    match &req.kind {
+        ServerRequestKind::Approval(ap) => {
+            let cmd = ap
+                .command
+                .as_deref()
+                .or(ap.path.as_deref())
+                .or(ap.description.as_deref())
+                .unwrap_or("Action requires approval")
+                .to_string();
+            let h_once = req.handle.clone();
+            let h_sess = req.handle.clone();
+            let h_deny = req.handle.clone();
+            let req_id_once = req.id.clone();
+            let req_id_sess = req.id.clone();
+            let req_id_deny = req.id.clone();
+
+            card.child(
+                div()
+                    .text_size(px(TYPE_META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(to_hsla(p.status_attention))
+                    .child("Approval required"),
+            )
+            .child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.code_bg))
+                    .font_family(FONT_MONO)
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_primary))
+                    .child(cmd),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("ap-once-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(px(TYPE_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                h_once.respond(json!({"choice": ApprovalChoice::Once.as_wire()}));
+                                this.remove_pending_request(&req_id_once);
+                                cx.notify();
+                            }))
+                            .child("Allow once"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("ap-sess-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_selected))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_primary))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                h_sess.respond(json!({"choice": ApprovalChoice::Session.as_wire()}));
+                                this.remove_pending_request(&req_id_sess);
+                                cx.notify();
+                            }))
+                            .child("Allow session"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("ap-deny-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.danger_fill))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.badge_red_ink))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                h_deny.respond(json!({"choice": ApprovalChoice::Deny.as_wire()}));
+                                this.remove_pending_request(&req_id_deny);
+                                cx.notify();
+                            }))
+                            .child("Deny"),
+                    ),
+            )
+        }
+        ServerRequestKind::Clarify(cl) => {
+            let prompt = cl
+                .questions
+                .first()
+                .map(|q| q.question.clone())
+                .unwrap_or_else(|| "Clarification needed".to_string());
+            let qid = cl
+                .questions
+                .first()
+                .map(|q| q.qid.clone())
+                .unwrap_or_else(|| "q1".to_string());
+            let choices = cl
+                .questions
+                .first()
+                .and_then(|q| q.choices.clone())
+                .unwrap_or_default();
+            let h_cancel = req.handle.clone();
+            let req_id_cancel = req.id.clone();
+
+            let mut el = card
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.status_pending))
+                        .child("Clarification"),
+                )
+                .child(
+                    div()
+                        .text_size(px(TYPE_BODY))
+                        .text_color(to_hsla(p.text_primary))
+                        .child(prompt),
+                );
+            if !choices.is_empty() {
+                let mut row = div().flex().flex_row().flex_wrap().gap(px(6.0));
+                for (ci, ch) in choices.into_iter().enumerate() {
+                    let h = req.handle.clone();
+                    let rid = req.id.clone();
+                    let qk = qid.clone();
+                    let val = ch.clone();
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("cl-{idx}-{ci}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_selected))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_primary))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                h.respond(json!({"answers": { qk.clone(): val.clone() }}));
+                                this.remove_pending_request(&rid);
+                                cx.notify();
+                            }))
+                            .child(ch),
+                    );
+                }
+                el = el.child(row);
+            }
+            let h_sub = req.handle.clone();
+            let rid_sub = req.id.clone();
+            let focused = view.secret_input.read(cx).focus_handle.is_focused(window);
+            let fh = view.secret_input.read(cx).focus_handle.clone();
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("cl-input-{idx}")))
+                            .flex_1()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .border_1()
+                            .border_color(to_hsla(p.stroke_field))
+                            .track_focus(&fh)
+                            .on_key_down(cx.listener(|this, ev, win, cx| {
+                                this.secret_input
+                                    .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                            }))
+                            .on_click(cx.listener(|this, _, win, cx| {
+                                let fh = this.secret_input.read(cx).focus_handle.clone();
+                                win.focus(&fh, cx);
+                            }))
+                            .child(view.secret_input.read(cx).render_box(p, focused)),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("cl-send-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                let ans = this.secret_input.read(cx).text.clone();
+                                this.secret_input.update(cx, |inp, cx| inp.clear(cx));
+                                h_sub.respond(json!({"answers": { qid.clone(): ans }}));
+                                this.remove_pending_request(&rid_sub);
+                                cx.notify();
+                            }))
+                            .child("Submit"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("cl-cancel-{idx}")))
+                            .cursor_pointer()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_secondary))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                h_cancel.respond(json!({}));
+                                this.remove_pending_request(&req_id_cancel);
+                                cx.notify();
+                            }))
+                            .child("Cancel"),
+                    ),
+            )
+        }
+        ServerRequestKind::Sudo(s) => {
+            let label = format!("Sudo password required: {}", s.command);
+            render_secret_prompt_card(idx, req, view, p, window, cx, label, "password")
+        }
+        ServerRequestKind::Secret(s) => {
+            let label = if s.prompt.is_empty() {
+                format!("Secret required: {}", s.env_var)
+            } else {
+                s.prompt.clone()
+            };
+            render_secret_prompt_card(idx, req, view, p, window, cx, label, "value")
+        }
+        _ => {
+            let h = req.handle.clone();
+            let rid = req.id.clone();
+            card.child(
+                div()
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_secondary))
+                    .child(format!("Request: {}", req.method)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("req-dismiss-{idx}")))
+                    .cursor_pointer()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .bg(to_hsla(p.surface_keycap))
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_primary))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        h.fail(-32601, "unsupported in desktop-rs preview");
+                        this.remove_pending_request(&rid);
+                        cx.notify();
+                    }))
+                    .child("Dismiss"),
+            )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_secret_prompt_card(
+    idx: usize,
+    req: &PendingRequest,
+    view: &HermesAppView,
+    p: &hermes_theme::PortalPalette,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+    label: String,
+    result_key: &'static str,
+) -> gpui::Div {
+    let h_ok = req.handle.clone();
+    let h_cancel = req.handle.clone();
+    let rid_ok = req.id.clone();
+    let rid_cancel = req.id.clone();
+    let focused = view.secret_input.read(cx).focus_handle.is_focused(window);
+    let fh = view.secret_input.read(cx).focus_handle.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .bg(to_hsla(p.elevated))
+        .border_1()
+        .border_color(to_hsla(p.status_pending))
+        .child(
+            div()
+                .text_size(px(TYPE_META))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(to_hsla(p.text_primary))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("sec-in-{idx}")))
+                        .flex_1()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_field))
+                        .track_focus(&fh)
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.secret_input
+                                .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                        }))
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            let fh = this.secret_input.read(cx).focus_handle.clone();
+                            win.focus(&fh, cx);
+                        }))
+                        .child(view.secret_input.read(cx).render_box(p, focused)),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("sec-ok-{idx}")))
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_brand))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_on_brand))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            let val = this.secret_input.read(cx).text.clone();
+                            this.secret_input.update(cx, |inp, cx| inp.clear(cx));
+                            h_ok.respond(json!({ result_key: val }));
+                            this.remove_pending_request(&rid_ok);
+                            cx.notify();
+                        }))
+                        .child("Submit"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("sec-cancel-{idx}")))
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            h_cancel.respond(json!({ "cancelled": true }));
+                            this.remove_pending_request(&rid_cancel);
+                            cx.notify();
+                        }))
+                        .child("Cancel"),
+                ),
+        )
+}
+
+pub fn render_composer(
+    view: &HermesAppView,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Div {
+    let p = &view.state.palette;
+    let is_streaming = view.state.active_transcript().is_some_and(|t| t.running);
+    let comp_text = view.composer_input.read(cx).text.clone();
+    let comp_focused = view.composer_input.read(cx).focus_handle.is_focused(window);
+    let comp_fh = view.composer_input.read(cx).focus_handle.clone();
+    let hover = to_hsla(p.surface_hover);
+
+    let slash_matches = if comp_text.starts_with('/') && !comp_text.contains(' ') {
+        let q = comp_text.trim_start_matches('/');
+        fuzzy_rank(q, &view.state.slash_suggestions, |s| &s.name)
+            .into_iter()
+            .take(8)
+            .map(|(i, _)| view.state.slash_suggestions[i].clone())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+
+    let model_pill = if view.state.active_model.is_empty() {
+        "Model".to_string()
+    } else {
+        view.state
+            .active_model
+            .rsplit('/')
+            .next()
+            .unwrap_or(&view.state.active_model)
+            .to_string()
+    };
+
+    let mut wrapper = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .items_center()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .px(px(24.0))
+        .pb(px(18.0))
+        .pt(px(6.0))
+        .bg(to_hsla(p.stage));
+
+    // Inline slash autocomplete popover above composer.
+    if !slash_matches.is_empty() {
+        let sel = view.state.slash_selected.min(slash_matches.len() - 1);
+        let mut pop = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(520.0))
+            .mb(px(8.0))
+            .p(px(6.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(p.floating))
+            .border_1()
+            .border_color(to_hsla(p.stroke_floating));
+        for (i, item) in slash_matches.iter().enumerate() {
+            let chosen = format!("{} ", item.name);
+            let is_sel = i == sel;
+            pop = pop.child(
+                div()
+                    .id(SharedString::from(format!("slash-item-{i}")))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(if is_sel {
+                        p.surface_brand_selected
+                    } else {
+                        p.floating
+                    }))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, win, cx| {
+                        this.composer_input
+                            .update(cx, |inp, cx| inp.set_text(chosen.clone(), cx));
+                        let fh = this.composer_input.read(cx).focus_handle.clone();
+                        win.focus(&fh, cx);
+                    }))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(TYPE_META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(to_hsla(if item.is_extension {
+                                p.text_brand
+                            } else {
+                                p.text_primary
+                            }))
+                            .child(item.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child(if item.description.is_empty() && item.is_extension {
+                                "skill / custom".to_string()
+                            } else {
+                                item.description.clone()
+                            }),
+                    ),
+            );
+        }
+        wrapper = wrapper.child(pop);
+    }
+
+    // Restored draft notice (goneSessionVerdict -> draft, dismissible, non-hijacking).
+    if let Some(notice) = &view.state.gone_draft_notice {
+        wrapper = wrapper.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .max_w(px(780.0))
+                .min_w_0()
+                .overflow_hidden()
+                .mb(px(6.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.surface_brand_selected))
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(p.text_primary))
+                .child(div().flex_1().min_w_0().child(notice.clone()))
+                .child(
+                    div()
+                        .id("dismiss-gone-notice")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .text_color(to_hsla(p.text_tertiary))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.state.gone_draft_notice = None;
+                            cx.notify();
+                        }))
+                        .child("×"),
+                ),
+        );
+    }
+
+    // Quote-reply banner.
+    if let Some((_, snippet)) = &view.state.reply_to {
+        wrapper = wrapper.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .max_w(px(780.0))
+                .min_w_0()
+                .overflow_hidden()
+                .mb(px(6.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_l_2()
+                .border_color(to_hsla(p.stroke_brand))
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(p.text_secondary))
+                .child(div().flex_1().min_w_0().truncate().child(format!("Quoting: {snippet}")))
+                .child(
+                    div()
+                        .id("dismiss-reply-quote")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .pl(px(8.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.state.reply_to = None;
+                            cx.notify();
+                        }))
+                        .child("×"),
+                ),
+        );
+    }
+
+    // Sub-agents status stack (live + recent finished children).
+    if let Some(tr) = view.state.active_transcript()
+        && !tr.subagents.is_empty()
+    {
+        let live_count = tr.subagents.iter().filter(|s| s.is_live()).count();
+        let done_count = tr.subagents.len().saturating_sub(live_count);
+        let badge = if live_count > 0 {
+            format!("{live_count} running")
+        } else {
+            format!("{done_count} done")
+        };
+        let collapsed = tr.subagents_collapsed;
+        let steer_focused = view
+            .subagent_steer_input
+            .read(cx)
+            .focus_handle
+            .is_focused(window);
+        let steer_fh = view.subagent_steer_input.read(cx).focus_handle.clone();
+
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(780.0))
+            .min_w_0()
+            .overflow_hidden()
+            .gap(px(4.0))
+            .mb(px(6.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(p.surface_machine))
+            .border_1()
+            .border_color(to_hsla(p.stroke_hairline))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("subagents-header-toggle")
+                            .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                if let Some(tr) = this.state.active_transcript_mut() {
+                                    tr.subagents_collapsed = !tr.subagents_collapsed;
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_quaternary))
+                                    .child(if collapsed { "▸" } else { "▾" }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(TYPE_META))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(to_hsla(p.text_primary))
+                                    .child("Sub-agents"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(99.0))
+                                    .bg(to_hsla(if live_count > 0 {
+                                        p.surface_brand_selected
+                                    } else {
+                                        p.badge_neutral_fill
+                                    }))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(if live_count > 0 {
+                                        p.text_brand
+                                    } else {
+                                        p.badge_neutral_ink
+                                    }))
+                                    .child(badge),
+                            ),
+                    )
+                    .when(done_count > 0, |d| {
+                        d.child(
+                            div()
+                                .id("subagents-clear-done")
+                                .cursor_pointer()
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.clear_finished_subagents();
+                                    cx.notify();
+                                }))
+                                .child("Clear done"),
+                        )
+                    }),
+            );
+
+        if !collapsed {
+            for (i, sub) in tr.subagents.iter().enumerate() {
+                let is_live = sub.is_live();
+                let dot_color = match sub.status.as_str() {
+                    "running" => p.text_brand,
+                    "queued" => p.text_tertiary,
+                    "completed" => p.status_online,
+                    _ => p.status_error,
+                };
+                let goal_label = if sub.goal.trim().is_empty() {
+                    sub.id.clone()
+                } else {
+                    sub.goal.clone()
+                };
+                let goal_summary = goal_label.split_whitespace().collect::<Vec<_>>().join(" ");
+                let meta_text = if let Some(dur) = sub.duration_s {
+                    format!("{dur:.1}s")
+                } else if sub.tool_count > 0 {
+                    format!("{} tools", sub.tool_count)
+                } else {
+                    sub.status.clone()
+                };
+                let sub_id_toggle = sub.id.clone();
+                let sub_id_stop = sub.id.clone();
+                let sub_id_steer = sub.id.clone();
+                let sub_id_steer_btn = sub.id.clone();
+                let child_open = sub.child_session_id.clone();
+                let is_steering_this =
+                    view.steering_subagent_id.as_deref() == Some(sub.id.as_str());
+
+                let mut row = div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(px(4.0))
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.canvas))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sub-row-{i}")))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.state.toggle_subagent_expanded(&sub_id_toggle);
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(to_hsla(dot_color)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .truncate()
+                                            .text_size(px(TYPE_META))
+                                            .text_color(to_hsla(p.text_primary))
+                                            .child(goal_summary),
+                                    )
+                                    .when_some(
+                                        is_live.then(|| sub.current_tool.clone()).flatten(),
+                                        |d, tool| {
+                                            d.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px(px(5.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(to_hsla(p.surface_keycap))
+                                                    .font_family(FONT_MONO)
+                                                    .text_size(px(10.0))
+                                                    .text_color(to_hsla(p.text_secondary))
+                                                    .child(format!("⚙ {tool}")),
+                                            )
+                                        },
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(10.0))
+                                            .text_color(to_hsla(p.text_tertiary))
+                                            .child(meta_text),
+                                    ),
+                            )
+                            .when_some(child_open, |d, csid| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("sub-open-{i}")))
+                                        .cursor_pointer()
+                                        .flex_shrink_0()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(p.surface_keycap))
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.open_subagent_session(csid.clone(), cx);
+                                        }))
+                                        .child("Open"),
+                                )
+                            })
+                            .when(is_live, |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("sub-stop-{i}")))
+                                        .cursor_pointer()
+                                        .flex_shrink_0()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(p.danger_tint))
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(p.text_danger))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.interrupt_subagent(sub_id_stop.clone(), cx);
+                                        }))
+                                        .child("Stop"),
+                                )
+                            }),
+                    );
+
+                if sub.expanded {
+                    let tail: Vec<String> = sub
+                        .recent_activity
+                        .iter()
+                        .rev()
+                        .take(6)
+                        .rev()
+                        .cloned()
+                        .collect();
+                    row = row
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .child(goal_label),
+                        )
+                        .when_some(sub.model.clone(), |d, m| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .truncate()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .child(format!("Model: {m}")),
+                            )
+                        })
+                        .when(!tail.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .gap(px(2.0))
+                                    .p(px(6.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.code_bg))
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .children(tail.into_iter().map(|line| {
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .child(line)
+                                    })),
+                            )
+                        })
+                        .when_some(sub.summary.clone(), |d, sum| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_primary))
+                                    .child(sum),
+                            )
+                        })
+                        .when(is_live, |d| {
+                            let s_id_focus = sub_id_steer.clone();
+                            let s_id_key = sub_id_steer.clone();
+                            let s_id_btn = sub_id_steer_btn.clone();
+                            let box_focused = steer_focused && is_steering_this;
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .pt(px(2.0))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("sub-steer-in-{i}")))
+                                            .cursor_text()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(to_hsla(p.surface_keycap))
+                                            .border_1()
+                                            .border_color(to_hsla(if box_focused {
+                                                p.stroke_brand
+                                            } else {
+                                                p.stroke_field
+                                            }))
+                                            .track_focus(&steer_fh)
+                                            .on_click(cx.listener(move |this, _, win, cx| {
+                                                this.steering_subagent_id =
+                                                    Some(s_id_focus.clone());
+                                                let h = this
+                                                    .subagent_steer_input
+                                                    .read(cx)
+                                                    .focus_handle
+                                                    .clone();
+                                                win.focus(&h, cx);
+                                                cx.notify();
+                                            }))
+                                            .on_key_down(cx.listener(
+                                                move |this, ev: &gpui::KeyDownEvent, win, cx| {
+                                                if ev.keystroke.key == "enter" {
+                                                    let txt = this
+                                                        .subagent_steer_input
+                                                        .read(cx)
+                                                        .text
+                                                        .clone();
+                                                    this.steer_subagent(
+                                                        s_id_key.clone(),
+                                                        txt,
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    this.subagent_steer_input.update(
+                                                        cx,
+                                                        |inp, cx| {
+                                                            inp.handle_key_down(ev, win, cx)
+                                                        },
+                                                    );
+                                                }
+                                            }))
+                                            .child(
+                                                view.subagent_steer_input
+                                                    .read(cx)
+                                                    .render_box(p, box_focused),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("sub-steer-btn-{i}")))
+                                            .cursor_pointer()
+                                            .flex_shrink_0()
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(to_hsla(p.surface_brand))
+                                            .text_size(px(10.0))
+                                            .text_color(to_hsla(p.text_on_brand))
+                                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                                let txt = this
+                                                    .subagent_steer_input
+                                                    .read(cx)
+                                                    .text
+                                                    .clone();
+                                                this.steer_subagent(s_id_btn.clone(), txt, cx);
+                                            }))
+                                            .child("Steer"),
+                                    ),
+                            )
+                        });
+                }
+
+                card = card.child(row);
+            }
+        }
+        wrapper = wrapper.child(card);
+    }
+
+    // Queued prompts strip (while a turn is running).
+    if let Some(tr) = view.state.active_transcript()
+        && !tr.queued_prompts.is_empty()
+    {
+        let mut qstrip = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(780.0))
+            .min_w_0()
+            .overflow_hidden()
+            .gap(px(4.0))
+            .mb(px(6.0));
+        for qp in &tr.queued_prompts {
+            let adm_steer = qp.admission_id.clone();
+            let adm_cancel = qp.admission_id.clone();
+            let qtext: String = qp.text.chars().take(90).collect();
+            qstrip = qstrip.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(p.badge_amber_fill))
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.badge_amber_ink))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("Queued: {qtext}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("q-steer-{}", qp.admission_id)))
+                                    .cursor_pointer()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.steer_queued_prompt(adm_steer.clone(), cx);
+                                    }))
+                                    .child("Steer"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("q-cancel-{}", qp.admission_id)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.cancel_queued_prompt(adm_cancel.clone(), cx);
+                                    }))
+                                    .child("×"),
+                            ),
+                    ),
+            );
+        }
+        wrapper = wrapper.child(qstrip);
+    }
+
+    // Attached files / pasted images strip.
+    if !view.state.attached_files.is_empty() {
+        let mut strip = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .w_full()
+            .max_w(px(780.0))
+            .min_w_0()
+            .gap(px(6.0))
+            .mb(px(6.0));
+        for (i, att) in view.state.attached_files.iter().enumerate() {
+            let name = att.display_name();
+            strip = strip.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(4.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_secondary))
+                    .child(name)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("rm-att-{i}")))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                if i < this.state.attached_files.len() {
+                                    this.state.attached_files.remove(i);
+                                    cx.notify();
+                                }
+                            }))
+                            .child("×"),
+                    ),
+            );
+        }
+        wrapper = wrapper.child(strip);
+    }
+
+    // Main Portal composer card (centered max-width 780px column).
+    wrapper.child(
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(780.0))
+            .rounded(px(14.0))
+            .bg(to_hsla(p.composer_fill))
+            .border_1()
+            .border_color(to_hsla(if comp_focused {
+                p.stroke_control
+            } else {
+                p.stroke_hairline
+            }))
+            .px(px(14.0))
+            .pt(px(12.0))
+            .pb(px(10.0))
+            .gap(px(10.0))
+            .child(
+                div()
+                    .id("composer-input-area")
+                    .cursor_text()
+                    .min_h(px(40.0))
+                    .max_h(px(160.0))
+                    .w_full()
+                    .track_focus(&comp_fh)
+                    .on_key_down(cx.listener(|this, ev, win, cx| {
+                        this.composer_input
+                            .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, win, cx| {
+                            let fh = this.composer_input.read(cx).focus_handle.clone();
+                            win.focus(&fh, cx);
+                            this.set_composer_dragging(true);
+                            this.composer_input.update(cx, |inp, cx| {
+                                inp.handle_mouse_down(
+                                    ev.position,
+                                    ev.click_count,
+                                    ev.modifiers.shift,
+                                    cx,
+                                );
+                            });
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _win, cx| {
+                        let dragging = ev.pressed_button == Some(MouseButton::Left)
+                            && this.is_composer_dragging();
+                        if !dragging {
+                            this.set_composer_dragging(false);
+                        }
+                        if dragging {
+                            this.composer_input.update(cx, |inp, cx| {
+                                inp.handle_mouse_move(ev.position, true, cx);
+                            });
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _win, _cx| {
+                            this.set_composer_dragging(false);
+                        }),
+                    )
+                    .child(
+                        view.composer_input
+                            .read(cx)
+                            .render_box(p, comp_focused)
+                            .text_size(px(TYPE_COMPOSER)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("composer-attach")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        for f in hermes_host::pick_attachment_files() {
+                                            this.state.attached_files.push(
+                                                PendingAttachment::FilePath(
+                                                    f.display().to_string(),
+                                                ),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("+ Attach"),
+                            )
+                            .child(
+                                div()
+                                    .id("composer-model")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(cx.listener(|this, _, win, cx| {
+                                        this.open_overlay(
+                                            crate::state::ActiveOverlay::ModelPicker,
+                                            win,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(model_pill),
+                            )
+                            .when(view.state.active_key().is_some(), |d| {
+                                let effort_lbl = match view
+                                    .state
+                                    .active_transcript()
+                                    .and_then(|t| t.reasoning_effort.as_deref())
+                                {
+                                    None | Some("") => "Effort: Auto",
+                                    Some("low") => "Effort: Low",
+                                    Some("medium") => "Effort: Med",
+                                    Some("high") => "Effort: High",
+                                    Some("xhigh") => "Effort: XHigh",
+                                    Some("none") => "Effort: Off",
+                                    Some(_) => "Effort",
+                                };
+                                let tokens_lbl = view
+                                    .state
+                                    .active_transcript()
+                                    .and_then(|t| t.total_tokens)
+                                    .map(|(i, o)| format!("{i}/{o} tok"));
+                                d.child(
+                                    div()
+                                        .id("composer-effort")
+                                        .cursor_pointer()
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(5.0))
+                                        .bg(to_hsla(p.surface_keycap))
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(|this, _, _win, cx| {
+                                            this.cycle_reasoning_effort(cx);
+                                        }))
+                                        .child(effort_lbl),
+                                )
+                                .child(
+                                    div()
+                                        .id("composer-compact")
+                                        .cursor_pointer()
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(5.0))
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(p.text_tertiary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(|this, _, _win, cx| {
+                                            this.compress_active_session(cx);
+                                        }))
+                                        .child("Compact"),
+                                )
+                                .when_some(tokens_lbl, |d, lbl| {
+                                    d.child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(11.0))
+                                            .text_color(to_hsla(p.text_quaternary))
+                                            .child(lbl),
+                                    )
+                                })
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("composer-cta")
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded_full()
+                            .bg(to_hsla(p.composer_cta_fill))
+                            .font_family(FONT_MONO)
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(to_hsla(p.composer_cta_ink))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                if is_streaming {
+                                    this.interrupt_active(cx);
+                                } else {
+                                    let text = this.composer_input.read(cx).text.clone();
+                                    this.submit_text(text, cx);
+                                }
+                            }))
+                            .child(if is_streaming { "■" } else { "↑" }),
+                    ),
+            ),
+    )
+}

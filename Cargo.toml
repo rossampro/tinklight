@@ -1,0 +1,74 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hermes-protocol",
+    "crates/hermes-theme",
+    "crates/hermes-host",
+    "crates/hermes-gateway",
+    "crates/hermes-ui",
+    "crates/hermes-desktop",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+authors = ["Nous Research"]
+
+[workspace.dependencies]
+# shortcut: gpui-macros 0.3.0 uses unstable trim_prefix on stable rustc 1.99.1; switch back to upstream gpui when 0.3.1 fixes it.
+gpui = { package = "gpui-ce", version = "0.3.0", default-features = false, features = ["font-kit", "windows-manifest"] }
+gpui_platform = { package = "gpui_ce_platform", version = "0.3.0", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
+tokio-tungstenite = { version = "0.30.0", features = ["native-tls", "url"] }
+futures-util = "0.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json", "query", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+url = "2.5"
+uuid = { version = "1", features = ["v4", "serde"] }
+pulldown-cmark = "0.12"
+which = "8"
+rfd = { version = "0.18", default-features = false }
+open = { version = "5.4", features = ["shellexecute-on-windows"] }
+dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+sha2 = "0.11"
+portable-pty = "0.9"
+alacritty_terminal = "0.26"
+notify = { version = "9.0", default-features = false }
+wry = { version = "0.58", default-features = false }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_LibraryLoader",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+] }
+
+hermes-protocol = { path = "crates/hermes-protocol" }
+hermes-theme = { path = "crates/hermes-theme" }
+hermes-host = { path = "crates/hermes-host" }
+hermes-gateway = { path = "crates/hermes-gateway" }
+hermes-ui = { path = "crates/hermes-ui" }
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

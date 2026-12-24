@@ -1,0 +1,10 @@
+[package]
+name = "hermes-theme"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+serde.workspace = true
+serde_json.workspace = true

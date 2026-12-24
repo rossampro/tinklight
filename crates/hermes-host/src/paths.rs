@@ -1,0 +1,174 @@
+use std::path::{Path, PathBuf};
+
+/// Pure Hermes root resolver matching `hermes_constants.py::_platform_default_hermes_home`.
+pub fn hermes_root_from_env(
+    hermes_home_env: Option<&str>,
+    data_dir_suffix: Option<&str>,
+    local_appdata: Option<&str>,
+    home_dir: Option<&Path>,
+    is_windows: bool,
+) -> PathBuf {
+    if let Some(env_home) = hermes_home_env.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(env_home);
+    }
+    let suffix = data_dir_suffix.unwrap_or("");
+    if is_windows {
+        let base = local_appdata
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                home_dir
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("AppData")
+                    .join("Local")
+            });
+        return base.join(format!("hermes{suffix}"));
+    }
+    home_dir
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".hermes{suffix}"))
+}
+
+/// Resolve the active Hermes root matching `hermes_constants.py` without hardcoding `~/.hermes`.
+pub fn hermes_root() -> PathBuf {
+    let hermes_home_env = std::env::var("HERMES_HOME").ok();
+    let data_dir_suffix = std::env::var("HERMES_DATA_DIR_SUFFIX").ok();
+    let local_appdata = std::env::var("LOCALAPPDATA").ok();
+    let home = dirs::home_dir();
+    hermes_root_from_env(
+        hermes_home_env.as_deref(),
+        data_dir_suffix.as_deref(),
+        local_appdata.as_deref(),
+        home.as_deref(),
+        cfg!(windows),
+    )
+}
+
+pub fn hermes_home(profile: Option<&str>) -> PathBuf {
+    let root = hermes_root();
+    match profile.map(str::trim) {
+        None | Some("") | Some("default") => root,
+        Some(name) => root.join("profiles").join(name),
+    }
+}
+
+pub fn display_hermes_home(profile: Option<&str>) -> String {
+    hermes_home(profile).display().to_string()
+}
+
+/// Isolated state directory for the Rust desktop app (`%LOCALAPPDATA%\HermesDesktopRs`).
+pub fn desktop_state_dir() -> PathBuf {
+    let base = dirs::data_local_dir().unwrap_or_else(hermes_root);
+    base.join("HermesDesktopRs")
+}
+
+pub fn log_file_path() -> PathBuf {
+    desktop_state_dir().join("desktop.log")
+}
+
+pub fn preferences_path() -> PathBuf {
+    desktop_state_dir().join("ui-preferences.json")
+}
+
+pub fn connections_path() -> PathBuf {
+    desktop_state_dir().join("connections.json")
+}
+
+/// Find a profile's avatar image inside `<profile_dir>/assets/avatar.<ext>`.
+pub fn profile_avatar_in_dir(profile_dir: &Path) -> Option<PathBuf> {
+    let assets = profile_dir.join("assets");
+    ["png", "jpg", "jpeg", "webp"]
+        .into_iter()
+        .map(|ext| assets.join(format!("avatar.{ext}")))
+        .find(|p| p.is_file())
+}
+
+/// Find the local avatar image for `profile` under its profile-aware Hermes home.
+pub fn profile_avatar_path(profile: &str) -> Option<PathBuf> {
+    profile_avatar_in_dir(&hermes_home(Some(profile)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_uses_local_appdata_hermes() {
+        let resolved = hermes_root_from_env(
+            None,
+            None,
+            Some(r"C:\Users\Alice\AppData\Local"),
+            Some(Path::new(r"C:\Users\Alice")),
+            true,
+        );
+        assert_eq!(resolved, PathBuf::from(r"C:\Users\Alice\AppData\Local").join("hermes"));
+    }
+
+    #[test]
+    fn windows_falls_back_to_home_appdata_local() {
+        let resolved = hermes_root_from_env(
+            None,
+            None,
+            Some("   "),
+            Some(Path::new(r"C:\Users\Alice")),
+            true,
+        );
+        assert_eq!(
+            resolved,
+            PathBuf::from(r"C:\Users\Alice").join("AppData").join("Local").join("hermes")
+        );
+    }
+
+    #[test]
+    fn data_dir_suffix_and_env_override() {
+        let suffixed_win = hermes_root_from_env(
+            None,
+            Some("-dev"),
+            Some(r"C:\Local"),
+            Some(Path::new(r"C:\Users\Alice")),
+            true,
+        );
+        assert_eq!(suffixed_win, PathBuf::from(r"C:\Local").join("hermes-dev"));
+
+        let override_home = hermes_root_from_env(
+            Some(r"D:\CustomHermes"),
+            Some("-dev"),
+            Some(r"C:\Local"),
+            Some(Path::new(r"C:\Users\Alice")),
+            true,
+        );
+        assert_eq!(override_home, PathBuf::from(r"D:\CustomHermes"));
+    }
+
+    #[test]
+    fn posix_uses_dot_hermes() {
+        let resolved = hermes_root_from_env(
+            None,
+            Some("-canary"),
+            None,
+            Some(Path::new("/home/ross")),
+            false,
+        );
+        assert_eq!(resolved, PathBuf::from("/home/ross").join(".hermes-canary"));
+    }
+
+    #[test]
+    fn profile_avatar_in_dir_finds_supported_extensions() {
+        let tmp = std::env::temp_dir().join(format!("hermes-avatar-test-{}", std::process::id()));
+        let assets = tmp.join("assets");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&assets).unwrap();
+        assert!(profile_avatar_in_dir(&tmp).is_none());
+
+        let webp = assets.join("avatar.webp");
+        std::fs::write(&webp, b"RIFF").unwrap();
+        assert_eq!(profile_avatar_in_dir(&tmp), Some(webp.clone()));
+
+        let png = assets.join("avatar.png");
+        std::fs::write(&png, b"\x89PNG").unwrap();
+        assert_eq!(profile_avatar_in_dir(&tmp), Some(png));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
