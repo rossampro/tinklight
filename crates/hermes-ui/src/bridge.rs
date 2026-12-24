@@ -149,18 +149,22 @@ pub enum AppCommand {
     FetchCron,
     TriggerCron {
         job_id: String,
+        profile: Option<String>,
     },
     CreateCron {
         name: String,
         schedule: String,
         prompt: String,
+        profile: Option<String>,
     },
     ToggleCron {
         job_id: String,
         paused: bool,
+        profile: Option<String>,
     },
     DeleteCron {
         job_id: String,
+        profile: Option<String>,
     },
     SaveProviderKey {
         slug: String,

@@ -1260,6 +1260,120 @@ pub fn render_markdown(
     container.into_any_element()
 }
 
+/// Items extracted from a message's markdown blocks for the Overview pane.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarkdownItems {
+    /// `(kind, title, content)` — kind is `"html"`, `"svg"`, or `"code"`.
+    pub artifacts: Vec<(String, String, String)>,
+    /// `(label, target, is_image)`
+    pub files: Vec<(String, String, bool)>,
+    /// `(label, href)` for `http://` and `https://` links.
+    pub links: Vec<(String, String)>,
+}
+
+fn extract_html_title(code: &str) -> Option<String> {
+    let lower = code.to_ascii_lowercase();
+    let start = lower.find("<title")?;
+    let after_open = code[start..].find('>')? + start + 1;
+    let end = lower[after_open..].find("</title>")? + after_open;
+    let title = code[after_open..end].trim();
+    (!title.is_empty()).then(|| title.chars().take(48).collect())
+}
+
+fn snippet_title(lang: &str, code: &str) -> String {
+    if matches!(lang, "html" | "htm")
+        && let Some(t) = extract_html_title(code)
+    {
+        return t;
+    }
+    if let Some(first) = code.lines().map(str::trim).find(|l| !l.is_empty()) {
+        let truncated: String = first.chars().take(48).collect();
+        if !truncated.is_empty() {
+            return truncated;
+        }
+    }
+    match lang {
+        "html" | "htm" => "HTML snippet".to_string(),
+        "svg" => "SVG graphic".to_string(),
+        "" => "Code snippet".to_string(),
+        other => format!("{other} snippet"),
+    }
+}
+
+fn collect_rich_text_links(rt: &RichText, out: &mut Vec<(String, String)>) {
+    for (range, href) in &rt.links {
+        if !(href.starts_with("http://") || href.starts_with("https://")) {
+            continue;
+        }
+        let label = rt
+            .text
+            .get(range.clone())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(href.as_str())
+            .to_string();
+        out.push((label, href.clone()));
+    }
+}
+
+/// Extract artifacts, files/images, and `http(s)` links from markdown text.
+pub fn extract_markdown_items(text: &str) -> MarkdownItems {
+    let mut items = MarkdownItems::default();
+    for block in parse_blocks(text) {
+        match block {
+            Block::Code { lang, code } => {
+                let l = lang.trim().to_ascii_lowercase();
+                if matches!(l.as_str(), "html" | "htm") {
+                    items
+                        .artifacts
+                        .push(("html".to_string(), snippet_title(&l, &code), code));
+                } else if l == "svg" {
+                    items
+                        .artifacts
+                        .push(("svg".to_string(), snippet_title(&l, &code), code));
+                } else if !code.trim().is_empty() && code.lines().count() >= 4 {
+                    items
+                        .artifacts
+                        .push(("code".to_string(), snippet_title(&l, &code), code));
+                }
+            }
+            Block::Image { alt, dest } => {
+                let trimmed = dest.trim();
+                if !trimmed.is_empty() {
+                    let label = if alt.trim().is_empty() {
+                        trimmed
+                            .rsplit(['/', '\\'])
+                            .next()
+                            .unwrap_or("image")
+                            .to_string()
+                    } else {
+                        alt.trim().to_string()
+                    };
+                    items.files.push((label, trimmed.to_string(), true));
+                }
+            }
+            Block::MediaFile { label, path } => {
+                items.files.push((label, path.display().to_string(), false));
+            }
+            Block::Heading(_, rt)
+            | Block::Paragraph(rt)
+            | Block::Bullet(rt)
+            | Block::Quote(rt) => collect_rich_text_links(&rt, &mut items.links),
+            Block::Table { headers, rows } => {
+                for h in &headers {
+                    collect_rich_text_links(h, &mut items.links);
+                }
+                for row in &rows {
+                    for cell in row {
+                        collect_rich_text_links(cell, &mut items.links);
+                    }
+                }
+            }
+        }
+    }
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

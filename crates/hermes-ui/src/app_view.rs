@@ -583,6 +583,7 @@ impl HermesAppView {
                 if !had_initial {
                     self.load_active_draft(cx);
                 }
+                self.state.restore_right_open_for_active();
                 self.sync_transcript_list_len();
             }
             GatewayUiUpdate::SessionSyncMeta {
@@ -664,6 +665,7 @@ impl HermesAppView {
                 self.state.apply_session_resumed(&profile, result);
                 if self.state.active_session_id() != prev_sid.as_deref() {
                     self.load_active_draft(cx);
+                    self.state.restore_right_open_for_active();
                 }
                 if let Some(tr) = self.state.active_transcript() {
                     let texts: Vec<String> = tr.messages.iter().map(|m| m.text.clone()).collect();
@@ -767,7 +769,21 @@ impl HermesAppView {
                 self.state.active_page = ActivePage::Chat;
                 self.state.overlay = ActiveOverlay::None;
             }
-            GatewayUiUpdate::CronData(v) => self.state.cron_data = Some(v),
+            GatewayUiUpdate::CronData(v) => {
+                self.state.cron_pending_ids.clear();
+                let has_jobs = v.is_array()
+                    || v.get("jobs").is_some_and(serde_json::Value::is_array)
+                    || v.get("routines").is_some_and(serde_json::Value::is_array);
+                if has_jobs {
+                    self.state.cron_error = None;
+                } else {
+                    self.state.cron_error = v
+                        .get("error")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToString::to_string);
+                }
+                self.state.cron_data = Some(v);
+            }
             GatewayUiUpdate::SkillsData(v) => self.state.skills_data = Some(v),
             GatewayUiUpdate::SkillsNotice(msg) => self.state.skills_notice = Some(msg),
             GatewayUiUpdate::MessagingData(v) => self.state.messaging_data = Some(v),
@@ -963,6 +979,7 @@ impl HermesAppView {
 
     pub fn toggle_right_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.right_open = !self.state.right_open;
+        self.state.remember_right_open_for_active();
         if self.state.right_open {
             self.ensure_right_tab_loaded(window, cx);
         }
@@ -978,6 +995,7 @@ impl HermesAppView {
     ) {
         self.state.right_tab = tab;
         self.state.right_open = true;
+        self.state.remember_right_open_for_active();
         self.ensure_right_tab_loaded(window, cx);
         self.sync_preview_webview(window, cx);
         cx.notify();
@@ -985,6 +1003,11 @@ impl HermesAppView {
 
     fn ensure_right_tab_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.state.right_tab {
+            RightPaneTab::Overview => {
+                if self.state.cron_data.is_none() {
+                    let _ = self.cmd_tx.send(AppCommand::FetchCron);
+                }
+            }
             RightPaneTab::Terminal => {
                 let _ = self.pty.ensure_started(&self.state.workspace_root, 88, 28);
                 self.sync_terminal_size(window);
@@ -1008,7 +1031,10 @@ impl HermesAppView {
 
     pub fn sync_terminal_size(&mut self, window: &Window) {
         let vp = window.viewport_size();
-        let pane_w: f32 = if self.state.right_wide { 600.0 } else { 420.0 };
+        let pane_w = crate::right_sidebar::right_pane_width(
+            self.state.right_tab,
+            self.state.right_wide,
+        );
         let usable_w = (pane_w - 24.0).max(160.0);
         let usable_h = (f32::from(vp.height) - TITLEBAR_HEIGHT - 96.0).max(120.0);
         let cols = (usable_w / 7.3).floor().clamp(24.0, 240.0) as u16;
@@ -1133,7 +1159,10 @@ impl HermesAppView {
         }
 
         let vp = window.viewport_size();
-        let pane_w: f32 = if self.state.right_wide { 600.0 } else { 420.0 };
+        let pane_w = crate::right_sidebar::right_pane_width(
+            self.state.right_tab,
+            self.state.right_wide,
+        );
         let top_y = (TITLEBAR_HEIGHT + 44.0) as f64;
         let x = (f32::from(vp.width) - pane_w).max(0.0) as f64;
         let h = (f32::from(vp.height) - top_y as f32 - STATUSBAR_HEIGHT).max(120.0) as f64;
@@ -1251,6 +1280,7 @@ impl HermesAppView {
             }
             if changed {
                 self.load_active_draft(cx);
+                self.state.restore_right_open_for_active();
             }
             self.sync_transcript_list_len();
             cx.notify();
@@ -1263,6 +1293,7 @@ impl HermesAppView {
         self.state.close_tab(idx);
         if self.state.active_session_id() != prev_sid.as_deref() {
             self.load_active_draft(cx);
+            self.state.restore_right_open_for_active();
         }
         self.sync_transcript_list_len();
         cx.notify();
@@ -1894,9 +1925,7 @@ impl Render for HermesAppView {
         let banner = render_status_banner(self, cx);
         let server_reqs = render_server_requests(self, window, cx);
         let overlay = render_overlay(self, window, cx);
-        let right_pane = self
-            .state
-            .right_open
+        let right_pane = (self.state.active_page == ActivePage::Chat && self.state.right_open)
             .then(|| render_right_sidebar(self, window, cx));
 
         let center = if self.state.active_page == ActivePage::Chat {

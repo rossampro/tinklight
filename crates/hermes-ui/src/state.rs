@@ -94,6 +94,7 @@ impl ActivePage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RightPaneTab {
     #[default]
+    Overview,
     Terminal,
     Files,
     Review,
@@ -102,6 +103,7 @@ pub enum RightPaneTab {
 
 impl RightPaneTab {
     pub const ALL: &'static [RightPaneTab] = &[
+        Self::Overview,
         Self::Terminal,
         Self::Files,
         Self::Review,
@@ -110,12 +112,22 @@ impl RightPaneTab {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Overview => "Overview",
             Self::Terminal => "Terminal",
             Self::Files => "Files",
             Self::Review => "Review",
             Self::Preview => "Preview",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverviewItemFilter {
+    #[default]
+    All,
+    Artifacts,
+    Files,
+    Links,
 }
 
 fn default_true() -> bool {
@@ -524,10 +536,12 @@ pub struct AppState {
     pub spawn_to_window_ms: Option<u64>,
     pub gateway_attach_ms: Option<u64>,
 
-    // Right sidebar (Phase 3)
+    // Right sidebar (Phase 3 + Portal Overview)
     pub right_open: bool,
     pub right_wide: bool,
     pub right_tab: RightPaneTab,
+    pub overview_item_filter: OverviewItemFilter,
+    pub right_panel_by_session: HashMap<String, bool>,
     pub workspace_root: PathBuf,
     pub fs_expanded: HashSet<PathBuf>,
     pub fs_entries: Vec<FsEntry>,
@@ -544,6 +558,8 @@ pub struct AppState {
 
     // Phase 4 page data
     pub cron_data: Option<Value>,
+    pub cron_error: Option<String>,
+    pub cron_pending_ids: HashSet<String>,
     pub skills_data: Option<Value>,
     pub skills_notice: Option<String>,
     pub skills_filter: String,
@@ -647,7 +663,9 @@ impl AppState {
             gateway_attach_ms: None,
             right_open: false,
             right_wide: false,
-            right_tab: RightPaneTab::Terminal,
+            right_tab: RightPaneTab::Overview,
+            overview_item_filter: OverviewItemFilter::All,
+            right_panel_by_session: HashMap::new(),
             workspace_root,
             fs_expanded: HashSet::new(),
             fs_entries: Vec::new(),
@@ -662,6 +680,8 @@ impl AppState {
             terminal_lines: Vec::new(),
             terminal_styled: Vec::new(),
             cron_data: None,
+            cron_error: None,
+            cron_pending_ids: HashSet::new(),
             skills_data: None,
             skills_notice: None,
             skills_filter: String::new(),
@@ -777,6 +797,26 @@ impl AppState {
 
     pub fn active_session_id(&self) -> Option<&str> {
         self.active_key().map(|k| k.session_id.as_str())
+    }
+
+    pub fn remember_right_open_for_active(&mut self) {
+        if let Some(sid) = self.active_session_id().map(ToString::to_string) {
+            if self.right_panel_by_session.len() >= 256
+                && !self.right_panel_by_session.contains_key(&sid)
+                && let Some(drop_key) = self.right_panel_by_session.keys().next().cloned()
+            {
+                self.right_panel_by_session.remove(&drop_key);
+            }
+            self.right_panel_by_session.insert(sid, self.right_open);
+        }
+    }
+
+    pub fn restore_right_open_for_active(&mut self) {
+        if let Some(sid) = self.active_session_id()
+            && let Some(&open) = self.right_panel_by_session.get(sid)
+        {
+            self.right_open = open;
+        }
     }
 
     pub fn refresh_local_profile_avatars(&mut self) {

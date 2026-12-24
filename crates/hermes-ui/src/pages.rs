@@ -1281,8 +1281,7 @@ fn render_routines(
         .state
         .cron_data
         .as_ref()
-        .and_then(|v| v.get("jobs").or_else(|| v.get("routines")).and_then(|a| a.as_array()))
-        .cloned()
+        .map(crate::overview_pane::parse_cron_jobs)
         .unwrap_or_default();
 
     let mut content = div().flex().flex_col().gap(px(8.0));
@@ -1294,35 +1293,27 @@ fn render_routines(
                 .bg(to_hsla(p.surface_machine))
                 .text_size(px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
-                .child(match &view.state.cron_data {
-                    Some(v) => v.to_string(),
-                    None => "No routines loaded. Click Refresh.".to_string(),
+                .child(match &view.state.cron_error {
+                    Some(err) => err.clone(),
+                    None => match &view.state.cron_data {
+                        Some(_) => "No routines configured yet.".to_string(),
+                        None => "No routines loaded. Click Refresh.".to_string(),
+                    },
                 }),
         );
     } else {
         for (i, job) in jobs.iter().enumerate() {
-            let id = job.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let id_toggle = id.clone();
-            let id_del = id.clone();
-            let name = job
-                .get("name")
-                .or_else(|| job.get("title"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("Routine")
-                .to_string();
-            let sched = job
-                .get("schedule")
-                .or_else(|| job.get("cron"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let status = job
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("idle")
-                .to_string();
-            let paused = status.eq_ignore_ascii_case("paused")
-                || job.get("enabled").and_then(|v| v.as_bool()) == Some(false);
+            let id = job.id.clone();
+            let id_toggle = job.id.clone();
+            let id_del = job.id.clone();
+            let name = job.name.clone();
+            let sched = job.schedule.clone();
+            let status = job.status.clone();
+            let paused = job.paused;
+            let job_profile = job.profile.clone();
+            let job_profile_tog = job.profile.clone();
+            let job_profile_del = job.profile.clone();
+            let show_profile = job.profile != "default";
             content = content.child(
                 div()
                     .flex()
@@ -1337,13 +1328,38 @@ fn render_routines(
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .child(div().text_size(px(TYPE_BODY)).font_weight(FontWeight::MEDIUM).child(name))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(TYPE_BODY))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(name),
+                                    )
+                                    .when(show_profile, |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(99.0))
+                                                .bg(to_hsla(p.surface_keycap))
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(10.0))
+                                                .text_color(to_hsla(p.text_secondary))
+                                                .child(job.profile.clone()),
+                                        )
+                                    }),
+                            )
                             .child(
                                 div()
                                     .font_family(FONT_MONO)
                                     .text_size(px(11.0))
                                     .text_color(to_hsla(p.text_tertiary))
-                                    .child(format!("{sched} Â· {status}")),
+                                    .child(format!("{sched} · {status}")),
                             ),
                     )
                     .when(!id.is_empty(), |d| {
@@ -1365,6 +1381,7 @@ fn render_routines(
                                         .on_click(cx.listener(move |this, _, _win, _cx| {
                                             let _ = this.cmd_tx.send(AppCommand::TriggerCron {
                                                 job_id: id.clone(),
+                                                profile: Some(job_profile.clone()),
                                             });
                                         }))
                                         .child("Run now"),
@@ -1383,6 +1400,7 @@ fn render_routines(
                                             let _ = this.cmd_tx.send(AppCommand::ToggleCron {
                                                 job_id: id_toggle.clone(),
                                                 paused,
+                                                profile: Some(job_profile_tog.clone()),
                                             });
                                         }))
                                         .child(if paused { "Resume" } else { "Pause" }),
@@ -1400,6 +1418,7 @@ fn render_routines(
                                         .on_click(cx.listener(move |this, _, _win, _cx| {
                                             let _ = this.cmd_tx.send(AppCommand::DeleteCron {
                                                 job_id: id_del.clone(),
+                                                profile: Some(job_profile_del.clone()),
                                             });
                                         }))
                                         .child("Delete"),
@@ -1528,6 +1547,7 @@ fn render_routines(
                                         name,
                                         schedule,
                                         prompt,
+                                        profile: Some(this.state.active_profile.clone()),
                                     });
                                     cx.notify();
                                 }))

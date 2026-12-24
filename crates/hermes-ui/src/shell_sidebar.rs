@@ -19,7 +19,7 @@ fn attention_dot_color(level: AttentionLevel, p: &hermes_theme::PortalPalette) -
     }
 }
 
-fn parse_hex_color(s: &str) -> Option<gpui::Rgba> {
+pub(crate) fn parse_hex_color(s: &str) -> Option<gpui::Rgba> {
     let hex = s.trim().strip_prefix('#')?;
     if hex.len() != 6 {
         return None;
@@ -27,7 +27,7 @@ fn parse_hex_color(s: &str) -> Option<gpui::Rgba> {
     u32::from_str_radix(hex, 16).ok().map(rgb)
 }
 
-fn agent_tile_color(name: &str) -> gpui::Rgba {
+pub(crate) fn agent_tile_color(name: &str) -> gpui::Rgba {
     const PALETTE: &[u32] = &[
         0x2a4bf0, 0x6d28d9, 0xb0124f, 0x0f766e, 0xa33f00, 0x1d4ed8, 0x047857,
     ];

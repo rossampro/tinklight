@@ -462,6 +462,8 @@ async fn run_gateway_supervisor(
                     let _ = tx.send(GatewayUiUpdate::AttachTimingMs(attach_ms));
                     let _ = tx.send(GatewayUiUpdate::State(ConnectionState::Open));
                     hydrate_initial(&cl, &prof, &tx).await;
+                    let http = GatewayHttpClient::new(tk.clone());
+                    refresh_cron(&cl, &http, &ep_slot, &tx).await;
                     return;
                 }
                 Err(err) => {
@@ -1312,91 +1314,159 @@ async fn run_gateway_supervisor(
             }
             AppCommand::FetchCron => {
                 let cl = client.clone();
+                let http = GatewayHttpClient::new(tickets.clone());
+                let ep_slot = active_endpoint.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
-                    let res = cl
-                        .call_raw("cron.manage", json!({ "action": "list" }), 15_000)
-                        .await
-                        .map_err(|_| ());
-                    let data = match res {
-                        Ok(v) => v,
-                        Err(()) => cl
-                            .call_raw("cron.status", json!({}), 15_000)
-                            .await
-                            .unwrap_or_else(|e| json!({ "error": e.to_string() })),
-                    };
-                    let _ = tx.send(GatewayUiUpdate::CronData(data));
+                    refresh_cron(&cl, &http, &ep_slot, &tx).await;
                 });
             }
-            AppCommand::TriggerCron { job_id } => {
+            AppCommand::TriggerCron { job_id, profile } => {
                 let cl = client.clone();
+                let http = GatewayHttpClient::new(tickets.clone());
+                let ep_slot = active_endpoint.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
-                    let _ = cl
-                        .call_raw("cron.submit", json!({ "job_id": job_id }), 15_000)
-                        .await;
-                    refresh_cron(&cl, &tx).await;
+                    let mut done = false;
+                    if is_safe_cron_job_id(&job_id)
+                        && let Some(ep) = ep_slot.lock().await.clone()
+                    {
+                        let prof = profile.as_deref().unwrap_or("default");
+                        done = http
+                            .request_json(
+                                &ep,
+                                Some(prof),
+                                reqwest::Method::POST,
+                                &format!("/api/cron/jobs/{job_id}/trigger"),
+                                None,
+                            )
+                            .await
+                            .is_ok();
+                    }
+                    if !done {
+                        let _ = cl
+                            .call_raw("cron.submit", json!({ "job_id": job_id }), 15_000)
+                            .await;
+                    }
+                    refresh_cron(&cl, &http, &ep_slot, &tx).await;
                 });
             }
             AppCommand::CreateCron {
                 name,
                 schedule,
                 prompt,
+                profile,
             } => {
                 let cl = client.clone();
+                let http = GatewayHttpClient::new(tickets.clone());
+                let ep_slot = active_endpoint.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = cl
-                        .call_raw(
-                            "cron.manage",
-                            json!({
-                                "action": "create",
-                                "name": name,
-                                "schedule": schedule,
-                                "prompt": prompt,
-                            }),
-                            15_000,
-                        )
-                        .await
+                    let mut done = false;
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let prof = profile.as_deref().unwrap_or("default");
+                        done = http
+                            .post_json(
+                                &ep,
+                                Some(prof),
+                                "/api/cron/jobs",
+                                json!({
+                                    "name": name,
+                                    "schedule": schedule,
+                                    "prompt": prompt,
+                                }),
+                            )
+                            .await
+                            .is_ok();
+                    }
+                    if !done
+                        && let Err(e) = cl
+                            .call_raw(
+                                "cron.manage",
+                                json!({
+                                    "action": "create",
+                                    "name": name,
+                                    "schedule": schedule,
+                                    "prompt": prompt,
+                                }),
+                                15_000,
+                            )
+                            .await
                     {
                         log_line("WARN", &format!("cron.manage create failed: {e}"));
                     }
-                    refresh_cron(&cl, &tx).await;
+                    refresh_cron(&cl, &http, &ep_slot, &tx).await;
                 });
             }
-            AppCommand::ToggleCron { job_id, paused } => {
+            AppCommand::ToggleCron {
+                job_id,
+                paused,
+                profile,
+            } => {
                 let cl = client.clone();
+                let http = GatewayHttpClient::new(tickets.clone());
+                let ep_slot = active_endpoint.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
                     let action = if paused { "resume" } else { "pause" };
-                    if let Err(e) = cl
-                        .call_raw(
-                            "cron.manage",
-                            json!({ "action": action, "job_id": job_id }),
-                            15_000,
-                        )
-                        .await
+                    let mut done = false;
+                    if is_safe_cron_job_id(&job_id)
+                        && let Some(ep) = ep_slot.lock().await.clone()
+                    {
+                        let prof = profile.as_deref().unwrap_or("default");
+                        done = http
+                            .request_json(
+                                &ep,
+                                Some(prof),
+                                reqwest::Method::POST,
+                                &format!("/api/cron/jobs/{job_id}/{action}"),
+                                None,
+                            )
+                            .await
+                            .is_ok();
+                    }
+                    if !done
+                        && let Err(e) = cl
+                            .call_raw(
+                                "cron.manage",
+                                json!({ "action": action, "job_id": job_id }),
+                                15_000,
+                            )
+                            .await
                     {
                         log_line("WARN", &format!("cron.manage {action} failed: {e}"));
                     }
-                    refresh_cron(&cl, &tx).await;
+                    refresh_cron(&cl, &http, &ep_slot, &tx).await;
                 });
             }
-            AppCommand::DeleteCron { job_id } => {
+            AppCommand::DeleteCron { job_id, profile } => {
                 let cl = client.clone();
+                let http = GatewayHttpClient::new(tickets.clone());
+                let ep_slot = active_endpoint.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = cl
-                        .call_raw(
-                            "cron.manage",
-                            json!({ "action": "delete", "job_id": job_id }),
-                            15_000,
-                        )
-                        .await
+                    let mut done = false;
+                    if is_safe_cron_job_id(&job_id)
+                        && let Some(ep) = ep_slot.lock().await.clone()
+                    {
+                        let prof = profile.as_deref().unwrap_or("default");
+                        done = http
+                            .delete_json(&ep, Some(prof), &format!("/api/cron/jobs/{job_id}"))
+                            .await
+                            .is_ok();
+                    }
+                    if !done
+                        && let Err(e) = cl
+                            .call_raw(
+                                "cron.manage",
+                                json!({ "action": "delete", "job_id": job_id }),
+                                15_000,
+                            )
+                            .await
                     {
                         log_line("WARN", &format!("cron.manage delete failed: {e}"));
                     }
-                    refresh_cron(&cl, &tx).await;
+                    refresh_cron(&cl, &http, &ep_slot, &tx).await;
                 });
             }
             AppCommand::SaveProviderKey { slug, api_key } => {
@@ -2700,10 +2770,24 @@ fn kanban_path(base: &str, board: &str) -> String {
     }
 }
 
+fn is_safe_cron_job_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..")
+}
+
 async fn refresh_cron(
     client: &GatewayWsClient,
+    http: &GatewayHttpClient,
+    ep_slot: &Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
     ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
 ) {
+    if let Some(ep) = ep_slot.lock().await.clone()
+        && let Ok(val) = http
+            .get_json(&ep, Some("default"), "/api/cron/jobs?profile=all")
+            .await
+    {
+        let _ = ui_tx.send(GatewayUiUpdate::CronData(val));
+        return;
+    }
     let data = match client
         .call_raw("cron.manage", json!({ "action": "list" }), 15_000)
         .await

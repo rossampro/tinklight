@@ -5,6 +5,16 @@ use crate::app_view::HermesAppView;
 use crate::primitives::render_highlighted_code;
 use crate::state::RightPaneTab;
 
+pub(crate) fn right_pane_width(tab: RightPaneTab, wide: bool) -> f32 {
+    if wide {
+        600.0
+    } else if tab == RightPaneTab::Overview {
+        320.0
+    } else {
+        420.0
+    }
+}
+
 pub fn render_right_sidebar(
     view: &HermesAppView,
     window: &mut Window,
@@ -12,7 +22,7 @@ pub fn render_right_sidebar(
 ) -> gpui::Div {
     let p = &view.state.palette;
     let hover = to_hsla(p.surface_hover);
-    let width = if view.state.right_wide { 600.0 } else { 420.0 };
+    let width = right_pane_width(view.state.right_tab, view.state.right_wide);
 
     let tab_bar = div()
         .flex()
@@ -103,6 +113,7 @@ pub fn render_right_sidebar(
         );
 
     let body = match view.state.right_tab {
+        RightPaneTab::Overview => crate::overview_pane::render_overview_tab(view, window, cx),
         RightPaneTab::Terminal => render_terminal_tab(view, window, cx),
         RightPaneTab::Files => render_files_tab(view, cx),
         RightPaneTab::Review => render_review_tab(view, window, cx),

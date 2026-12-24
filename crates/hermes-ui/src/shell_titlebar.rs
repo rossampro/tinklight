@@ -230,30 +230,32 @@ pub fn render_titlebar(
                         }))
                         .child(model_label),
                 )
-                .child(
-                    div()
-                        .id("tb-right-pane")
-                        .cursor_pointer()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
-                        .bg(to_hsla(if view.state.right_open {
-                            p.surface_brand_selected
-                        } else {
-                            p.canvas
-                        }))
-                        .text_size(px(TYPE_META))
-                        .text_color(to_hsla(if view.state.right_open {
-                            p.text_brand
-                        } else {
-                            p.text_secondary
-                        }))
-                        .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(|this, _, win, cx| {
-                            this.toggle_right_sidebar(win, cx);
-                        }))
-                        .child("Tools"),
-                )
+                .when(view.state.active_page == ActivePage::Chat, |d| {
+                    d.child(
+                        div()
+                            .id("tb-right-pane")
+                            .cursor_pointer()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(if view.state.right_open {
+                                p.surface_brand_selected
+                            } else {
+                                p.canvas
+                            }))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(if view.state.right_open {
+                                p.text_brand
+                            } else {
+                                p.text_secondary
+                            }))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(|this, _, win, cx| {
+                                this.toggle_right_sidebar(win, cx);
+                            }))
+                            .child(view.state.right_tab.label()),
+                    )
+                })
                 .child(
                     div()
                         .id("tb-palette")
