@@ -67,6 +67,7 @@ pub struct HermesAppView {
     pub webview: Option<EmbeddedWebView>,
     pub cmd_tx: UnboundedSender<AppCommand>,
     pub main_hwnd: isize,
+    pub resizing_right_sidebar: bool,
     pty_polling: bool,
     composer_dragging: bool,
     last_viewport: Option<(u32, u32, bool)>,
@@ -413,6 +414,7 @@ impl HermesAppView {
             webview: None,
             cmd_tx,
             main_hwnd: 0,
+            resizing_right_sidebar: false,
             pty_polling: false,
             composer_dragging: false,
             last_viewport: None,
@@ -1034,6 +1036,7 @@ impl HermesAppView {
         let pane_w = crate::right_sidebar::right_pane_width(
             self.state.right_tab,
             self.state.right_wide,
+            self.state.prefs.right_width,
         );
         let usable_w = (pane_w - 24.0).max(160.0);
         let usable_h = (f32::from(vp.height) - TITLEBAR_HEIGHT - 96.0).max(120.0);
@@ -1162,6 +1165,7 @@ impl HermesAppView {
         let pane_w = crate::right_sidebar::right_pane_width(
             self.state.right_tab,
             self.state.right_wide,
+            self.state.prefs.right_width,
         );
         let top_y = (TITLEBAR_HEIGHT + 44.0) as f64;
         let x = (f32::from(vp.width) - pane_w).max(0.0) as f64;
@@ -1301,6 +1305,13 @@ impl HermesAppView {
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.state.sidebar_open = !self.state.sidebar_open;
+        self.state.prefs.sidebar_open = self.state.sidebar_open;
+        self.state.prefs.save();
+        cx.notify();
+    }
+
+    pub fn toggle_notice_expanded(&mut self, msg_id: &str, cx: &mut Context<Self>) {
+        self.state.toggle_notice_expanded(msg_id);
         cx.notify();
     }
 
@@ -1957,6 +1968,34 @@ impl Render for HermesAppView {
             .text_color(fg)
             .font_family(FONT_BODY)
             .on_key_down(cx.listener(|this, ev, win, cx| this.on_global_key_down(ev, win, cx)))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, win, cx| {
+                if !this.resizing_right_sidebar {
+                    return;
+                }
+                if ev.pressed_button == Some(gpui::MouseButton::Left) {
+                    let new_w =
+                        (f32::from(win.viewport_size().width) - f32::from(ev.position.x))
+                            .clamp(240.0, 820.0);
+                    this.state.prefs.right_width = Some(new_w);
+                    this.sync_terminal_size(win);
+                    this.sync_preview_webview(win, cx);
+                    cx.notify();
+                } else {
+                    this.resizing_right_sidebar = false;
+                    this.state.prefs.save();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _win, cx| {
+                    if this.resizing_right_sidebar {
+                        this.resizing_right_sidebar = false;
+                        this.state.prefs.save();
+                        cx.notify();
+                    }
+                }),
+            )
             .child(render_titlebar(self, window, cx))
             .children(banner)
             .child(

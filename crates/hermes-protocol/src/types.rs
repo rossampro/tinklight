@@ -103,6 +103,14 @@ pub struct SessionListRow {
     pub source: Option<String>,
     #[serde(default, rename = "_lineage_root_id")]
     pub lineage_root_id: Option<String>,
+    #[serde(default)]
+    pub is_internal_child: Option<bool>,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub hidden: Option<bool>,
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 fn parse_timestamp_secs(v: Option<&Value>) -> f64 {
@@ -149,6 +157,24 @@ impl SessionListRow {
     pub fn recency_secs(&self) -> f64 {
         self.updated_at_secs().max(self.started_at_secs())
     }
+
+    /// Exclude delegated sub-agents, hidden rows, and internal worker threads from the sidebar.
+    pub fn is_hidden_from_sidebar(&self) -> bool {
+        if self.is_internal_child == Some(true) || self.hidden == Some(true) {
+            return true;
+        }
+        if let Some(src) = self.source.as_deref() {
+            let s = src.trim().to_ascii_lowercase();
+            if matches!(
+                s.as_str(),
+                "subagent" | "tool" | "kanban" | "oneshot" | "cron" | "internal"
+            ) {
+                return true;
+            }
+        }
+        let id_low = self.id.trim().to_ascii_lowercase();
+        id_low.starts_with("subagent_") || id_low.starts_with("delegate_")
+    }
 }
 
 /// Sort sessions newest-first: most recent activity or creation first, then
@@ -170,6 +196,9 @@ pub fn merge_session_rows(
 ) -> Vec<SessionListRow> {
     let mut out: Vec<SessionListRow> = Vec::with_capacity(live.len() + stored.len());
     for row in live.into_iter().chain(stored) {
+        if row.is_hidden_from_sidebar() {
+            continue;
+        }
         let key = row.effective_id().to_string();
         if let Some(existing) = out
             .iter_mut()
@@ -273,6 +302,12 @@ pub struct TranscriptMessage {
     pub args: Option<Value>,
     #[serde(default)]
     pub reasoning: Option<String>,
+    #[serde(default)]
+    pub display_kind: Option<String>,
+    #[serde(default)]
+    pub display_text: Option<String>,
+    #[serde(default)]
+    pub display_metadata: Option<Value>,
 }
 
 impl TranscriptMessage {
@@ -1209,5 +1244,40 @@ mod tests {
         let ids: Vec<&str> = merged.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["shared", "live-new", "old"]);
         assert_eq!(merged[0].title.as_deref(), Some("Stored Title"));
+    }
+
+    #[test]
+    fn merge_session_rows_filters_subagents_and_internal_children() {
+        let rows = vec![
+            SessionListRow {
+                id: "human-1".into(),
+                source: Some("gui".into()),
+                ..Default::default()
+            },
+            SessionListRow {
+                id: "child-1".into(),
+                source: Some("subagent".into()),
+                parent_session_id: Some("human-1".into()),
+                ..Default::default()
+            },
+            SessionListRow {
+                id: "child-2".into(),
+                source: Some("gui".into()),
+                is_internal_child: Some(true),
+                ..Default::default()
+            },
+            SessionListRow {
+                id: "subagent_abc123".into(),
+                ..Default::default()
+            },
+            SessionListRow {
+                id: "hidden-1".into(),
+                hidden: Some(true),
+                ..Default::default()
+            },
+        ];
+        let merged = merge_session_rows(rows, Vec::new());
+        let ids: Vec<&str> = merged.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["human-1"]);
     }
 }

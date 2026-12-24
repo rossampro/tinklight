@@ -3131,6 +3131,7 @@ async fn fetch_sessions(
         profile: Some(profile.to_string()),
         scope: Some("live".to_string()),
         limit: Some(100),
+        include_hidden: Some(false),
         picker: Some(true),
         ..Default::default()
     };
@@ -3138,6 +3139,7 @@ async fn fetch_sessions(
         profile: Some(profile.to_string()),
         scope: Some("stored".to_string()),
         limit: Some(100),
+        include_hidden: Some(false),
         picker: Some(true),
         ..Default::default()
     };
@@ -3161,7 +3163,14 @@ async fn fetch_sessions(
         let merged = hermes_protocol::merge_session_rows(
             live_res.map(|r| r.sessions).unwrap_or_default(),
             stored_res.map(|r| r.sessions).unwrap_or_default(),
-        );
+        )
+        .into_iter()
+        .filter(|row| {
+            !row.profile
+                .as_deref()
+                .is_some_and(|rp| !rp.trim().is_empty() && rp.trim() != profile)
+        })
+        .collect();
         let _ = ui_tx.send(GatewayUiUpdate::Sessions {
             profile: profile.to_string(),
             sessions: merged,

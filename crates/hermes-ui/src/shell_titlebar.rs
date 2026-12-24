@@ -174,6 +174,36 @@ pub fn render_titlebar(
         .bg(to_hsla(p.canvas))
         .border_b_1()
         .border_color(to_hsla(p.stroke_divider))
+        .when(
+            view.state.active_page == ActivePage::Chat && !view.state.sidebar_open,
+            |d| {
+                d.child(
+                    div()
+                        .id("tb-expand-chats")
+                        .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(5.0))
+                        .h(px(26.0))
+                        .ml(px(8.0))
+                        .px(px(8.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.toggle_sidebar(cx);
+                        }))
+                        .child(render_icon(PortalIcon::ExpandRight, 13.0, p.text_secondary))
+                        .child("Chats"),
+                )
+            },
+        )
         .child(tabs_zone)
         // Dedicated drag spacer so tabs/buttons remain 100% clickable.
         .child(

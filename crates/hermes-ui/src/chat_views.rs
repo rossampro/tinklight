@@ -10,7 +10,9 @@ use serde_json::json;
 
 use crate::app_view::HermesAppView;
 use crate::bridge::PendingAttachment;
-use crate::primitives::{render_image_card, render_markdown, resolve_image_source};
+use crate::primitives::{
+    PortalIcon, render_icon, render_image_card, render_markdown, resolve_image_source,
+};
 use crate::state::{ChatMessage, MessageRole, PendingRequest, extract_html_code_block};
 
 pub fn render_transcript(
@@ -299,6 +301,148 @@ fn render_message_row(
                 .text_color(to_hsla(p.text_secondary))
                 .child(msg.text.clone()),
         ),
+        MessageRole::Notice => {
+            let title = msg
+                .notice_title
+                .clone()
+                .unwrap_or_else(|| "Notice".to_string());
+            let low = title.to_ascii_lowercase();
+            let badge = if low.contains("delegation") || low.contains("subagent") || low.contains("sub-agent") {
+                "Sub-agent"
+            } else {
+                "Notice"
+            };
+            let hint = if msg.notice_expanded {
+                "click to collapse".to_string()
+            } else if msg.text.is_empty() {
+                "empty".to_string()
+            } else {
+                format!("{} chars", msg.text.chars().count())
+            };
+            let chevron = if msg.notice_expanded {
+                PortalIcon::ChevronDown
+            } else {
+                PortalIcon::ChevronRight
+            };
+            let mid = msg.id.clone();
+            let ve_toggle = view_entity.clone();
+            let copy_text = msg.text.clone();
+            let hover = to_hsla(p.surface_hover);
+
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .max_w(px(780.0))
+                .min_w_0()
+                .overflow_hidden()
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("notice-toggle-{}", msg.id)))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(move |_, _win, cx| {
+                            ve_toggle.update(cx, |this, cx| {
+                                this.toggle_notice_expanded(&mid, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .child(render_icon(chevron, 11.0, p.text_quaternary)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(99.0))
+                                        .bg(to_hsla(p.surface_brand_selected))
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(to_hsla(p.text_brand))
+                                        .child(badge),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(p.text_primary))
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(p.text_quaternary))
+                                        .child(hint),
+                                ),
+                        )
+                        .when(!copy_text.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("notice-copy-{}", msg.id)))
+                                    .cursor_pointer()
+                                    .flex_shrink_0()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(move |_, _win, cx| {
+                                        cx.stop_propagation();
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_text.clone(),
+                                        ));
+                                    })
+                                    .child("Copy"),
+                            )
+                        }),
+                );
+
+            if msg.notice_expanded && !msg.text.is_empty() {
+                card = card.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .border_t_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .child(render_markdown(&msg.text, p, &msg.id, remote_images)),
+                );
+            }
+
+            outer.child(card)
+        }
         MessageRole::Assistant => {
             let mut body = div().flex().flex_col().gap(px(8.0)).w_full().max_w(px(780.0));
 

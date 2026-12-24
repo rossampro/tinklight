@@ -1,18 +1,22 @@
-use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{Context, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px, rgb};
 use hermes_theme::{FONT_MONO, TYPE_COMPACT, TYPE_META, to_hsla};
 
 use crate::app_view::HermesAppView;
 use crate::primitives::render_highlighted_code;
 use crate::state::RightPaneTab;
 
-pub(crate) fn right_pane_width(tab: RightPaneTab, wide: bool) -> f32 {
-    if wide {
-        600.0
-    } else if tab == RightPaneTab::Overview {
-        320.0
-    } else {
-        420.0
-    }
+pub(crate) fn right_pane_width(tab: RightPaneTab, wide: bool, custom_width: Option<f32>) -> f32 {
+    custom_width
+        .map(|w| w.clamp(240.0, 820.0))
+        .unwrap_or_else(|| {
+            if wide {
+                600.0
+            } else if tab == RightPaneTab::Overview {
+                320.0
+            } else {
+                420.0
+            }
+        })
 }
 
 pub fn render_right_sidebar(
@@ -22,7 +26,18 @@ pub fn render_right_sidebar(
 ) -> gpui::Div {
     let p = &view.state.palette;
     let hover = to_hsla(p.surface_hover);
-    let width = right_pane_width(view.state.right_tab, view.state.right_wide);
+    let width = right_pane_width(
+        view.state.right_tab,
+        view.state.right_wide,
+        view.state.prefs.right_width,
+    );
+    let resizing = view.resizing_right_sidebar;
+    let handle_border = to_hsla(if resizing {
+        p.stroke_brand
+    } else {
+        p.stroke_divider
+    });
+    let handle_hover = to_hsla(p.stroke_brand);
 
     let tab_bar = div()
         .flex()
@@ -89,7 +104,10 @@ pub fn render_right_sidebar(
                         .text_color(to_hsla(p.text_tertiary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, win, cx| {
+                            this.state.prefs.right_width = None;
                             this.state.right_wide = !this.state.right_wide;
+                            this.state.prefs.save();
+                            this.sync_terminal_size(win);
                             this.sync_preview_webview(win, cx);
                             cx.notify();
                         }))
@@ -122,16 +140,41 @@ pub fn render_right_sidebar(
 
     div()
         .flex()
-        .flex_col()
+        .flex_row()
         .w(px(width))
         .flex_shrink_0()
         .h_full()
-        .bg(to_hsla(p.sidebar))
-        .border_l_1()
-        .border_color(to_hsla(p.stroke_divider))
-        .overflow_hidden()
-        .child(tab_bar)
-        .child(body)
+        .child(
+            div()
+                .id("right-pane-resize-handle")
+                .flex_shrink_0()
+                .w(px(5.0))
+                .h_full()
+                .cursor_col_resize()
+                .bg(to_hsla(p.sidebar))
+                .border_l_1()
+                .border_color(handle_border)
+                .hover(move |s| s.border_color(handle_hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _win, cx| {
+                        this.resizing_right_sidebar = true;
+                        cx.notify();
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(to_hsla(p.sidebar))
+                .overflow_hidden()
+                .child(tab_bar)
+                .child(body),
+        )
 }
 
 fn render_terminal_tab(

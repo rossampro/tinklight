@@ -117,12 +117,21 @@ pub fn render_sidebar(
             let pname_hide = pname.clone();
             let collapsed = view.state.collapsed_set.contains(&pname);
             let is_active_profile = view.state.active_profile == pname;
-            let sessions = view
+            let sessions: Vec<_> = view
                 .state
                 .sessions_by_profile
                 .get(&pname)
                 .cloned()
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|s| {
+                    !s.is_hidden_from_sidebar()
+                        && !s
+                            .profile
+                            .as_deref()
+                            .is_some_and(|rp| !rp.trim().is_empty() && rp.trim() != pname)
+                })
+                .collect();
             let filtered: Vec<_> = if query.is_empty() {
                 sessions
             } else {
@@ -894,42 +903,70 @@ pub fn render_sidebar(
                         )
                         .child(
                             div()
-                                .id("sidebar-search-toggle")
-                                .cursor_pointer()
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(6.0))
-                                .bg(to_hsla(if show_search {
-                                    p.surface_brand_selected
-                                } else {
-                                    p.surface_keycap
-                                }))
-                                .border_1()
-                                .border_color(to_hsla(if show_search {
-                                    p.stroke_brand
-                                } else {
-                                    p.stroke_hairline
-                                }))
-                                .text_size(px(TYPE_META))
-                                .text_color(to_hsla(if show_search {
-                                    p.text_brand
-                                } else {
-                                    p.text_secondary
-                                }))
-                                .hover(move |s| s.bg(hover))
-                                .on_click(cx.listener(|this, _, win, cx| {
-                                    this.state.sidebar_search_open =
-                                        !this.state.sidebar_search_open;
-                                    if this.state.sidebar_search_open {
-                                        let fh = this.search_input.read(cx).focus_handle.clone();
-                                        win.focus(&fh, cx);
-                                    } else {
-                                        this.state.sidebar_filter.clear();
-                                        this.search_input.update(cx, |i, cx| i.clear(cx));
-                                    }
-                                    cx.notify();
-                                }))
-                                .child("Search"),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .id("sidebar-search-toggle")
+                                        .cursor_pointer()
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(6.0))
+                                        .bg(to_hsla(if show_search {
+                                            p.surface_brand_selected
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .border_1()
+                                        .border_color(to_hsla(if show_search {
+                                            p.stroke_brand
+                                        } else {
+                                            p.stroke_hairline
+                                        }))
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(if show_search {
+                                            p.text_brand
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(|this, _, win, cx| {
+                                            this.state.sidebar_search_open =
+                                                !this.state.sidebar_search_open;
+                                            if this.state.sidebar_search_open {
+                                                let fh =
+                                                    this.search_input.read(cx).focus_handle.clone();
+                                                win.focus(&fh, cx);
+                                            } else {
+                                                this.state.sidebar_filter.clear();
+                                                this.search_input.update(cx, |i, cx| i.clear(cx));
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child("Search"),
+                                )
+                                .child(
+                                    div()
+                                        .id("sidebar-collapse-btn")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .rounded(px(6.0))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(|this, _, _win, cx| {
+                                            this.toggle_sidebar(cx);
+                                        }))
+                                        .child(render_icon(
+                                            PortalIcon::CollapseLeft,
+                                            14.0,
+                                            p.text_tertiary,
+                                        )),
+                                ),
                         ),
                 )
                 .child(
