@@ -964,11 +964,15 @@ fn push_code_token(
 }
 
 /// Render markdown content into flat, token-styled GPUI elements.
+pub type CopyCallback = std::rc::Rc<dyn Fn(String, &mut App)>;
+
 pub fn render_markdown(
     text: &str,
     palette: &PortalPalette,
     msg_id: &str,
     remote_images: &HashMap<String, ImageSource>,
+    copied_feedback: Option<&str>,
+    on_copy: Option<CopyCallback>,
 ) -> AnyElement {
     let blocks = parse_blocks(text);
     let mut container = div().flex().flex_col().gap(px(8.0)).w_full();
@@ -1202,6 +1206,9 @@ pub fn render_markdown(
                     lang
                 };
                 let copy_code = code.clone();
+                let copy_key = format!("code-{msg_id}-{idx}");
+                let is_copied = copied_feedback == Some(copy_key.as_str());
+                let on_copy_btn = on_copy.clone();
                 let btn_id = SharedString::from(format!("copy-code-{msg_id}-{idx}"));
                 div()
                     .flex()
@@ -1237,7 +1244,11 @@ pub fn render_markdown(
                                     .py(px(2.0))
                                     .rounded(px(4.0))
                                     .text_size(px(TYPE_META))
-                                    .text_color(to_hsla(palette.text_secondary))
+                                    .text_color(to_hsla(if is_copied {
+                                        palette.status_online
+                                    } else {
+                                        palette.text_secondary
+                                    }))
                                     .hover({
                                         let h = to_hsla(palette.surface_hover);
                                         move |s| s.bg(h)
@@ -1246,8 +1257,11 @@ pub fn render_markdown(
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             copy_code.clone(),
                                         ));
+                                        if let Some(cb) = &on_copy_btn {
+                                            cb(copy_key.clone(), cx);
+                                        }
                                     })
-                                    .child("Copy"),
+                                    .child(if is_copied { "Copied ✓" } else { "Copy" }),
                             ),
                     )
                     .child(div().p(px(10.0)).child(render_highlighted_code(&code, palette)))

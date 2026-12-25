@@ -497,7 +497,7 @@ pub fn render_config_routing_tab(
                             this.cfg_fallback_input
                                 .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.cfg_fallback_input.read(cx).render_box(p, fb_focused)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.cfg_fallback_input, p, fb_focused, cx)),
                 )
                 .child(
                     div()
@@ -943,7 +943,7 @@ pub fn render_env_endpoints_tab(
                                     this.ep_name_input
                                         .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.ep_name_input.read(cx).render_box(p, ep_name_f)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.ep_name_input, p, ep_name_f, cx)),
                         )
                         .child(
                             div()
@@ -970,7 +970,7 @@ pub fn render_env_endpoints_tab(
                                     this.ep_url_input
                                         .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.ep_url_input.read(cx).render_box(p, ep_url_f)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.ep_url_input, p, ep_url_f, cx)),
                         ),
                 )
                 .child(
@@ -1003,7 +1003,7 @@ pub fn render_env_endpoints_tab(
                                     this.ep_model_input
                                         .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.ep_model_input.read(cx).render_box(p, ep_model_f)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.ep_model_input, p, ep_model_f, cx)),
                         )
                         .child(
                             div()
@@ -1030,7 +1030,7 @@ pub fn render_env_endpoints_tab(
                                     this.ep_key_input
                                         .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.ep_key_input.read(cx).render_box(p, ep_key_f)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.ep_key_input, p, ep_key_f, cx)),
                         ),
                 )
                 .child(
@@ -1189,7 +1189,7 @@ pub fn render_env_endpoints_tab(
                             this.env_filter_input
                                 .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.env_filter_input.read(cx).render_box(p, env_filter_f)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.env_filter_input, p, env_filter_f, cx)),
                 ),
         )
         .child(
@@ -1221,7 +1221,7 @@ pub fn render_env_endpoints_tab(
                             this.env_key_input
                                 .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.env_key_input.read(cx).render_box(p, env_key_f)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.env_key_input, p, env_key_f, cx)),
                 )
                 .child(
                     div()
@@ -1248,7 +1248,7 @@ pub fn render_env_endpoints_tab(
                             this.env_val_input
                                 .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.env_val_input.read(cx).render_box(p, env_val_f)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.env_val_input, p, env_val_f, cx)),
                 )
                 .child(
                     div()

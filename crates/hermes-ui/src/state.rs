@@ -872,7 +872,9 @@ pub struct AppState {
     pub pinned_set: HashSet<String>,
     pub selecting_message_id: Option<String>,
     pub context_menu_session: Option<(String, String)>,
+    pub confirm_delete_session: Option<(String, String)>,
     pub renaming_session: Option<(String, String)>,
+    pub copied_feedback: Option<String>,
     pub find_query: String,
     pub find_matches: Vec<usize>,
     pub find_cursor: usize,
@@ -1075,7 +1077,9 @@ impl AppState {
             pinned_set,
             selecting_message_id: None,
             context_menu_session: None,
+            confirm_delete_session: None,
             renaming_session: None,
+            copied_feedback: None,
             find_query: String::new(),
             find_matches: Vec::new(),
             find_cursor: 0,
@@ -1287,7 +1291,9 @@ impl AppState {
         self.remote_images_requested.clear();
         self.selecting_message_id = None;
         self.context_menu_session = None;
+        self.confirm_delete_session = None;
         self.renaming_session = None;
+        self.copied_feedback = None;
         self.reasoning_menu_open = false;
         self.slash_suggestions = offline_slash_suggestions();
         self.cron_data = None;

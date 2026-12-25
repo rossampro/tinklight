@@ -801,7 +801,7 @@ fn render_review_tab(
                             this.commit_input
                                 .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.commit_input.read(cx).render_box(p, commit_focused)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.commit_input, p, commit_focused, cx)),
                 )
                 .child(
                     div()
@@ -898,7 +898,7 @@ fn render_preview_tab(
                             this.preview_url_input
                                 .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.preview_url_input.read(cx).render_box(p, url_focused)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.preview_url_input, p, url_focused, cx)),
                 )
                 .child(
                     div()

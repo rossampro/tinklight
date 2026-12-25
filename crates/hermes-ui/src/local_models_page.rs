@@ -960,7 +960,7 @@ pub fn render_local_models_tab(
                             this.hf_search_input
                                 .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.hf_search_input.read(cx).render_box(p, hf_foc)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.hf_search_input, p, hf_foc, cx)),
                 )
                 .child(
                     action_pill(
@@ -1165,7 +1165,7 @@ pub fn render_local_models_tab(
                         this.sideload_path_input
                             .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                     }))
-                    .child(view.sideload_path_input.read(cx).render_box(p, sl_foc)),
+                    .child(crate::primitives::TextInput::interactive_box(&view.sideload_path_input, p, sl_foc, cx)),
             )
             .child(
                 action_pill(

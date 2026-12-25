@@ -112,11 +112,17 @@ impl HermesAppView {
         state: AppState,
         cmd_tx: UnboundedSender<AppCommand>,
     ) -> Self {
-        let composer_input = cx
-            .new(|cx| TextInput::new(cx, "Message Hermes, or type / for commands…", true, false));
+        let composer_input = cx.new(|cx| {
+            TextInput::new(cx, "Message Hermes, or type / for commands…", true, false)
+                .with_intercept_arrows(true)
+        });
         let search_input = cx.new(|cx| TextInput::new(cx, "Filter chats…", false, false));
-        let palette_input = cx.new(|cx| TextInput::new(cx, "Type a command…", false, false));
-        let model_input = cx.new(|cx| TextInput::new(cx, "Filter models…", false, false));
+        let palette_input = cx.new(|cx| {
+            TextInput::new(cx, "Type a command…", false, false).with_intercept_arrows(true)
+        });
+        let model_input = cx.new(|cx| {
+            TextInput::new(cx, "Filter models…", false, false).with_intercept_arrows(true)
+        });
         let find_input = cx.new(|cx| TextInput::new(cx, "Find in transcript…", false, false));
         let secret_input = cx.new(|cx| TextInput::new(cx, "Enter value…", false, true));
         let clarify_input = cx.new(|cx| TextInput::new(cx, "Type your answer…", false, false));
@@ -187,7 +193,7 @@ impl HermesAppView {
         })
         .detach();
         let select_msg_input = cx.new(|cx| {
-            let mut inp = TextInput::new(cx, "", true, false);
+            let mut inp = TextInput::new(cx, "", true, false).with_max_height(None);
             inp.read_only = true;
             inp
         });
@@ -254,9 +260,24 @@ impl HermesAppView {
                 TextInputAction::Escape => {
                     if this.state.overlay != ActiveOverlay::None {
                         this.state.overlay = ActiveOverlay::None;
+                        this.state.model_picker_for_bot = false;
+                        this.state.find_matches.clear();
                         cx.notify();
                     } else if this.state.reasoning_menu_open {
                         this.state.reasoning_menu_open = false;
+                        cx.notify();
+                    } else if this.state.context_menu_session.is_some() {
+                        this.state.context_menu_session = None;
+                        cx.notify();
+                    } else if this.state.confirm_delete_session.is_some() {
+                        this.state.confirm_delete_session = None;
+                        cx.notify();
+                    } else if this.state.renaming_session.is_some() {
+                        this.cancel_rename_session(cx);
+                    } else if this.state.sidebar_search_open {
+                        this.state.sidebar_search_open = false;
+                        this.state.sidebar_filter.clear();
+                        this.search_input.update(cx, |i, cx| i.clear(cx));
                         cx.notify();
                     } else if this.state.selecting_message_id.is_some() {
                         this.state.selecting_message_id = None;
@@ -293,7 +314,9 @@ impl HermesAppView {
                         this.at_ref_scroll
                             .scroll_to_item(this.state.at_ref_selected);
                         cx.notify();
-                    } else if !this.state.prompt_history.is_empty() {
+                    } else if this.state.history_cursor.is_some()
+                        || (cur.is_empty() && !this.state.prompt_history.is_empty())
+                    {
                         if this.state.history_cursor.is_none() {
                             this.state.history_draft_backup = Some(cur);
                         }
@@ -305,6 +328,11 @@ impl HermesAppView {
                         let recalled = this.state.prompt_history[idx].clone();
                         this.composer_input
                             .update(cx, |inp, cx| inp.set_text(recalled, cx));
+                    } else {
+                        this.composer_input.update(cx, |inp, cx| {
+                            inp.move_vertical(-1, false);
+                            cx.notify();
+                        });
                     }
                 }
                 TextInputAction::Down => {
@@ -362,6 +390,11 @@ impl HermesAppView {
                             this.composer_input
                                 .update(cx, |inp, cx| inp.set_text(draft, cx));
                         }
+                    } else {
+                        this.composer_input.update(cx, |inp, cx| {
+                            inp.move_vertical(1, false);
+                            cx.notify();
+                        });
                     }
                 }
                 TextInputAction::Tab => {
@@ -453,17 +486,24 @@ impl HermesAppView {
                     cx.notify();
                 }
                 TextInputAction::Down => {
-                    let max = palette_items().len().saturating_sub(1);
-                    this.state.overlay_selected =
-                        this.state.overlay_selected.saturating_add(1).min(max);
-                    this.palette_scroll
-                        .scroll_to_item(this.state.overlay_selected);
+                    let q = this.palette_input.read(cx).text.clone();
+                    let all = palette_items();
+                    let count = fuzzy_rank(&q, &all, |(l, _)| l).len();
+                    if count > 0 {
+                        this.state.overlay_selected =
+                            this.state.overlay_selected.saturating_add(1).min(count - 1);
+                        this.palette_scroll
+                            .scroll_to_item(this.state.overlay_selected);
+                    }
                     cx.notify();
                 }
                 TextInputAction::Submit(q) => {
                     let all = palette_items();
                     let ranked = fuzzy_rank(q, &all, |(l, _)| l);
-                    if let Some((idx, _)) = ranked.get(this.state.overlay_selected) {
+                    if let Some((idx, _)) = ranked
+                        .get(this.state.overlay_selected)
+                        .or_else(|| ranked.first())
+                    {
                         let cmd = all[*idx].1.clone();
                         this.apply_palette_cmd_no_win(cmd, cx);
                     }
@@ -485,20 +525,40 @@ impl HermesAppView {
                     cx.notify();
                 }
                 TextInputAction::Up => {
+                    let q = this.model_input.read(cx).text.clone();
+                    let flat = this.state.flattened_models();
+                    let ranked_ix: Vec<usize> = fuzzy_rank(&q, &flat, |(_, _, _, s)| s)
+                        .into_iter()
+                        .map(|(i, _)| i)
+                        .collect();
                     this.state.overlay_selected = this.state.overlay_selected.saturating_sub(1);
-                    this.model_scroll
-                        .scroll_to_item(this.state.overlay_selected);
+                    let scroll_ix = crate::overlays::model_picker_scroll_index(
+                        &flat,
+                        &ranked_ix,
+                        &q,
+                        this.state.overlay_selected,
+                    );
+                    this.model_scroll.scroll_to_item(scroll_ix);
                     cx.notify();
                 }
                 TextInputAction::Down => {
                     let q = this.model_input.read(cx).text.clone();
                     let flat = this.state.flattened_models();
-                    let count = fuzzy_rank(&q, &flat, |(_, _, _, s)| s).len();
+                    let ranked_ix: Vec<usize> = fuzzy_rank(&q, &flat, |(_, _, _, s)| s)
+                        .into_iter()
+                        .map(|(i, _)| i)
+                        .collect();
+                    let count = ranked_ix.len();
                     if count > 0 {
                         this.state.overlay_selected =
                             this.state.overlay_selected.saturating_add(1).min(count - 1);
-                        this.model_scroll
-                            .scroll_to_item(this.state.overlay_selected);
+                        let scroll_ix = crate::overlays::model_picker_scroll_index(
+                            &flat,
+                            &ranked_ix,
+                            &q,
+                            this.state.overlay_selected,
+                        );
+                        this.model_scroll.scroll_to_item(scroll_ix);
                     }
                     cx.notify();
                 }
@@ -533,12 +593,8 @@ impl HermesAppView {
                     }
                     cx.notify();
                 }
-                TextInputAction::Submit(_) if !this.state.find_matches.is_empty() => {
-                    this.state.find_cursor =
-                        (this.state.find_cursor + 1) % this.state.find_matches.len();
-                    let row = this.state.find_matches[this.state.find_cursor];
-                    this.transcript_list.scroll_to_reveal_item(row);
-                    cx.notify();
+                TextInputAction::Submit(_) => {
+                    this.step_find_match(1, cx);
                 }
                 _ => {}
             }
@@ -2410,10 +2466,39 @@ impl HermesAppView {
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.overlay = ActiveOverlay::None;
         self.state.model_picker_for_bot = false;
+        self.state.find_matches.clear();
         let fh = self.composer_input.read(cx).focus_handle.clone();
         window.focus(&fh, cx);
         self.sync_preview_webview(window, cx);
         cx.notify();
+    }
+
+    pub fn step_find_match(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.state.find_matches.len();
+        if len == 0 {
+            return;
+        }
+        let next = ((self.state.find_cursor as isize + delta).rem_euclid(len as isize)) as usize;
+        self.state.find_cursor = next;
+        let row = self.state.find_matches[next];
+        self.transcript_list.scroll_to_reveal_item(row);
+        cx.notify();
+    }
+
+    pub fn mark_copied(&mut self, key: String, cx: &mut Context<Self>) {
+        self.state.copied_feedback = Some(key.clone());
+        cx.notify();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            bg.timer(Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.state.copied_feedback.as_deref() == Some(key.as_str()) {
+                    view.state.copied_feedback = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn select_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -3403,6 +3488,19 @@ impl HermesAppView {
             } else if self.state.reasoning_menu_open {
                 self.state.reasoning_menu_open = false;
                 cx.notify();
+            } else if self.state.context_menu_session.is_some() {
+                self.state.context_menu_session = None;
+                cx.notify();
+            } else if self.state.confirm_delete_session.is_some() {
+                self.state.confirm_delete_session = None;
+                cx.notify();
+            } else if self.state.renaming_session.is_some() {
+                self.cancel_rename_session(cx);
+            } else if self.state.sidebar_search_open {
+                self.state.sidebar_search_open = false;
+                self.state.sidebar_filter.clear();
+                self.search_input.update(cx, |i, cx| i.clear(cx));
+                cx.notify();
             } else if self.state.selecting_message_id.is_some() {
                 self.state.selecting_message_id = None;
                 let fh = self.composer_input.read(cx).focus_handle.clone();
@@ -3554,6 +3652,18 @@ impl Render for HermesAppView {
             .text_color(fg)
             .font_family(FONT_BODY)
             .on_key_down(cx.listener(|this, ev, win, cx| this.on_global_key_down(ev, win, cx)))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _win, cx| {
+                    if this.state.context_menu_session.is_some()
+                        || this.state.confirm_delete_session.is_some()
+                    {
+                        this.state.context_menu_session = None;
+                        this.state.confirm_delete_session = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _win, cx| {
                 let mut added = false;
                 for p in paths.paths() {

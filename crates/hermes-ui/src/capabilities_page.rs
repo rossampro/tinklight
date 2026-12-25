@@ -348,7 +348,7 @@ pub fn render_mcp_tab(
                                 this.mcp_name_input
                                     .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                             }))
-                            .child(view.mcp_name_input.read(cx).render_box(p, name_foc)),
+                            .child(crate::primitives::TextInput::interactive_box(&view.mcp_name_input, p, name_foc, cx)),
                     )
                     .child(
                         div()
@@ -374,7 +374,7 @@ pub fn render_mcp_tab(
                                 this.mcp_target_input
                                     .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                             }))
-                            .child(view.mcp_target_input.read(cx).render_box(p, tgt_foc)),
+                            .child(crate::primitives::TextInput::interactive_box(&view.mcp_target_input, p, tgt_foc, cx)),
                     ),
             )
             .child(
@@ -406,7 +406,7 @@ pub fn render_mcp_tab(
                                 this.mcp_args_input
                                     .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                             }))
-                            .child(view.mcp_args_input.read(cx).render_box(p, args_foc)),
+                            .child(crate::primitives::TextInput::interactive_box(&view.mcp_args_input, p, args_foc, cx)),
                     )
                     .child(
                         div()

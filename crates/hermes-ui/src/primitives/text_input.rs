@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, Edges,
-    Element, ElementId, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
-    ImageFormat, InspectorElementId, KeyDownEvent, LayoutId, PaintQuad, Pixels, Point, ShapedText,
-    SharedString, Style, TextAlign, TextRun, TextSelectionKind, Window, div, point, prelude::*, px,
-    relative, size,
+    Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
+    ImageFormat, InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedText, SharedString, Style,
+    TextAlign, TextRun, TextSelectionKind, Window, div, point, prelude::*, px, relative, size,
 };
 use hermes_theme::{PortalPalette, TYPE_BODY, to_hsla};
 
@@ -40,12 +40,19 @@ pub struct TextInput {
     pub cursor: usize,
     pub selection_anchor: Option<usize>,
     undo_stack: Vec<(String, usize)>,
+    redo_stack: Vec<(String, usize)>,
     pub placeholder: String,
     pub masked: bool,
     pub multiline: bool,
     pub read_only: bool,
+    pub max_height: Option<f32>,
+    pub intercept_arrows: bool,
     pub font_size: f32,
     pub focus_handle: FocusHandle,
+    dragging: bool,
+    scroll_y: Rc<RefCell<f32>>,
+    follow_caret: Rc<RefCell<bool>>,
+    last_max_scroll: Rc<RefCell<f32>>,
     last_paint: Rc<RefCell<Option<LastTextPaint>>>,
 }
 
@@ -69,12 +76,19 @@ impl TextInput {
             cursor: 0,
             selection_anchor: None,
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             placeholder: placeholder.into(),
             masked,
             multiline,
             read_only: false,
+            max_height: if multiline { Some(160.0) } else { None },
+            intercept_arrows: false,
             font_size: TYPE_BODY,
             focus_handle: cx.focus_handle(),
+            dragging: false,
+            scroll_y: Rc::new(RefCell::new(0.0)),
+            follow_caret: Rc::new(RefCell::new(true)),
+            last_max_scroll: Rc::new(RefCell::new(0.0)),
             last_paint: Rc::new(RefCell::new(None)),
         }
     }
@@ -84,11 +98,22 @@ impl TextInput {
         self
     }
 
+    pub fn with_max_height(mut self, max_h: Option<f32>) -> Self {
+        self.max_height = max_h;
+        self
+    }
+
+    pub fn with_intercept_arrows(mut self, intercept: bool) -> Self {
+        self.intercept_arrows = intercept;
+        self
+    }
+
     pub fn set_text(&mut self, next: String, cx: &mut Context<Self>) {
         self.push_undo();
         self.text = next;
         self.cursor = self.text.len();
         self.selection_anchor = None;
+        *self.follow_caret.borrow_mut() = true;
         cx.notify();
     }
 
@@ -99,6 +124,8 @@ impl TextInput {
         self.text.clear();
         self.cursor = 0;
         self.selection_anchor = None;
+        *self.scroll_y.borrow_mut() = 0.0;
+        *self.follow_caret.borrow_mut() = true;
         cx.emit(TextInputAction::Changed(String::new()));
         cx.notify();
     }
@@ -118,6 +145,7 @@ impl TextInput {
             self.undo_stack.remove(0);
         }
         self.undo_stack.push((self.text.clone(), self.cursor));
+        self.redo_stack.clear();
     }
 
     fn delete_selection(&mut self) -> bool {
@@ -136,13 +164,70 @@ impl TextInput {
         self.delete_selection();
         self.text.insert_str(self.cursor, s);
         self.cursor += s.len();
+        *self.follow_caret.borrow_mut() = true;
+    }
+
+    pub fn delete_prev_word(&mut self) -> bool {
+        if self.selection_range().is_some() {
+            self.push_undo();
+            self.delete_selection();
+            *self.follow_caret.borrow_mut() = true;
+            return true;
+        }
+        if self.cursor == 0 {
+            return false;
+        }
+        self.push_undo();
+        let prev = prev_word_boundary(&self.text, self.cursor);
+        self.text.drain(prev..self.cursor);
+        self.cursor = prev;
+        *self.follow_caret.borrow_mut() = true;
+        true
+    }
+
+    pub fn delete_next_word(&mut self) -> bool {
+        if self.selection_range().is_some() {
+            self.push_undo();
+            self.delete_selection();
+            *self.follow_caret.borrow_mut() = true;
+            return true;
+        }
+        if self.cursor >= self.text.len() {
+            return false;
+        }
+        self.push_undo();
+        let next = next_word_boundary(&self.text, self.cursor);
+        self.text.drain(self.cursor..next);
+        *self.follow_caret.borrow_mut() = true;
+        true
     }
 
     pub fn undo(&mut self) -> bool {
         if let Some((prev_text, prev_cursor)) = self.undo_stack.pop() {
+            if self.redo_stack.len() >= MAX_UNDO {
+                self.redo_stack.remove(0);
+            }
+            self.redo_stack.push((self.text.clone(), self.cursor));
             self.text = prev_text;
             self.cursor = prev_cursor.min(self.text.len());
             self.selection_anchor = None;
+            *self.follow_caret.borrow_mut() = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if let Some((next_text, next_cursor)) = self.redo_stack.pop() {
+            if self.undo_stack.len() >= MAX_UNDO {
+                self.undo_stack.remove(0);
+            }
+            self.undo_stack.push((self.text.clone(), self.cursor));
+            self.text = next_text;
+            self.cursor = next_cursor.min(self.text.len());
+            self.selection_anchor = None;
+            *self.follow_caret.borrow_mut() = true;
             true
         } else {
             false
@@ -158,6 +243,70 @@ impl TextInput {
             self.selection_anchor = None;
         }
         self.cursor = next_pos.min(self.text.len());
+        *self.follow_caret.borrow_mut() = true;
+    }
+
+    /// Move caret up (`delta_lines < 0`) or down (`delta_lines > 0`) by visual line when painted,
+    /// falling back to `\n` line/column math. Returns `false` if already at the top/bottom line.
+    pub fn move_vertical(&mut self, delta_lines: i32, extend_selection: bool) -> bool {
+        if self.text.is_empty() || delta_lines == 0 {
+            return false;
+        }
+        let visual_target = {
+            let guard = self.last_paint.borrow();
+            guard.as_ref().and_then(|lp| {
+                let cur_disp = display_byte_offset(&self.text, self.cursor, self.masked);
+                let cur_pos = lp
+                    .shaped
+                    .visual_position_for_byte_index(cur_disp, lp.line_height)?;
+                let total_h = lp.shaped.size(lp.line_height).height;
+                let target_y = cur_pos.y + lp.line_height * (delta_lines as f32);
+                if target_y < px(0.0) || target_y >= total_h {
+                    return Some(None);
+                }
+                let idx = match lp
+                    .shaped
+                    .closest_byte_index_for_pixel_point(point(cur_pos.x, target_y), lp.line_height)
+                {
+                    Ok(i) | Err(i) => i,
+                };
+                Some(Some(display_byte_offset(&self.text, idx, false)))
+            })
+        };
+        if let Some(res) = visual_target {
+            if let Some(next) = res {
+                self.move_cursor(next, extend_selection);
+                return true;
+            }
+            return false;
+        }
+
+        let Some(next) = vertical_line_fallback(&self.text, self.cursor, delta_lines) else {
+            return false;
+        };
+        self.move_cursor(next, extend_selection);
+        true
+    }
+
+    pub fn handle_scroll_wheel(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) -> bool {
+        if !self.multiline {
+            return false;
+        }
+        let max_s = *self.last_max_scroll.borrow();
+        if max_s <= 0.0 {
+            return false;
+        }
+        let dy = f32::from(ev.delta.pixel_delta(px(self.font_size + 7.0)).y);
+        let old = *self.scroll_y.borrow();
+        let next = (old - dy).clamp(0.0, max_s);
+        *self.scroll_y.borrow_mut() = next;
+        *self.follow_caret.borrow_mut() = false;
+        if (next - old).abs() > 0.01 {
+            cx.notify();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn handle_key_down(
@@ -257,7 +406,29 @@ impl TextInput {
                     return;
                 }
                 "z" if !self.read_only => {
-                    if self.undo() {
+                    let changed = if shift { self.redo() } else { self.undo() };
+                    if changed {
+                        cx.emit(TextInputAction::Changed(self.text.clone()));
+                        cx.notify();
+                    }
+                    return;
+                }
+                "y" if !self.read_only => {
+                    if self.redo() {
+                        cx.emit(TextInputAction::Changed(self.text.clone()));
+                        cx.notify();
+                    }
+                    return;
+                }
+                "backspace" if !self.read_only => {
+                    if self.delete_prev_word() {
+                        cx.emit(TextInputAction::Changed(self.text.clone()));
+                        cx.notify();
+                    }
+                    return;
+                }
+                "delete" if !self.read_only => {
+                    if self.delete_next_word() {
                         cx.emit(TextInputAction::Changed(self.text.clone()));
                         cx.notify();
                     }
@@ -282,8 +453,22 @@ impl TextInput {
         match key {
             "escape" => cx.emit(TextInputAction::Escape),
             "tab" => cx.emit(TextInputAction::Tab),
-            "up" => cx.emit(TextInputAction::Up),
-            "down" => cx.emit(TextInputAction::Down),
+            "up" => {
+                if !self.intercept_arrows && self.multiline {
+                    self.move_vertical(-1, shift);
+                    cx.notify();
+                } else {
+                    cx.emit(TextInputAction::Up);
+                }
+            }
+            "down" => {
+                if !self.intercept_arrows && self.multiline {
+                    self.move_vertical(1, shift);
+                    cx.notify();
+                } else {
+                    cx.emit(TextInputAction::Down);
+                }
+            }
             "enter" => {
                 if self.read_only {
                     return;
@@ -504,13 +689,64 @@ impl TextInput {
                 is_placeholder,
                 focused,
                 multiline: self.multiline,
+                max_height: self.max_height,
                 cursor_byte,
                 selection,
                 text_color: to_hsla(palette.text_primary),
                 placeholder_color: to_hsla(palette.text_tertiary),
                 selection_color: to_hsla(palette.surface_brand_selected),
                 caret_color: to_hsla(palette.text_brand),
+                scroll_y: Rc::clone(&self.scroll_y),
+                follow_caret: Rc::clone(&self.follow_caret),
+                last_max_scroll: Rc::clone(&self.last_max_scroll),
                 last_paint: Rc::clone(&self.last_paint),
+            })
+    }
+
+    /// Interactive wrapper wiring mouse click/double/triple-click/drag selection and wheel scroll.
+    pub fn interactive_box(
+        entity: &Entity<Self>,
+        palette: &PortalPalette,
+        focused: bool,
+        cx: &App,
+    ) -> gpui::Div {
+        let e_down = entity.clone();
+        let e_move = entity.clone();
+        let e_up = entity.clone();
+        let e_wheel = entity.clone();
+        entity
+            .read(cx)
+            .render_box(palette, focused)
+            .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
+                e_down.update(cx, |inp, cx| {
+                    let fh = inp.focus_handle.clone();
+                    win.focus(&fh, cx);
+                    inp.dragging = true;
+                    inp.handle_mouse_down(ev.position, ev.click_count, ev.modifiers.shift, cx);
+                });
+            })
+            .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
+                let left = ev.pressed_button == Some(MouseButton::Left);
+                e_move.update(cx, |inp, cx| {
+                    if !left {
+                        inp.dragging = false;
+                        return;
+                    }
+                    if inp.dragging {
+                        inp.handle_mouse_move(ev.position, true, cx);
+                    }
+                });
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _win, cx| {
+                e_up.update(cx, |inp, _cx| {
+                    inp.dragging = false;
+                });
+            })
+            .on_scroll_wheel(move |ev: &ScrollWheelEvent, _win, cx| {
+                let consumed = e_wheel.update(cx, |inp, cx| inp.handle_scroll_wheel(ev, cx));
+                if consumed {
+                    cx.stop_propagation();
+                }
             })
     }
 }
@@ -546,12 +782,16 @@ struct TextInputElement {
     is_placeholder: bool,
     focused: bool,
     multiline: bool,
+    max_height: Option<f32>,
     cursor_byte: usize,
     selection: Option<Range<usize>>,
     text_color: Hsla,
     placeholder_color: Hsla,
     selection_color: Hsla,
     caret_color: Hsla,
+    scroll_y: Rc<RefCell<f32>>,
+    follow_caret: Rc<RefCell<bool>>,
+    last_max_scroll: Rc<RefCell<f32>>,
     last_paint: Rc<RefCell<Option<LastTextPaint>>>,
 }
 
@@ -591,6 +831,7 @@ impl Element for TextInputElement {
         style.size.width = relative(1.0).into();
 
         let multiline = self.multiline;
+        let max_height = self.max_height;
         let display_text = self.display_text.clone();
         let color = if self.is_placeholder {
             self.placeholder_color
@@ -633,6 +874,11 @@ impl Element for TextInputElement {
                         )
                         .map(|shaped| shaped.size(line_height).height.max(line_height))
                         .unwrap_or(line_height)
+                };
+                let height = if let Some(mh) = max_height {
+                    height.min(px(mh))
+                } else {
+                    height
                 };
                 size(wrap_w.unwrap_or(px(120.0)), height)
             });
@@ -722,10 +968,28 @@ impl Element for TextInputElement {
     ) {
         let line_height = layout.line_height;
         let (scroll_x, scroll_y) = if self.multiline {
-            (
-                px(0.0),
-                (prepaint.caret_pos.y + line_height - bounds.size.height).max(px(0.0)),
-            )
+            let lh = f32::from(line_height);
+            let content_h = prepaint
+                .shaped
+                .as_ref()
+                .map(|s| f32::from(s.size(line_height).height))
+                .unwrap_or(lh);
+            let view_h = f32::from(bounds.size.height);
+            let max_scroll = (content_h - view_h).max(0.0);
+            *self.last_max_scroll.borrow_mut() = max_scroll;
+            let mut sy = *self.scroll_y.borrow();
+            if *self.follow_caret.borrow() {
+                let caret_top = f32::from(prepaint.caret_pos.y);
+                let caret_bottom = caret_top + lh;
+                if caret_bottom > sy + view_h {
+                    sy = caret_bottom - view_h;
+                } else if caret_top < sy {
+                    sy = caret_top;
+                }
+            }
+            sy = sy.clamp(0.0, max_scroll);
+            *self.scroll_y.borrow_mut() = sy;
+            (px(0.0), px(sy))
         } else {
             (
                 (prepaint.caret_pos.x - (bounds.size.width - px(4.0))).max(px(0.0)),
@@ -842,6 +1106,42 @@ pub fn next_word_boundary(s: &str, idx: usize) -> usize {
     i
 }
 
+/// Fallback `\n`-based vertical caret movement used before first paint and in unit tests.
+pub fn vertical_line_fallback(s: &str, cursor: usize, delta_lines: i32) -> Option<usize> {
+    let cur = cursor.min(s.len());
+    let mut lines: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    for (i, b) in s.bytes().enumerate() {
+        if b == b'\n' {
+            lines.push((start, i));
+            start = i + 1;
+        }
+    }
+    lines.push((start, s.len()));
+    let cur_line = lines
+        .iter()
+        .position(|&(a, b)| cur >= a && cur <= b)
+        .unwrap_or(lines.len().saturating_sub(1));
+    let target_line = if delta_lines < 0 {
+        cur_line.checked_sub(delta_lines.unsigned_abs() as usize)?
+    } else {
+        let next = cur_line.checked_add(delta_lines as usize)?;
+        if next >= lines.len() {
+            return None;
+        }
+        next
+    };
+    let (ls, _) = lines[cur_line];
+    let col = s[ls..cur].chars().count();
+    let (ts, te) = lines[target_line];
+    let offset = s[ts..te]
+        .char_indices()
+        .nth(col)
+        .map(|(i, _)| i)
+        .unwrap_or(te - ts);
+    Some(ts + offset)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -854,6 +1154,16 @@ mod tests {
         assert_eq!(prev_word_boundary(s, 6), 0);
         assert_eq!(next_word_boundary(s, 0), 6);
         assert_eq!(next_word_boundary(s, 6), 13);
+    }
+
+    #[test]
+    fn vertical_line_fallback_preserves_column_and_clamps() {
+        let s = "hello\nhi\nworld!";
+        assert_eq!(vertical_line_fallback(s, 4, -1), None);
+        assert_eq!(vertical_line_fallback(s, 4, 1), Some(8)); // end of "hi"
+        assert_eq!(vertical_line_fallback(s, 8, 1), Some(11)); // 'o'/'r' col 2
+        assert_eq!(vertical_line_fallback(s, 11, 1), None);
+        assert_eq!(vertical_line_fallback(s, 14, -1), Some(8));
     }
 
     #[test]

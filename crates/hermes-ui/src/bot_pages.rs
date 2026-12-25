@@ -65,7 +65,9 @@ fn input_field(
         .flex()
         .when(!multiline, |d| d.items_center())
         .overflow_hidden()
-        .child(input.read(cx).render_box(p, focused))
+        .child(crate::primitives::TextInput::interactive_box(
+            input, p, focused, cx,
+        ))
 }
 
 pub fn render_agents_page(

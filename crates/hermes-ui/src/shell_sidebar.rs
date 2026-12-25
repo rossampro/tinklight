@@ -200,13 +200,20 @@ pub fn render_sidebar(
                     .filter(|s| s.display_title().to_ascii_lowercase().contains(&query))
                     .collect()
             };
+            let display_label = prof.display_label();
+            if !query.is_empty()
+                && filtered.is_empty()
+                && !display_label.to_ascii_lowercase().contains(&query)
+            {
+                continue;
+            }
+            let effective_collapsed = if query.is_empty() { collapsed } else { false };
             let agent_level = view.state.agent_attention(&pname);
             let agent_attn = attention_dot_color(agent_level, p);
             let tile_color = prof
                 .bot_meta_color()
                 .and_then(parse_hex_color)
                 .unwrap_or_else(|| agent_tile_color(&pname));
-            let display_label = prof.display_label();
             let avatar = view.state.profile_avatars.get(&pname);
             let avatar_size = match density {
                 hermes_theme::SidebarStyle::Cards => AGENT_TILE_SIZE,
@@ -378,7 +385,7 @@ pub fn render_sidebar(
 
             let mut group = div().flex().flex_col().w_full().child(agent_row);
 
-            if !collapsed && !filtered.is_empty() {
+            if !effective_collapsed && !filtered.is_empty() {
                 let clusters = group_branch_sessions(&filtered, &view.state.pinned_set);
                 let flat_rows: Vec<(hermes_protocol::SessionListRow, bool)> = clusters
                     .into_iter()
@@ -462,8 +469,26 @@ pub fn render_sidebar(
                                     .on_key_down(cx.listener(
                                         |this, ev: &gpui::KeyDownEvent, win, cx| {
                                             match ev.keystroke.key.as_str() {
-                                                "enter" => this.commit_rename_session(cx),
-                                                "escape" => this.cancel_rename_session(cx),
+                                                "enter" => {
+                                                    cx.stop_propagation();
+                                                    this.commit_rename_session(cx);
+                                                    let fh = this
+                                                        .composer_input
+                                                        .read(cx)
+                                                        .focus_handle
+                                                        .clone();
+                                                    win.focus(&fh, cx);
+                                                }
+                                                "escape" => {
+                                                    cx.stop_propagation();
+                                                    this.cancel_rename_session(cx);
+                                                    let fh = this
+                                                        .composer_input
+                                                        .read(cx)
+                                                        .focus_handle
+                                                        .clone();
+                                                    win.focus(&fh, cx);
+                                                }
                                                 _ => {
                                                     this.rename_input.update(cx, |inp, cx| {
                                                         inp.handle_key_down(ev, win, cx);
@@ -472,7 +497,12 @@ pub fn render_sidebar(
                                             }
                                         },
                                     ))
-                                    .child(view.rename_input.read(cx).render_box(p, ren_focused)),
+                                    .child(crate::primitives::TextInput::interactive_box(
+                                        &view.rename_input,
+                                        p,
+                                        ren_focused,
+                                        cx,
+                                    )),
                             )
                             .child(
                                 div()
@@ -628,8 +658,38 @@ pub fn render_sidebar(
                                 .child("Working"),
                         );
                     }
+                    let is_confirm_del = view
+                        .state
+                        .confirm_delete_session
+                        .as_ref()
+                        .is_some_and(|(dp, ds)| dp == &pname && ds == &sid);
                     srow = srow
-                        .child(
+                        .child(if is_confirm_del {
+                            let p_cdel = p_del.clone();
+                            let sid_cdel = sid_del.clone();
+                            div()
+                                .id(SharedString::from(format!("sess-cdel-{pname}-{sid}")))
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.danger_tint))
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(to_hsla(p.text_danger))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    cx.stop_propagation();
+                                    this.state.confirm_delete_session = None;
+                                    this.delete_session(&p_cdel, &sid_cdel, cx);
+                                }))
+                                .child("Delete?")
+                        } else {
+                            let p_ask = p_del.clone();
+                            let sid_ask = sid_del.clone();
                             div()
                                 .id(SharedString::from(format!("sess-del-{pname}-{sid}")))
                                 .cursor_pointer()
@@ -637,14 +697,21 @@ pub fn render_sidebar(
                                 .px(px(3.0))
                                 .text_size(px(10.0))
                                 .text_color(to_hsla(p.text_quaternary))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     cx.stop_propagation();
-                                    this.delete_session(&p_del, &sid_del, cx);
+                                    this.state.context_menu_session = None;
+                                    this.state.confirm_delete_session =
+                                        Some((p_ask.clone(), sid_ask.clone()));
+                                    cx.notify();
                                 }))
-                                .child("×"),
-                        )
+                                .child("×")
+                        })
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             this.state.context_menu_session = None;
+                            this.state.confirm_delete_session = None;
                             this.resume_session(&p_click, &sid_click, cx);
                         }));
                     group = group.child(srow);
@@ -652,6 +719,9 @@ pub fn render_sidebar(
                     if menu_open {
                         group = group.child(
                             div()
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
                                 .flex()
                                 .flex_row()
                                 .flex_wrap()
@@ -928,7 +998,13 @@ pub fn render_sidebar(
                     )),
             )
             .when(view.state.prefs.hidden_agents_expanded, |list| {
-                let mut rows = div().flex().flex_col().gap(px(2.0)).max_h(px(120.0));
+                let mut rows = div()
+                    .id("hidden-agents-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .max_h(px(120.0))
+                    .overflow_y_scroll();
                 for hp in hidden_profiles {
                     let hname = hp.name.clone();
                     let hlabel = hp.display_label();
@@ -939,6 +1015,7 @@ pub fn render_sidebar(
                     let havatar = view.state.profile_avatars.get(&hname);
                     rows = rows.child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .flex_row()
                             .items_center()
@@ -1203,7 +1280,17 @@ pub fn render_sidebar(
                             .id("sidebar-search-box")
                             .cursor_text()
                             .track_focus(&search_handle)
-                            .on_key_down(cx.listener(|this, ev, win, cx| {
+                            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, win, cx| {
+                                if ev.keystroke.key == "escape" {
+                                    cx.stop_propagation();
+                                    this.state.sidebar_search_open = false;
+                                    this.state.sidebar_filter.clear();
+                                    this.search_input.update(cx, |i, cx| i.clear(cx));
+                                    let fh = this.composer_input.read(cx).focus_handle.clone();
+                                    win.focus(&fh, cx);
+                                    cx.notify();
+                                    return;
+                                }
                                 this.search_input
                                     .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
                             }))
@@ -1223,7 +1310,12 @@ pub fn render_sidebar(
                             } else {
                                 p.stroke_hairline
                             }))
-                            .child(view.search_input.read(cx).render_box(p, search_focused)),
+                            .child(crate::primitives::TextInput::interactive_box(
+                                &view.search_input,
+                                p,
+                                search_focused,
+                                cx,
+                            )),
                     )
                 }),
         )

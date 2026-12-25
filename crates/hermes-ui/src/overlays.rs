@@ -6,7 +6,34 @@ use hermes_theme::{
 };
 
 use crate::app_view::HermesAppView;
+use crate::primitives::TextInput;
 use crate::state::{ActiveOverlay, ConnectionBanner};
+
+/// Compute the child index inside `#model-list-scroll` corresponding to `selected`,
+/// accounting for provider header divs rendered when `query` is empty.
+pub fn model_picker_scroll_index(
+    flat: &[(String, String, String, String)],
+    ranked_indices: &[usize],
+    query: &str,
+    selected: usize,
+) -> usize {
+    if !query.trim().is_empty() {
+        return selected;
+    }
+    let mut headers = 0usize;
+    let mut last_provider = "";
+    for (row_i, &idx) in ranked_indices.iter().enumerate() {
+        let prov = flat[idx].0.as_str();
+        if prov != last_provider {
+            last_provider = prov;
+            headers += 1;
+        }
+        if row_i == selected {
+            break;
+        }
+    }
+    selected + headers
+}
 
 pub fn render_status_banner(
     view: &HermesAppView,
@@ -317,11 +344,16 @@ fn render_command_palette(
                             let h = this.palette_input.read(cx).focus_handle.clone();
                             win.focus(&h, cx);
                         }))
-                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                        .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, win, cx| {
+                            if ev.keystroke.key == "escape" {
+                                cx.stop_propagation();
+                                this.close_overlay(win, cx);
+                                return;
+                            }
                             this.palette_input
                                 .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.palette_input.read(cx).render_box(p, focused)),
+                        .child(TextInput::interactive_box(&view.palette_input, p, focused, cx)),
                 )
                 .child(list),
         )
@@ -388,7 +420,7 @@ fn render_model_picker(
             };
             let model_click = model.clone();
             let is_sel = row_i == sel;
-            let bg = if is_sel || active {
+            let bg = if is_sel {
                 p.surface_brand_selected
             } else {
                 p.elevated
@@ -408,6 +440,9 @@ fn render_model_picker(
                     .py(px(7.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(bg))
+                    .when(active && !is_sel, |d| {
+                        d.border_1().border_color(to_hsla(p.stroke_brand))
+                    })
                     .hover(move |s| s.bg(hover))
                     .on_click(cx.listener(move |this, _, win, cx| {
                         cx.stop_propagation();
@@ -515,11 +550,16 @@ fn render_model_picker(
                             let h = this.model_input.read(cx).focus_handle.clone();
                             win.focus(&h, cx);
                         }))
-                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                        .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, win, cx| {
+                            if ev.keystroke.key == "escape" {
+                                cx.stop_propagation();
+                                this.close_overlay(win, cx);
+                                return;
+                            }
                             this.model_input
                                 .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.model_input.read(cx).render_box(p, focused)),
+                        .child(TextInput::interactive_box(&view.model_input, p, focused, cx)),
                 )
                 .child(list),
         )
@@ -560,13 +600,32 @@ fn render_find_bar(
         .child(
             div()
                 .id("find-input")
+                .cursor_text()
                 .w(px(210.0))
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
                 .track_focus(&fh)
-                .on_key_down(cx.listener(|this, ev, win, cx| {
+                .on_click(cx.listener(|this, _, win, cx| {
+                    cx.stop_propagation();
+                    let h = this.find_input.read(cx).focus_handle.clone();
+                    win.focus(&h, cx);
+                }))
+                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, win, cx| {
+                    if ev.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.close_overlay(win, cx);
+                        return;
+                    }
+                    if ev.keystroke.key == "enter" && ev.keystroke.modifiers.shift {
+                        cx.stop_propagation();
+                        this.step_find_match(-1, cx);
+                        return;
+                    }
                     this.find_input
                         .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
                 }))
-                .child(view.find_input.read(cx).render_box(p, focused)),
+                .child(TextInput::interactive_box(&view.find_input, p, focused, cx)),
         )
         .child(
             div()
@@ -574,6 +633,30 @@ fn render_find_bar(
                 .text_size(px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child(count_lbl),
+        )
+        .child(
+            div()
+                .id("find-prev")
+                .cursor_pointer()
+                .px(px(4.0))
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(p.text_secondary))
+                .on_click(cx.listener(|this, _, _win, cx| {
+                    this.step_find_match(-1, cx);
+                }))
+                .child("↑"),
+        )
+        .child(
+            div()
+                .id("find-next")
+                .cursor_pointer()
+                .px(px(4.0))
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(p.text_secondary))
+                .on_click(cx.listener(|this, _, _win, cx| {
+                    this.step_find_match(1, cx);
+                }))
+                .child("↓"),
         )
         .child(
             div()
@@ -586,4 +669,23 @@ fn render_find_bar(
                 }))
                 .child("×"),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_picker_scroll_index_accounts_for_provider_headers() {
+        let flat = vec![
+            ("openai".into(), "OpenAI".into(), "gpt-4".into(), "openai gpt-4".into()),
+            ("openai".into(), "OpenAI".into(), "gpt-5".into(), "openai gpt-5".into()),
+            ("anthropic".into(), "Anthropic".into(), "claude".into(), "anthropic claude".into()),
+        ];
+        let ranked = vec![0, 1, 2];
+        assert_eq!(model_picker_scroll_index(&flat, &ranked, "", 0), 1);
+        assert_eq!(model_picker_scroll_index(&flat, &ranked, "", 1), 2);
+        assert_eq!(model_picker_scroll_index(&flat, &ranked, "", 2), 4);
+        assert_eq!(model_picker_scroll_index(&flat, &ranked, "gpt", 2), 2);
+    }
 }

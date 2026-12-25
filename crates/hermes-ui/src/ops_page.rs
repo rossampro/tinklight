@@ -804,7 +804,7 @@ fn render_webhooks_tab(
                                     this.wh_name_input
                                         .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.wh_name_input.read(cx).render_box(p, n_f)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.wh_name_input, p, n_f, cx)),
                         )
                         .child(
                             div()
@@ -830,7 +830,7 @@ fn render_webhooks_tab(
                                     this.wh_events_input
                                         .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.wh_events_input.read(cx).render_box(p, e_f)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.wh_events_input, p, e_f, cx)),
                         ),
                 )
                 .child(
@@ -862,7 +862,7 @@ fn render_webhooks_tab(
                                     this.wh_prompt_input
                                         .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.wh_prompt_input.read(cx).render_box(p, p_f)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.wh_prompt_input, p, p_f, cx)),
                         )
                         .child(
                             div()
@@ -888,7 +888,7 @@ fn render_webhooks_tab(
                                     this.wh_deliver_input
                                         .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.wh_deliver_input.read(cx).render_box(p, d_f)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.wh_deliver_input, p, d_f, cx)),
                         )
                         .child(
                             div()

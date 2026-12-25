@@ -1,4 +1,4 @@
-﻿use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px};
 use hermes_gateway::{ConnectionKind, SavedConnection};
 use hermes_theme::{
     FONT_DISPLAY, FONT_MONO, PortalAccent, SidebarStyle, TYPE_BODY, TYPE_DISPLAY_LG, TYPE_META,
@@ -616,7 +616,7 @@ fn render_settings(
                                     this.provider_key_input
                                         .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.provider_key_input.read(cx).render_box(p, key_focused)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.provider_key_input, p, key_focused, cx)),
                         )
                         .child(
                             div()
@@ -1317,7 +1317,7 @@ fn render_connections(
                             this.conn_url_input
                                 .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.conn_url_input.read(cx).render_box(p, url_focused)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.conn_url_input, p, url_focused, cx)),
                 )
                 .child(
                     div()
@@ -1342,7 +1342,7 @@ fn render_connections(
                             this.conn_token_input
                                 .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.conn_token_input.read(cx).render_box(p, tok_focused)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.conn_token_input, p, tok_focused, cx)),
                 )
                 .child(
                     div()
@@ -1758,7 +1758,7 @@ fn render_routines(
                                 .on_key_down(cx.listener(|this, ev, win, cx| {
                                     this.cron_name_input.update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.cron_name_input.read(cx).render_box(p, n_foc)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.cron_name_input, p, n_foc, cx)),
                         )
                         .child(
                             div()
@@ -1779,7 +1779,7 @@ fn render_routines(
                                 .on_key_down(cx.listener(|this, ev, win, cx| {
                                     this.cron_sched_input.update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.cron_sched_input.read(cx).render_box(p, s_foc)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.cron_sched_input, p, s_foc, cx)),
                         ),
                 )
                 .child(
@@ -1806,7 +1806,7 @@ fn render_routines(
                                 .on_key_down(cx.listener(|this, ev, win, cx| {
                                     this.cron_prompt_input.update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                                 }))
-                                .child(view.cron_prompt_input.read(cx).render_box(p, pr_foc)),
+                                .child(crate::primitives::TextInput::interactive_box(&view.cron_prompt_input, p, pr_foc, cx)),
                         )
                         .child({
                             let is_editing = view.state.editing_cron.is_some();
@@ -2401,7 +2401,7 @@ fn render_skills(
                             this.skills_filter_input
                                 .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                         }))
-                        .child(view.skills_filter_input.read(cx).render_box(p, sk_foc)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.skills_filter_input, p, sk_foc, cx)),
                 )
                 .child(
                     div()

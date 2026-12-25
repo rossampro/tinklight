@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
-    SharedString, Window, div, list, prelude::*, px,
+    AnyElement, ClipboardItem, Context, FontWeight, MouseButton, SharedString, Window, div, list,
+    prelude::*, px,
 };
 use hermes_protocol::{ServerRequestKind, fuzzy_rank};
 use hermes_theme::{
@@ -90,7 +90,7 @@ pub fn render_transcript(
     let view_entity = cx.entity();
 
     let list_el = list(list_state, move |idx, win, cx| {
-        let (msg, is_match) = {
+        let (msg, is_match, copied_feedback) = {
             let v = view_entity.read(cx);
             let Some(m) = v
                 .state
@@ -100,7 +100,11 @@ pub fn render_transcript(
             else {
                 return div().into_any_element();
             };
-            (m, v.state.find_matches.contains(&idx))
+            (
+                m,
+                v.state.find_matches.contains(&idx),
+                v.state.copied_feedback.clone(),
+            )
         };
         let is_selecting = selecting_id.as_deref() == Some(msg.id.as_str());
         div()
@@ -115,6 +119,7 @@ pub fn render_transcript(
                 show_thinking,
                 is_match,
                 is_selecting,
+                copied_feedback.as_deref(),
                 &remote_images,
                 select_input.clone(),
                 view_entity.clone(),
@@ -300,12 +305,18 @@ fn render_message_row(
     show_thinking: bool,
     is_find_match: bool,
     is_selecting: bool,
+    copied_feedback: Option<&str>,
     remote_images: &std::collections::HashMap<String, gpui::ImageSource>,
     select_input: gpui::Entity<crate::primitives::TextInput>,
     view_entity: gpui::Entity<HermesAppView>,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> gpui::Div {
+    let ve_copy_cb = view_entity.clone();
+    let on_copy: crate::primitives::CopyCallback =
+        std::rc::Rc::new(move |key: String, cx: &mut gpui::App| {
+            ve_copy_cb.update(cx, |v, cx| v.mark_copied(key, cx));
+        });
     let outer = div()
         .w_full()
         .max_w(px(780.0))
@@ -315,7 +326,14 @@ fn render_message_row(
 
     match msg.role {
         MessageRole::User => {
-            let actions = render_message_actions(msg, p, is_selecting, view_entity.clone(), true);
+            let actions = render_message_actions(
+                msg,
+                p,
+                is_selecting,
+                copied_feedback,
+                view_entity.clone(),
+                true,
+            );
             let mut extra_media = div().flex().flex_col().items_end().gap(px(6.0));
             let mut has_media = false;
             for (mi, raw_media) in msg.media_paths.iter().enumerate() {
@@ -525,7 +543,14 @@ fn render_message_row(
                         .border_color(to_hsla(p.stroke_hairline))
                         .px(px(12.0))
                         .py(px(10.0))
-                        .child(render_markdown(&msg.text, p, &msg.id, remote_images)),
+                        .child(render_markdown(
+                            &msg.text,
+                            p,
+                            &msg.id,
+                            remote_images,
+                            copied_feedback,
+                            Some(on_copy.clone()),
+                        )),
                 );
             }
 
@@ -712,7 +737,14 @@ fn render_message_row(
                     cx,
                 ));
             } else if !msg.text.is_empty() {
-                body = body.child(render_markdown(&msg.text, p, &msg.id, remote_images));
+                body = body.child(render_markdown(
+                    &msg.text,
+                    p,
+                    &msg.id,
+                    remote_images,
+                    copied_feedback,
+                    Some(on_copy.clone()),
+                ));
             } else if msg.streaming {
                 body = body.child(
                     div()
@@ -773,7 +805,14 @@ fn render_message_row(
                         );
                     }
                 }
-                footer = footer.child(render_message_actions(msg, p, is_selecting, view_entity, false));
+                footer = footer.child(render_message_actions(
+                    msg,
+                    p,
+                    is_selecting,
+                    copied_feedback,
+                    view_entity,
+                    false,
+                ));
                 body = body.child(footer);
             }
 
@@ -796,8 +835,10 @@ fn render_select_box(
     let si_move = select_input.clone();
     let si_key = select_input.clone();
     let ve_done = view_entity.clone();
+    let ve_done_esc = view_entity.clone();
     let mid_done = msg_id.clone();
     let hover = to_hsla(p.surface_hover);
+    let _ = (si_down, si_move);
 
     div()
         .flex()
@@ -848,22 +889,25 @@ fn render_select_box(
                 .cursor_text()
                 .w_full()
                 .track_focus(&fh)
-                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, win, cx| {
-                    win.focus(&fh, cx);
-                    si_down.update(cx, |i, cx| {
-                        i.handle_mouse_down(ev.position, ev.click_count, ev.modifiers.shift, cx);
-                    });
-                })
-                .on_mouse_move(move |ev: &MouseMoveEvent, _win, cx| {
-                    let dragging = ev.pressed_button == Some(MouseButton::Left);
-                    si_move.update(cx, |i, cx| {
-                        i.handle_mouse_move(ev.position, dragging, cx);
-                    });
-                })
                 .on_key_down(move |ev: &gpui::KeyDownEvent, win, cx| {
+                    if ev.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        ve_done_esc.update(cx, |v, cx| {
+                            v.state.selecting_message_id = None;
+                            let h = v.composer_input.read(cx).focus_handle.clone();
+                            win.focus(&h, cx);
+                            cx.notify();
+                        });
+                        return;
+                    }
                     si_key.update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                 })
-                .child(select_input.read(cx).render_box(p, focused)),
+                .child(crate::primitives::TextInput::interactive_box(
+                    &select_input,
+                    p,
+                    focused,
+                    cx,
+                )),
         )
         .into_any_element()
 }
@@ -872,12 +916,15 @@ fn render_message_actions(
     msg: &ChatMessage,
     p: &hermes_theme::PortalPalette,
     is_selecting: bool,
+    copied_feedback: Option<&str>,
     view_entity: gpui::Entity<HermesAppView>,
     is_user: bool,
 ) -> gpui::Div {
     let hover = to_hsla(p.surface_hover);
     let mid = msg.id.clone();
     let copy_text = msg.text.clone();
+    let copy_key = format!("msg-{mid}");
+    let is_copied = copied_feedback == Some(copy_key.as_str());
     let select_text = msg.text.clone();
     let select_id = msg.id.clone();
     let quote_text = msg.text.clone();
@@ -886,6 +933,7 @@ fn render_message_actions(
     let html_artifact = (!is_user).then(|| extract_html_code_block(&msg.text)).flatten();
 
     let ve_select = view_entity.clone();
+    let ve_copy = view_entity.clone();
     let ve_quote = view_entity.clone();
     let ve_branch = view_entity.clone();
     let ve_rewind = view_entity.clone();
@@ -924,12 +972,18 @@ fn render_message_actions(
                 .py(px(2.0))
                 .rounded(px(4.0))
                 .text_size(px(11.0))
-                .text_color(to_hsla(p.text_quaternary))
+                .text_color(to_hsla(if is_copied {
+                    p.status_online
+                } else {
+                    p.text_quaternary
+                }))
                 .hover(move |s| s.bg(hover))
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                    let key = copy_key.clone();
+                    ve_copy.update(cx, |v, cx| v.mark_copied(key, cx));
                 })
-                .child("Copy"),
+                .child(if is_copied { "Copied ✓" } else { "Copy" }),
         )
         .when(!msg.text.is_empty(), |d| {
             d.child(
@@ -1245,7 +1299,7 @@ fn render_single_request(
                                 let fh = this.clarify_input.read(cx).focus_handle.clone();
                                 win.focus(&fh, cx);
                             }))
-                            .child(view.clarify_input.read(cx).render_box(p, focused)),
+                            .child(crate::primitives::TextInput::interactive_box(&view.clarify_input, p, focused, cx)),
                     )
                     .child(
                         div()
@@ -1382,7 +1436,7 @@ fn render_secret_prompt_card(
                             let fh = this.secret_input.read(cx).focus_handle.clone();
                             win.focus(&fh, cx);
                         }))
-                        .child(view.secret_input.read(cx).render_box(p, focused)),
+                        .child(crate::primitives::TextInput::interactive_box(&view.secret_input, p, focused, cx)),
                 )
                 .child(
                     div()
@@ -2104,9 +2158,7 @@ pub fn render_composer(
                                                 }
                                             }))
                                             .child(
-                                                view.subagent_steer_input
-                                                    .read(cx)
-                                                    .render_box(p, box_focused),
+                                                crate::primitives::TextInput::interactive_box(&view.subagent_steer_input, p, box_focused, cx),
                                             ),
                                     )
                                     .child(
@@ -2281,49 +2333,21 @@ pub fn render_composer(
                     .max_h(px(160.0))
                     .w_full()
                     .track_focus(&comp_fh)
-                    .on_key_down(cx.listener(|this, ev, win, cx| {
+                    .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, win, cx| {
+                        if ev.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                        }
                         this.composer_input
                             .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
                     }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, win, cx| {
-                            let fh = this.composer_input.read(cx).focus_handle.clone();
-                            win.focus(&fh, cx);
-                            this.set_composer_dragging(true);
-                            this.composer_input.update(cx, |inp, cx| {
-                                inp.handle_mouse_down(
-                                    ev.position,
-                                    ev.click_count,
-                                    ev.modifiers.shift,
-                                    cx,
-                                );
-                            });
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _win, cx| {
-                        let dragging = ev.pressed_button == Some(MouseButton::Left)
-                            && this.is_composer_dragging();
-                        if !dragging {
-                            this.set_composer_dragging(false);
-                        }
-                        if dragging {
-                            this.composer_input.update(cx, |inp, cx| {
-                                inp.handle_mouse_move(ev.position, true, cx);
-                            });
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _win, _cx| {
-                            this.set_composer_dragging(false);
-                        }),
-                    )
                     .child(
-                        view.composer_input
-                            .read(cx)
-                            .render_box(p, comp_focused)
-                            .text_size(px(TYPE_COMPOSER)),
+                        crate::primitives::TextInput::interactive_box(
+                            &view.composer_input,
+                            p,
+                            comp_focused,
+                            cx,
+                        )
+                        .text_size(px(TYPE_COMPOSER)),
                     ),
             )
             .child(
@@ -2788,7 +2812,7 @@ pub fn render_split_pane(
     let key_for_list = split_key.clone();
 
     let transcript_el = list(list_state, move |idx, win, cx| {
-        let msg = {
+        let (msg, is_match, copied_feedback) = {
             let v = view_entity.read(cx);
             let Some(m) = v
                 .state
@@ -2799,7 +2823,7 @@ pub fn render_split_pane(
             else {
                 return div().into_any_element();
             };
-            m
+            (m, false, v.state.copied_feedback.clone())
         };
         div()
             .w_full()
@@ -2811,8 +2835,9 @@ pub fn render_split_pane(
                 &p,
                 show_ts,
                 show_thinking,
+                is_match,
                 false,
-                false,
+                copied_feedback.as_deref(),
                 &remote_images,
                 select_input.clone(),
                 view_entity.clone(),
@@ -2976,11 +3001,12 @@ pub fn render_split_pane(
                             this.split_composer_input
                                 .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
                         }))
-                        .child(
-                            view.split_composer_input
-                                .read(cx)
-                                .render_box(&p, input_focused),
-                        ),
+                        .child(crate::primitives::TextInput::interactive_box(
+                            &view.split_composer_input,
+                            &p,
+                            input_focused,
+                            cx,
+                        )),
                 )
                 .child(
                     div()

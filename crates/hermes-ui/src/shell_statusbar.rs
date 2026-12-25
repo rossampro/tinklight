@@ -81,6 +81,13 @@ pub fn render_status_bar(
         ConnectionBanner::Exhausted(_) => (p.status_error, "Offline".to_string()),
     };
 
+    let show_thinking_pill = view.state.active_key().is_some()
+        && crate::state::model_reasoning_caps(
+            &view.state.model_providers,
+            &view.state.active_provider,
+            &view.state.active_model,
+        )
+        .supports_reasoning;
     let sidebar_active = view.state.active_page == ActivePage::Chat && view.state.sidebar_open;
 
     div()
@@ -198,23 +205,25 @@ pub fn render_status_bar(
                             .child(format!("{} / {} tok", fmt_tokens(inp), fmt_tokens(out))),
                     )
                 })
-                .child(
-                    div()
-                        .id("sb-effort")
-                        .cursor_pointer()
-                        .px(px(6.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .bg(to_hsla(p.surface_keycap))
-                        .text_color(to_hsla(p.text_secondary))
-                        .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(|this, _, _win, cx| {
-                            cx.stop_propagation();
-                            this.state.active_page = ActivePage::Chat;
-                            this.toggle_reasoning_menu(cx);
-                        }))
-                        .child(format!("Thinking: {effort_label} ▾")),
-                )
+                .when(show_thinking_pill, |d| {
+                    d.child(
+                        div()
+                            .id("sb-effort")
+                            .cursor_pointer()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_color(to_hsla(p.text_secondary))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                cx.stop_propagation();
+                                this.state.active_page = ActivePage::Chat;
+                                this.toggle_reasoning_menu(cx);
+                            }))
+                            .child(format!("Thinking: {effort_label} ▾")),
+                    )
+                })
                 .child(
                     div()
                         .id("sb-model")

@@ -296,7 +296,7 @@ pub fn render_library_page(
                     this.library_search_input
                         .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
                 }))
-                .child(view.library_search_input.read(cx).render_box(p, search_focused)),
+                .child(crate::primitives::TextInput::interactive_box(&view.library_search_input, p, search_focused, cx)),
         );
 
     let mut list = div().flex().flex_col().gap(px(10.0));
