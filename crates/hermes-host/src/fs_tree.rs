@@ -76,12 +76,6 @@ pub fn read_text_preview(path: &Path, max_bytes: usize) -> Result<String, String
     Ok(text)
 }
 
-pub fn pick_workspace_folder() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title("Open workspace folder")
-        .pick_folder()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -310,21 +310,10 @@ pub fn render_agents_page(
                                                         .hover(move |s| s.bg(hover))
                                                         .on_click(cx.listener(
                                                             move |this, _, _win, cx| {
-                                                                if let Some(p) =
-                                                                    hermes_host::pick_avatar_image()
-                                                                {
-                                                                    let _ = this.cmd_tx.send(
-                                                                        AppCommand::SetProfileAvatar {
-                                                                            name: photo_set_name
-                                                                                .clone(),
-                                                                            path: Some(
-                                                                                p.display()
-                                                                                    .to_string(),
-                                                                            ),
-                                                                        },
-                                                                    );
-                                                                    cx.notify();
-                                                                }
+                                                                this.prompt_avatar_image(
+                                                                    photo_set_name.clone(),
+                                                                    cx,
+                                                                );
                                                             },
                                                         ))
                                                         .child("Set photo"),

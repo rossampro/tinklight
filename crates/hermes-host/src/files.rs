@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use chrono::Utc;
@@ -61,39 +60,6 @@ pub fn open_logs_dir() -> std::io::Result<()> {
     let dir = desktop_state_dir();
     fs::create_dir_all(&dir)?;
     open::that_detached(&dir)
-}
-
-/// Open a native multi-file picker for composer attachments.
-pub fn pick_attachment_files() -> Vec<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title("Attach files")
-        .pick_files()
-        .unwrap_or_default()
-}
-
-/// Open a native single-image picker for bot avatars (PNG/JPEG/WebP).
-pub fn pick_avatar_image() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title("Choose bot avatar")
-        .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-        .pick_file()
-}
-
-/// Open a native single-file picker for importing a session JSON export.
-pub fn pick_import_session_file() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title("Import session JSON")
-        .add_filter("JSON", &["json"])
-        .pick_file()
-}
-
-/// Open a native save dialog for exporting a session as JSON.
-pub fn pick_export_session_path(suggested_name: &str) -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title("Export session JSON")
-        .set_file_name(suggested_name)
-        .add_filter("JSON", &["json"])
-        .save_file()
 }
 
 const SAFE_OPEN_EXTENSIONS: &[&str] = &[

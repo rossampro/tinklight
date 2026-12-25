@@ -1480,16 +1480,7 @@ pub fn render_backup_import_tab(
                                         cx.notify();
                                         return;
                                     };
-                                    let suggested = format!("hermes-session-{sid}.json");
-                                    if let Some(dest) =
-                                        hermes_host::pick_export_session_path(&suggested)
-                                    {
-                                        let _ = this.cmd_tx.send(AppCommand::ExportActiveSession {
-                                            profile: prof_exp.clone(),
-                                            session_id: sid,
-                                            dest_path: dest.display().to_string(),
-                                        });
-                                    }
+                                    this.prompt_export_session(prof_exp.clone(), sid, cx);
                                 }))
                                 .child("Export active chat…"),
                         )
@@ -1504,13 +1495,8 @@ pub fn render_backup_import_tab(
                                 .text_size(px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .hover(move |s| s.bg(hover))
-                                .on_click(cx.listener(move |this, _, _win, _cx| {
-                                    if let Some(src) = hermes_host::pick_import_session_file() {
-                                        let _ = this.cmd_tx.send(AppCommand::ImportSessionFile {
-                                            profile: prof_imp.clone(),
-                                            source_path: src.display().to_string(),
-                                        });
-                                    }
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    this.prompt_import_session(prof_imp.clone(), cx);
                                 }))
                                 .child("Import session JSON…"),
                         ),

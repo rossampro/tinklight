@@ -1756,6 +1756,134 @@ impl HermesAppView {
         cx.notify();
     }
 
+    pub fn prompt_attach_files(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach files".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |view, cx| {
+                    for f in paths {
+                        view.state
+                            .attached_files
+                            .push(crate::bridge::PendingAttachment::FilePath(
+                                f.display().to_string(),
+                            ));
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn prompt_avatar_image(&mut self, profile_name: String, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose bot avatar".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                let _ = this.update(cx, |view, cx| {
+                    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+                        let _ = view.cmd_tx.send(AppCommand::SetProfileAvatar {
+                            name: profile_name,
+                            path: Some(path.display().to_string()),
+                        });
+                    } else {
+                        view.state.bot_status_msg = Some(
+                            "Unsupported image format (use PNG, JPEG, or WebP).".to_string(),
+                        );
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn prompt_workspace_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open workspace folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |view, cx| {
+                    view.state.workspace_root = dir;
+                    view.state.fs_expanded.clear();
+                    view.state.rebuild_fs_entries();
+                    view.refresh_git_review(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn prompt_export_session(
+        &mut self,
+        profile: String,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self.state.workspace_root.clone();
+        let suggested = format!("hermes-session-{session_id}.json");
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(dest))) = rx.await {
+                let _ = this.update(cx, |view, cx| {
+                    let _ = view.cmd_tx.send(AppCommand::ExportActiveSession {
+                        profile,
+                        session_id,
+                        dest_path: dest.display().to_string(),
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn prompt_import_session(&mut self, profile: String, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import session JSON".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(src) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |view, cx| {
+                    let _ = view.cmd_tx.send(AppCommand::ImportSessionFile {
+                        profile,
+                        source_path: src.display().to_string(),
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn queue_remote_images_for_text(&mut self, text: &str) {
         for url in extract_remote_image_urls(text) {
             if self.state.remote_images.contains_key(&url)

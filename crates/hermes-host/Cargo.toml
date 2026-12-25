@@ -9,7 +9,6 @@ anyhow.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 open.workspace = true
-rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

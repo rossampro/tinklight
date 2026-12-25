@@ -529,13 +529,7 @@ fn render_files_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, cx| {
-                            if let Some(dir) = hermes_host::pick_workspace_folder() {
-                                this.state.workspace_root = dir;
-                                this.state.fs_expanded.clear();
-                                this.state.rebuild_fs_entries();
-                                this.refresh_git_review(cx);
-                                cx.notify();
-                            }
+                            this.prompt_workspace_folder(cx);
                         }))
                         .child("Open"),
                 )

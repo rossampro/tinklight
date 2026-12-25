@@ -12,13 +12,8 @@ pub mod window_win32;
 
 pub use credentials::{credential_target, delete_secret, load_secret, store_secret};
 pub use external::{ExternalUrlError, open_external_url, validate_external_url};
-pub use files::{
-    is_safe_open_local_path, log_line, open_local_file, open_logs_dir, pick_attachment_files,
-    pick_avatar_image, pick_export_session_path, pick_import_session_file, recent_logs,
-};
-pub use fs_tree::{
-    FsEntry, list_dir_children, pick_workspace_folder, read_text_preview,
-};
+pub use files::{is_safe_open_local_path, log_line, open_local_file, open_logs_dir, recent_logs};
+pub use fs_tree::{FsEntry, list_dir_children, read_text_preview};
 pub use git::{
     GitChangedFile, GitReviewSnapshot, GitWorktree, git_commit, git_file_diff, git_push,
     git_revert, git_root, git_stage, git_status, git_unstage, parse_porcelain_status,

@@ -31,7 +31,6 @@ url = "2.5"
 uuid = { version = "1", features = ["v4", "serde"] }
 pulldown-cmark = "0.12"
 which = "8"
-rfd = { version = "0.18", default-features = false }
 open = { version = "5.4", features = ["shellexecute-on-windows"] }
 dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }

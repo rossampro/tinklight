@@ -9,7 +9,6 @@ use hermes_theme::{
 use serde_json::json;
 
 use crate::app_view::HermesAppView;
-use crate::bridge::PendingAttachment;
 use crate::primitives::{
     PortalIcon, render_icon, render_image_card, render_markdown, resolve_image_source,
 };
@@ -2309,14 +2308,7 @@ pub fn render_composer(
                                     .text_color(to_hsla(p.text_secondary))
                                     .hover(move |s| s.bg(hover))
                                     .on_click(cx.listener(|this, _, _win, cx| {
-                                        for f in hermes_host::pick_attachment_files() {
-                                            this.state.attached_files.push(
-                                                PendingAttachment::FilePath(
-                                                    f.display().to_string(),
-                                                ),
-                                            );
-                                        }
-                                        cx.notify();
+                                        this.prompt_attach_files(cx);
                                     }))
                                     .child("+ Attach"),
                             )
