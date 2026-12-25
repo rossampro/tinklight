@@ -1,7 +1,9 @@
 pub mod app_view;
 pub mod bot_pages;
 pub mod bridge;
+pub mod capabilities_page;
 pub mod chat_views;
+pub mod local_models_page;
 pub mod overlays;
 pub mod overview_pane;
 pub mod pages;
@@ -16,7 +18,7 @@ pub mod state;
 pub use app_view::HermesAppView;
 pub use bridge::{AppCommand, GatewayUiUpdate, PendingAttachment};
 pub use state::{
-    ActiveOverlay, ActivePage, AppState, AttentionLevel, ChatMessage, ConnectionBanner,
-    MessageRole, OverviewItemFilter, RightPaneTab, SessionKey, SessionTab, UiPreferences,
-    compute_attention,
+    ActiveOverlay, ActivePage, AppState, AttentionLevel, CapabilitiesTab, ChatMessage,
+    ConnectionBanner, MessageRole, OverviewItemFilter, RightPaneTab, SessionKey, SessionTab,
+    SettingsTab, UiPreferences, compute_attention,
 };

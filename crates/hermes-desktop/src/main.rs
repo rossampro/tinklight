@@ -1539,6 +1539,568 @@ async fn run_gateway_supervisor(
                     fetch_skills(&cl, &http, &ep_slot, &profile, &tx).await;
                 });
             }
+            AppCommand::FetchMcpServers { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::McpNotice(
+                            "Error: MCP management requires a local gateway connection.".to_string(),
+                        ));
+                        return;
+                    };
+                    match http.get_json(&ep, Some(&profile), "/api/mcp/servers").await {
+                        Ok(val) => {
+                            let _ = tx.send(GatewayUiUpdate::McpServersData(val));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::McpNotice(format!(
+                                "Error loading MCP servers: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::ToggleMcpServer {
+                profile,
+                name,
+                enabled,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&name);
+                    match http
+                        .put_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/mcp/servers/{enc}/enabled"),
+                            json!({ "enabled": enabled }),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            let _ = tx.send(GatewayUiUpdate::McpNotice(format!(
+                                "{name} {}",
+                                if enabled { "enabled" } else { "disabled" }
+                            )));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::McpNotice(format!(
+                                "Error toggling {name}: {e}"
+                            )));
+                        }
+                    }
+                    if let Ok(val) = http.get_json(&ep, Some(&profile), "/api/mcp/servers").await {
+                        let _ = tx.send(GatewayUiUpdate::McpServersData(val));
+                    }
+                });
+            }
+            AppCommand::TestMcpServer {
+                profile,
+                name,
+                refresh,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&name);
+                    let suffix = if refresh { "?refresh=true" } else { "" };
+                    let res = http
+                        .request_json(
+                            &ep,
+                            Some(&profile),
+                            reqwest::Method::POST,
+                            &format!("/api/mcp/servers/{enc}/test{suffix}"),
+                            None,
+                        )
+                        .await
+                        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+                    let _ = tx.send(GatewayUiUpdate::McpTestResult { name, result: res });
+                });
+            }
+            AppCommand::AddMcpServer {
+                profile,
+                name,
+                command_or_url,
+                args,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::McpNotice(
+                            "Error: MCP management requires a local gateway connection.".to_string(),
+                        ));
+                        return;
+                    };
+                    let body = if command_or_url.starts_with("http://")
+                        || command_or_url.starts_with("https://")
+                    {
+                        json!({ "name": name, "url": command_or_url })
+                    } else {
+                        let arg_list: Vec<&str> = args.split_whitespace().collect();
+                        json!({ "name": name, "command": command_or_url, "args": arg_list })
+                    };
+                    match http
+                        .post_json(&ep, Some(&profile), "/api/mcp/servers", body)
+                        .await
+                    {
+                        Ok(_) => {
+                            let _ = tx.send(GatewayUiUpdate::McpNotice(format!("Added {name}.")));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::McpNotice(format!(
+                                "Error adding {name}: {e}"
+                            )));
+                        }
+                    }
+                    if let Ok(val) = http.get_json(&ep, Some(&profile), "/api/mcp/servers").await {
+                        let _ = tx.send(GatewayUiUpdate::McpServersData(val));
+                    }
+                });
+            }
+            AppCommand::DeleteMcpServer { profile, name } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&name);
+                    match http
+                        .delete_json(&ep, Some(&profile), &format!("/api/mcp/servers/{enc}"))
+                        .await
+                    {
+                        Ok(_) => {
+                            let _ = tx.send(GatewayUiUpdate::McpNotice(format!("Deleted {name}.")));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::McpNotice(format!(
+                                "Error deleting {name}: {e}"
+                            )));
+                        }
+                    }
+                    if let Ok(val) = http.get_json(&ep, Some(&profile), "/api/mcp/servers").await {
+                        let _ = tx.send(GatewayUiUpdate::McpServersData(val));
+                    }
+                });
+            }
+            AppCommand::FetchToolsets { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::ToolsetsNotice(
+                            "Error: toolsets require a local gateway connection.".to_string(),
+                        ));
+                        return;
+                    };
+                    match http
+                        .get_json(&ep, Some(&profile), "/api/tools/toolsets")
+                        .await
+                    {
+                        Ok(val) => {
+                            let _ = tx.send(GatewayUiUpdate::ToolsetsData(val));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::ToolsetsNotice(format!(
+                                "Error loading toolsets: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::ToggleToolset {
+                profile,
+                name,
+                enabled,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&name);
+                    match http
+                        .put_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/tools/toolsets/{enc}"),
+                            json!({ "enabled": enabled }),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            let _ = tx.send(GatewayUiUpdate::ToolsetsNotice(format!(
+                                "{name} {}",
+                                if enabled { "enabled" } else { "disabled" }
+                            )));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::ToolsetsNotice(format!(
+                                "Error toggling {name}: {e}"
+                            )));
+                        }
+                    }
+                    if let Ok(val) = http
+                        .get_json(&ep, Some(&profile), "/api/tools/toolsets")
+                        .await
+                    {
+                        let _ = tx.send(GatewayUiUpdate::ToolsetsData(val));
+                    }
+                });
+            }
+            AppCommand::FetchLocalModels { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_local_models_snapshot(&http, &ep_slot, &profile, &tx, None).await;
+                });
+            }
+            AppCommand::LocalServerAction { profile, action } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::LocalModelsNotice(
+                            "Local Models requires a local gateway connection.".to_string(),
+                        ));
+                        return;
+                    };
+                    let notice = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/local-models/server",
+                            json!({ "action": action }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!(
+                            "llama.cpp server {}.",
+                            if action == "stop" { "stopped" } else { "started" }
+                        ),
+                        Err(e) => format!("Failed to {action} llama.cpp server: {e}"),
+                    };
+                    fetch_local_models_snapshot(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::InstallLocalRuntime { profile, backend } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/local-models/runtime/install",
+                            json!({ "backend": backend }),
+                        )
+                        .await
+                    {
+                        Ok(_) => "Runtime install started.".to_string(),
+                        Err(e) => format!("Runtime install failed: {e}"),
+                    };
+                    fetch_local_models_snapshot(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::QuickstartLocalModels { profile, model_id } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/local-models/quickstart",
+                            json!({ "model_id": model_id }),
+                        )
+                        .await
+                    {
+                        Ok(_) => "Quickstart job started.".to_string(),
+                        Err(e) => format!("Quickstart failed: {e}"),
+                    };
+                    fetch_local_models_snapshot(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::DownloadLocalModel { profile, model_id } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/local-models/download",
+                            json!({ "model_id": model_id }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Download started for {model_id}."),
+                        Err(e) => format!("Download failed for {model_id}: {e}"),
+                    };
+                    fetch_local_models_snapshot(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::ControlLocalDownload {
+                profile,
+                job_id,
+                action,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let verb = if action == "resume" { "resume" } else { "pause" };
+                    let _ = http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/local-models/download/{verb}"),
+                            json!({ "job_id": job_id }),
+                        )
+                        .await;
+                    if let Ok(jobs) = http
+                        .get_json(&ep, Some(&profile), "/api/local-models/jobs")
+                        .await
+                    {
+                        let _ = tx.send(GatewayUiUpdate::LocalModelsJobs(jobs));
+                    }
+                });
+            }
+            AppCommand::ActivateLocalModel { profile, model_id } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/local-models/activate",
+                            json!({ "model_id": model_id }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Activating {model_id}…"),
+                        Err(e) => format!("Failed to activate {model_id}: {e}"),
+                    };
+                    fetch_local_models_snapshot(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::EjectLocalModel { profile, model_id } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/local-models/eject",
+                            json!({ "model_id": model_id }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Ejected {model_id}."),
+                        Err(e) => format!("Failed to eject {model_id}: {e}"),
+                    };
+                    fetch_local_models_snapshot(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::DeleteLocalModel { profile, model_id } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&model_id);
+                    let notice = match http
+                        .delete_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/local-models/models/{enc}"),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Deleted {model_id}."),
+                        Err(e) => format!("Failed to delete {model_id}: {e}"),
+                    };
+                    fetch_local_models_snapshot(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::SearchHfModels { profile, query } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let q = hermes_gateway::encode_uri_component(&query);
+                    match http
+                        .get_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/local-models/search?q={q}&limit=20"),
+                        )
+                        .await
+                    {
+                        Ok(val) => {
+                            let hits = val
+                                .get("hits")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            let _ = tx.send(GatewayUiUpdate::HfSearchResults { query, hits });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::LocalModelsNotice(format!(
+                                "HF search failed: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::ListHfRepoFiles { profile, repo } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let r = hermes_gateway::encode_uri_component(&repo);
+                    match http
+                        .get_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/local-models/search/files?repo={r}"),
+                        )
+                        .await
+                    {
+                        Ok(val) => {
+                            let files = val
+                                .get("files")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            let _ = tx.send(GatewayUiUpdate::HfRepoFiles { repo, files });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::LocalModelsNotice(format!(
+                                "Failed listing files for {repo}: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::DownloadBrowsedModel {
+                profile,
+                repo,
+                paths,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/local-models/download-browsed",
+                            json!({ "repo": repo, "paths": paths }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Download started from {repo}."),
+                        Err(e) => format!("Download failed: {e}"),
+                    };
+                    fetch_local_models_snapshot(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::SideloadLocalModel { profile, path } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/local-models/sideload",
+                            json!({ "path": path }),
+                        )
+                        .await
+                    {
+                        Ok(_) => "Model sideloaded.".to_string(),
+                        Err(e) => format!("Sideload failed: {e}"),
+                    };
+                    fetch_local_models_snapshot(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::PollLocalModelsJobs { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    if let Ok(jobs) = http
+                        .get_json(&ep, Some(&profile), "/api/local-models/jobs")
+                        .await
+                    {
+                        let _ = tx.send(GatewayUiUpdate::LocalModelsJobs(jobs));
+                    }
+                });
+            }
             AppCommand::ReloadSkills { profile } => {
                 let cl = client.clone();
                 let http = http_client.clone();
@@ -2772,6 +3334,42 @@ fn kanban_path(base: &str, board: &str) -> String {
 
 fn is_safe_cron_job_id(id: &str) -> bool {
     !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..")
+}
+
+async fn fetch_local_models_snapshot(
+    http: &GatewayHttpClient,
+    ep_slot: &Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
+    profile: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+    notice: Option<String>,
+) {
+    let Some(ep) = ep_slot.lock().await.clone() else {
+        let _ = ui_tx.send(GatewayUiUpdate::LocalModelsSnapshot {
+            status: None,
+            hardware: None,
+            catalog: None,
+            jobs: None,
+            notice: Some("Local Models requires a local gateway connection.".to_string()),
+        });
+        return;
+    };
+    let (status, hardware, catalog, jobs) = tokio::join!(
+        http.get_json(&ep, Some(profile), "/api/local-models/status"),
+        http.get_json(&ep, Some(profile), "/api/local-models/hardware"),
+        http.get_json(&ep, Some(profile), "/api/local-models/catalog"),
+        http.get_json(&ep, Some(profile), "/api/local-models/jobs"),
+    );
+    let err_notice = status
+        .as_ref()
+        .err()
+        .map(|e| format!("Error loading local models status: {e}"));
+    let _ = ui_tx.send(GatewayUiUpdate::LocalModelsSnapshot {
+        status: status.ok(),
+        hardware: hardware.ok(),
+        catalog: catalog.ok(),
+        jobs: jobs.ok(),
+        notice: notice.or(err_notice),
+    });
 }
 
 async fn refresh_cron(

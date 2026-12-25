@@ -103,7 +103,7 @@ impl TicketPurpose {
 /// Match `apps/desktop/electron/local-gateway.ts::nativeGrantPurpose`.
 pub fn native_grant_purpose(path: &str, method: &str) -> TicketPurpose {
     let verb = method.to_ascii_uppercase();
-    let trimmed = path.trim_end_matches('/');
+    let trimmed = path.split('?').next().unwrap_or(path).trim_end_matches('/');
     if verb == "POST" && trimmed == "/api/profiles" {
         return TicketPurpose::NativeProfileCreate;
     }

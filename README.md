@@ -26,11 +26,12 @@ Standalone Rust workspace with vendored `schemas/` and SIL OFL 1.1 fonts.
 
 ### Next Up — High-Value Parity Gaps
 
-- [ ] **Capabilities Hub**: MCP server manager (add/edit/probe/logs), per-agent Toolsets tab, Plugins tab (install/update/settings)
+- [x] **Capabilities Hub**: Skills + MCP server manager (add/probe/toggle/delete) + Toolsets tab + Plugins tab (toggle)
+- [x] **Local Models (`llama.cpp`)**: Settings → Local Models tab (hardware budget, runtime install/update, quickstart, Start/Stop server, staged/catalog models, HF GGUF search/download/pause/resume/activate/eject/delete/sideload)
 - [ ] **Chat & Composer UX**: Drag-and-drop file/image overlay, `@file:`/`@folder:`/`@url:` inline reference autocomplete, floating scroll-to-bottom button, Up/Down prompt history recall, `Esc` to interrupt live turn, inline `delegate_task` status card
 - [ ] **Sidebar Organization**: Nested `/branch` tree grouping under parent chats, session pinning, archived chats view
 - [ ] **Routines Depth**: Edit existing routines, delivery target picker (local/messaging), per-routine run history viewer
-- [ ] **Settings Depth**: Approval/safety policies, fallback & delegation routing models, custom endpoints, env vars editor, local models manager, backup & session import
+- [ ] **Settings Depth**: Approval/safety policies, fallback & delegation routing models, custom endpoints, env vars editor, backup & session import
 
 ### Later — Secondary Electron Features
 
@@ -48,7 +49,7 @@ Standalone Rust workspace with vendored `schemas/` and SIL OFL 1.1 fonts.
 - [ ] Bound in-memory `transcripts` / `remote_images` caches and rotate `desktop.log`
 - [ ] Move blocking `git_*` off UI thread and cache `CredReadW` lookups off `render_connections`
 - [ ] Sync `terminal_styled` on Clear/Restart + `CREATE_NO_WINDOW` in `pty.rs::pick_shell`
-- [ ] URL-encode HTTP query params and strip `?query` before `native_grant_purpose`
+- [x] URL-encode HTTP query params and strip `?query` before `native_grant_purpose`
 - [ ] Prune dead code & unused dependencies (`tracing`, `notify`, dead commands)
 - [ ] Split `crates/hermes-desktop/src/main.rs` into `main.rs` / `supervisor.rs` / `rpc_actions.rs`
 

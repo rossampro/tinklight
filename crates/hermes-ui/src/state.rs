@@ -130,6 +130,22 @@ pub enum OverviewItemFilter {
     Links,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    LocalModels,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CapabilitiesTab {
+    #[default]
+    Skills,
+    Mcp,
+    Toolsets,
+    Plugins,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -713,6 +729,21 @@ pub struct AppState {
     pub skills_data: Option<Value>,
     pub skills_notice: Option<String>,
     pub skills_filter: String,
+    pub capabilities_tab: CapabilitiesTab,
+    pub mcp_data: Option<Value>,
+    pub mcp_test_results: HashMap<String, Value>,
+    pub mcp_notice: Option<String>,
+    pub toolsets_data: Option<Value>,
+    pub toolsets_notice: Option<String>,
+    pub settings_tab: SettingsTab,
+    pub local_models_status: Option<Value>,
+    pub local_models_hardware: Option<Value>,
+    pub local_models_catalog: Option<Value>,
+    pub local_models_jobs: Option<Value>,
+    pub local_models_notice: Option<String>,
+    pub hf_search_hits: Vec<Value>,
+    pub hf_selected_repo: Option<String>,
+    pub hf_repo_files: Vec<Value>,
     pub messaging_data: Option<Value>,
     pub pairing_data: Option<Value>,
     pub messaging_notice: Option<String>,
@@ -836,6 +867,21 @@ impl AppState {
             skills_data: None,
             skills_notice: None,
             skills_filter: String::new(),
+            capabilities_tab: CapabilitiesTab::Skills,
+            mcp_data: None,
+            mcp_test_results: HashMap::new(),
+            mcp_notice: None,
+            toolsets_data: None,
+            toolsets_notice: None,
+            settings_tab: SettingsTab::General,
+            local_models_status: None,
+            local_models_hardware: None,
+            local_models_catalog: None,
+            local_models_jobs: None,
+            local_models_notice: None,
+            hf_search_hits: Vec::new(),
+            hf_selected_repo: None,
+            hf_repo_files: Vec::new(),
             messaging_data: None,
             pairing_data: None,
             messaging_notice: None,

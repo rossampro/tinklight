@@ -196,28 +196,97 @@ fn render_settings(
     let logs = hermes_host::recent_logs();
     let tail_logs = logs.iter().rev().take(12).cloned().collect::<Vec<_>>();
 
-    div()
+    let root = div()
         .flex()
         .flex_col()
         .gap(px(20.0))
         .child(page_header(
             "SETTINGS",
-            "Appearance, account status, and runtime diagnostics.",
+            "Appearance, account status, local llama.cpp server, and diagnostics.",
             p,
         ))
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_size(px(TYPE_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Color mode"),
-                )
-                .child(mode_cards),
-        )
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .pb(px(6.0))
+                .border_b_1()
+                .border_color(to_hsla(p.stroke_divider))
+                .children(
+                    [
+                        (crate::state::SettingsTab::General, "General"),
+                        (
+                            crate::state::SettingsTab::LocalModels,
+                            "Local Models (llama.cpp)",
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(tab, label)| {
+                        let active = view.state.settings_tab == tab;
+                        div()
+                            .id(SharedString::from(format!("settings-tab-{label}")))
+                            .cursor_pointer()
+                            .px(px(12.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(if active {
+                                p.surface_brand_selected
+                            } else {
+                                p.surface_keycap
+                            }))
+                            .border_1()
+                            .border_color(to_hsla(if active {
+                                p.stroke_brand
+                            } else {
+                                p.stroke_hairline
+                            }))
+                            .text_size(px(TYPE_META))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(to_hsla(if active {
+                                p.text_brand
+                            } else {
+                                p.text_secondary
+                            }))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.state.settings_tab = tab;
+                                if tab == crate::state::SettingsTab::LocalModels {
+                                    let _ = this.cmd_tx.send(AppCommand::FetchLocalModels {
+                                        profile: this.state.active_profile.clone(),
+                                    });
+                                }
+                                cx.notify();
+                            }))
+                            .child(label)
+                    }),
+                ),
+        );
+
+    if view.state.settings_tab == crate::state::SettingsTab::LocalModels {
+        return root.child(crate::local_models_page::render_local_models_tab(
+            view, window, cx,
+        ));
+    }
+
+    root.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .text_size(px(TYPE_BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Color mode"),
+            )
+            .child(mode_cards),
+    )
         .child(
             div()
                 .flex()
@@ -1892,10 +1961,30 @@ fn render_skills(
         .flex_col()
         .gap(px(14.0))
         .child(page_header(
-            "SKILLS",
-            "Installed skills and capabilities on the active profile.",
+            "CAPABILITIES",
+            "Skills, MCP servers, toolsets, and plugins on the active profile.",
             p,
         ))
+        .child(crate::capabilities_page::render_capabilities_tab_bar(view, cx));
+
+    match view.state.capabilities_tab {
+        crate::state::CapabilitiesTab::Mcp => {
+            return root.child(crate::capabilities_page::render_mcp_tab(view, window, cx));
+        }
+        crate::state::CapabilitiesTab::Toolsets => {
+            return root.child(crate::capabilities_page::render_toolsets_or_plugins_tab(
+                view, false, cx,
+            ));
+        }
+        crate::state::CapabilitiesTab::Plugins => {
+            return root.child(crate::capabilities_page::render_toolsets_or_plugins_tab(
+                view, true, cx,
+            ));
+        }
+        crate::state::CapabilitiesTab::Skills => {}
+    }
+
+    root = root
         .child(
             div()
                 .flex()

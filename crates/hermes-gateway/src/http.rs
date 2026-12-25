@@ -16,6 +16,19 @@ pub enum GatewayHttpError {
     Status { status: u16, body: String },
 }
 
+/// Percent-encode a single URI component (leaves `A-Za-z0-9-_.~` unescaped).
+pub fn encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 pub struct GatewayHttpClient {
     http: Client,
     tickets: Arc<TicketBridge>,
@@ -45,7 +58,7 @@ impl GatewayHttpClient {
             && !url.contains("profile=")
         {
             let sep = if url.contains('?') { '&' } else { '?' };
-            url.push_str(&format!("{sep}profile={p}"));
+            url.push_str(&format!("{sep}profile={}", encode_uri_component(p)));
         }
         let routed = routed_endpoint(endpoint, profile.unwrap_or("default"))?;
         let purpose = native_grant_purpose(path, method.as_str());
@@ -121,5 +134,28 @@ impl GatewayHttpClient {
     ) -> Result<Value, GatewayHttpError> {
         self.request_json(endpoint, profile, Method::DELETE, path, None)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tickets::TicketPurpose;
+
+    #[test]
+    fn encode_uri_component_and_query_stripping() {
+        assert_eq!(
+            encode_uri_component("foo/bar baz+1?x=2"),
+            "foo%2Fbar%20baz%2B1%3Fx%3D2"
+        );
+        assert_eq!(encode_uri_component("safe_id-1.0~a"), "safe_id-1.0~a");
+        assert_eq!(
+            native_grant_purpose("/api/profiles?foo=1", "POST"),
+            TicketPurpose::NativeProfileCreate
+        );
+        assert_eq!(
+            native_grant_purpose("/api/profiles/alice?x=y", "PATCH"),
+            TicketPurpose::NativeProfileRegistry
+        );
     }
 }

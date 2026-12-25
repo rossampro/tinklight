@@ -11,7 +11,7 @@ pub use ensure::{
     EnsureError, assert_local_gateway_endpoint, ensure_local_gateway, find_hermes_binary,
     parse_gateway_ensure_output,
 };
-pub use http::{GatewayHttpClient, GatewayHttpError};
+pub use http::{GatewayHttpClient, GatewayHttpError, encode_uri_component};
 pub use ssh_tunnel::{SshTunnelGuard, build_ssh_args};
 pub use tickets::{
     Ticket, TicketBridge, TicketError, TicketPurpose, native_grant_purpose, routed_endpoint,

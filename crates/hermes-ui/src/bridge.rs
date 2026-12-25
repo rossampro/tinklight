@@ -185,6 +185,95 @@ pub enum AppCommand {
         path: Option<String>,
         enabled: bool,
     },
+    // Capabilities Hub (MCP + Toolsets/Plugins)
+    FetchMcpServers {
+        profile: String,
+    },
+    ToggleMcpServer {
+        profile: String,
+        name: String,
+        enabled: bool,
+    },
+    TestMcpServer {
+        profile: String,
+        name: String,
+        refresh: bool,
+    },
+    AddMcpServer {
+        profile: String,
+        name: String,
+        command_or_url: String,
+        args: String,
+    },
+    DeleteMcpServer {
+        profile: String,
+        name: String,
+    },
+    FetchToolsets {
+        profile: String,
+    },
+    ToggleToolset {
+        profile: String,
+        name: String,
+        enabled: bool,
+    },
+    // Local Models & llama.cpp server
+    FetchLocalModels {
+        profile: String,
+    },
+    LocalServerAction {
+        profile: String,
+        action: String,
+    },
+    InstallLocalRuntime {
+        profile: String,
+        backend: Option<String>,
+    },
+    QuickstartLocalModels {
+        profile: String,
+        model_id: Option<String>,
+    },
+    DownloadLocalModel {
+        profile: String,
+        model_id: String,
+    },
+    ControlLocalDownload {
+        profile: String,
+        job_id: String,
+        action: String,
+    },
+    ActivateLocalModel {
+        profile: String,
+        model_id: String,
+    },
+    EjectLocalModel {
+        profile: String,
+        model_id: String,
+    },
+    DeleteLocalModel {
+        profile: String,
+        model_id: String,
+    },
+    SearchHfModels {
+        profile: String,
+        query: String,
+    },
+    ListHfRepoFiles {
+        profile: String,
+        repo: String,
+    },
+    DownloadBrowsedModel {
+        profile: String,
+        repo: String,
+        paths: Vec<String>,
+    },
+    SideloadLocalModel {
+        profile: String,
+        path: String,
+    },
+    PollLocalModelsJobs {
+        profile: String,
+    },
     FetchMessaging {
         profile: String,
     },
@@ -368,6 +457,31 @@ pub enum GatewayUiUpdate {
     CronData(Value),
     SkillsData(Value),
     SkillsNotice(String),
+    McpServersData(Value),
+    McpTestResult {
+        name: String,
+        result: Value,
+    },
+    McpNotice(String),
+    ToolsetsData(Value),
+    ToolsetsNotice(String),
+    LocalModelsSnapshot {
+        status: Option<Value>,
+        hardware: Option<Value>,
+        catalog: Option<Value>,
+        jobs: Option<Value>,
+        notice: Option<String>,
+    },
+    LocalModelsJobs(Value),
+    LocalModelsNotice(String),
+    HfSearchResults {
+        query: String,
+        hits: Vec<Value>,
+    },
+    HfRepoFiles {
+        repo: String,
+        files: Vec<Value>,
+    },
     MessagingData(Value),
     PairingData(Value),
     MessagingNotice(String),

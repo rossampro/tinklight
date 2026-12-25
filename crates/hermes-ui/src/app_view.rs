@@ -62,12 +62,18 @@ pub struct HermesAppView {
     pub steering_subagent_id: Option<String>,
     pub rename_input: Entity<TextInput>,
     pub select_msg_input: Entity<TextInput>,
+    pub hf_search_input: Entity<TextInput>,
+    pub sideload_path_input: Entity<TextInput>,
+    pub mcp_name_input: Entity<TextInput>,
+    pub mcp_target_input: Entity<TextInput>,
+    pub mcp_args_input: Entity<TextInput>,
     pub terminal_focus: FocusHandle,
     pub pty: NativePtyManager,
     pub webview: Option<EmbeddedWebView>,
     pub cmd_tx: UnboundedSender<AppCommand>,
     pub main_hwnd: isize,
     pub resizing_right_sidebar: bool,
+    local_jobs_polling: bool,
     pty_polling: bool,
     composer_dragging: bool,
     last_viewport: Option<(u32, u32, bool)>,
@@ -108,6 +114,15 @@ impl HermesAppView {
         let provider_key_input = cx.new(|cx| TextInput::new(cx, "Paste API key (sk-…)", false, true));
         let subagent_steer_input = cx.new(|cx| TextInput::new(cx, "Steer sub-agent…", false, false));
         let rename_input = cx.new(|cx| TextInput::new(cx, "Session name…", false, false));
+        let hf_search_input =
+            cx.new(|cx| TextInput::new(cx, "Search Hugging Face GGUF models…", false, false));
+        let sideload_path_input =
+            cx.new(|cx| TextInput::new(cx, "Local .gguf path to sideload…", false, false));
+        let mcp_name_input = cx.new(|cx| TextInput::new(cx, "Server name…", false, false));
+        let mcp_target_input =
+            cx.new(|cx| TextInput::new(cx, "Command or https:// URL…", false, false));
+        let mcp_args_input =
+            cx.new(|cx| TextInput::new(cx, "Optional args (space-separated)…", false, false));
         let select_msg_input = cx.new(|cx| {
             let mut inp = TextInput::new(cx, "", true, false);
             inp.read_only = true;
@@ -409,12 +424,18 @@ impl HermesAppView {
             steering_subagent_id: None,
             rename_input,
             select_msg_input,
+            hf_search_input,
+            sideload_path_input,
+            mcp_name_input,
+            mcp_target_input,
+            mcp_args_input,
             terminal_focus,
             pty: NativePtyManager::new(),
             webview: None,
             cmd_tx,
             main_hwnd: 0,
             resizing_right_sidebar: false,
+            local_jobs_polling: false,
             pty_polling: false,
             composer_dragging: false,
             last_viewport: None,
@@ -788,6 +809,65 @@ impl HermesAppView {
             }
             GatewayUiUpdate::SkillsData(v) => self.state.skills_data = Some(v),
             GatewayUiUpdate::SkillsNotice(msg) => self.state.skills_notice = Some(msg),
+            GatewayUiUpdate::McpServersData(v) => self.state.mcp_data = Some(v),
+            GatewayUiUpdate::McpTestResult { name, result } => {
+                self.state.mcp_test_results.insert(name, result);
+            }
+            GatewayUiUpdate::McpNotice(msg) => self.state.mcp_notice = Some(msg),
+            GatewayUiUpdate::ToolsetsData(v) => self.state.toolsets_data = Some(v),
+            GatewayUiUpdate::ToolsetsNotice(msg) => self.state.toolsets_notice = Some(msg),
+            GatewayUiUpdate::LocalModelsSnapshot {
+                status,
+                hardware,
+                catalog,
+                jobs,
+                notice,
+            } => {
+                if status.is_some() {
+                    self.state.local_models_status = status;
+                }
+                if hardware.is_some() {
+                    self.state.local_models_hardware = hardware;
+                }
+                if catalog.is_some() {
+                    self.state.local_models_catalog = catalog;
+                }
+                if let Some(j) = jobs {
+                    self.state.local_models_jobs = Some(j);
+                }
+                if notice.is_some() {
+                    self.state.local_models_notice = notice;
+                }
+                if crate::local_models_page::has_active_local_jobs(
+                    self.state.local_models_jobs.as_ref(),
+                ) {
+                    self.start_local_jobs_poll(cx);
+                }
+            }
+            GatewayUiUpdate::LocalModelsJobs(j) => {
+                let was_active = crate::local_models_page::has_active_local_jobs(
+                    self.state.local_models_jobs.as_ref(),
+                );
+                let now_active = crate::local_models_page::has_active_local_jobs(Some(&j));
+                self.state.local_models_jobs = Some(j);
+                if now_active {
+                    self.start_local_jobs_poll(cx);
+                } else if was_active {
+                    let _ = self.cmd_tx.send(AppCommand::FetchLocalModels {
+                        profile: self.state.active_profile.clone(),
+                    });
+                }
+            }
+            GatewayUiUpdate::LocalModelsNotice(msg) => {
+                self.state.local_models_notice = Some(msg);
+            }
+            GatewayUiUpdate::HfSearchResults { query: _, hits } => {
+                self.state.hf_search_hits = hits;
+            }
+            GatewayUiUpdate::HfRepoFiles { repo, files } => {
+                self.state.hf_selected_repo = Some(repo);
+                self.state.hf_repo_files = files;
+            }
             GatewayUiUpdate::MessagingData(v) => self.state.messaging_data = Some(v),
             GatewayUiUpdate::PairingData(v) => self.state.pairing_data = Some(v),
             GatewayUiUpdate::MessagingNotice(msg) => self.state.messaging_notice = Some(msg),
@@ -960,11 +1040,24 @@ impl HermesAppView {
             ActivePage::Routines => {
                 let _ = self.cmd_tx.send(AppCommand::FetchCron);
             }
-            ActivePage::Skills => {
-                let _ = self.cmd_tx.send(AppCommand::FetchSkills {
-                    profile: self.state.active_profile.clone(),
-                });
-            }
+            ActivePage::Skills => match self.state.capabilities_tab {
+                crate::state::CapabilitiesTab::Skills => {
+                    let _ = self.cmd_tx.send(AppCommand::FetchSkills {
+                        profile: self.state.active_profile.clone(),
+                    });
+                }
+                crate::state::CapabilitiesTab::Mcp => {
+                    let _ = self.cmd_tx.send(AppCommand::FetchMcpServers {
+                        profile: self.state.active_profile.clone(),
+                    });
+                }
+                crate::state::CapabilitiesTab::Toolsets
+                | crate::state::CapabilitiesTab::Plugins => {
+                    let _ = self.cmd_tx.send(AppCommand::FetchToolsets {
+                        profile: self.state.active_profile.clone(),
+                    });
+                }
+            },
             ActivePage::Messaging => {
                 let _ = self.cmd_tx.send(AppCommand::FetchMessaging {
                     profile: self.state.active_profile.clone(),
@@ -972,6 +1065,11 @@ impl HermesAppView {
             }
             ActivePage::Settings => {
                 let _ = self.cmd_tx.send(AppCommand::FetchAccountStatus);
+                if self.state.settings_tab == crate::state::SettingsTab::LocalModels {
+                    let _ = self.cmd_tx.send(AppCommand::FetchLocalModels {
+                        profile: self.state.active_profile.clone(),
+                    });
+                }
             }
             _ => {}
         }
@@ -1043,6 +1141,43 @@ impl HermesAppView {
         let cols = (usable_w / 7.3).floor().clamp(24.0, 240.0) as u16;
         let rows = (usable_h / 17.0).floor().clamp(6.0, 120.0) as u16;
         self.pty.resize(cols, rows);
+    }
+
+    fn start_local_jobs_poll(&mut self, cx: &mut Context<Self>) {
+        if self.local_jobs_polling {
+            return;
+        }
+        self.local_jobs_polling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(2))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, _cx| {
+                        let active = crate::local_models_page::has_active_local_jobs(
+                            view.state.local_models_jobs.as_ref(),
+                        );
+                        if active
+                            && view.state.active_page == ActivePage::Settings
+                            && view.state.settings_tab == crate::state::SettingsTab::LocalModels
+                        {
+                            let _ = view.cmd_tx.send(AppCommand::PollLocalModelsJobs {
+                                profile: view.state.active_profile.clone(),
+                            });
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    let _ = this.update(cx, |view, _| view.local_jobs_polling = false);
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn start_pty_poll(&mut self, cx: &mut Context<Self>) {
