@@ -8,6 +8,7 @@ use hermes_theme::to_hsla;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortalIcon {
     Chat,
+    Inbox,
     Agents,
     Groups,
     Board,
@@ -32,6 +33,7 @@ pub enum PortalIcon {
 impl PortalIcon {
     pub const ALL: &'static [PortalIcon] = &[
         Self::Chat,
+        Self::Inbox,
         Self::Agents,
         Self::Groups,
         Self::Board,
@@ -57,6 +59,8 @@ impl PortalIcon {
         match self {
             // Pixel speech bubble with bottom-left tail and two inner message lines.
             Self::Chat => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="2" fill="#ffffff"/><rect x="2" y="6" width="2" height="14" fill="#ffffff"/><rect x="20" y="6" width="2" height="10" fill="#ffffff"/><rect x="8" y="16" width="12" height="2" fill="#ffffff"/><rect x="6" y="18" width="2" height="2" fill="#ffffff"/><rect x="4" y="20" width="2" height="2" fill="#ffffff"/><rect x="2" y="20" width="2" height="2" fill="#ffffff"/><rect x="6" y="8" width="12" height="2" fill="#ffffff"/><rect x="6" y="12" width="8" height="2" fill="#ffffff"/></svg>"##,
+            // Pixel inbox tray.
+            Self::Inbox => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="2" fill="#ffffff"/><rect x="2" y="6" width="2" height="12" fill="#ffffff"/><rect x="20" y="6" width="2" height="12" fill="#ffffff"/><rect x="2" y="18" width="20" height="2" fill="#ffffff"/><rect x="4" y="12" width="5" height="2" fill="#ffffff"/><rect x="15" y="12" width="5" height="2" fill="#ffffff"/><rect x="9" y="14" width="6" height="2" fill="#ffffff"/></svg>"##,
             // Exact geometry from apps/desktop/src/assets/figma-rail-robot.svg (rail robot 906:19430).
             Self::Agents => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect x="2.5" y="3.5" width="7" height="1" fill="#ffffff"/><rect x="2.5" y="9.5" width="7" height="1" fill="#ffffff"/><rect x="1.5" y="4.5" width="1" height="5" fill="#ffffff"/><rect x="9.5" y="4.5" width="1" height="5" fill="#ffffff"/><rect x="0.5" y="6.5" width="1" height="1" fill="#ffffff"/><rect x="10.5" y="6.5" width="1" height="1" fill="#ffffff"/><rect x="5.5" y="2.5" width="1" height="1" fill="#ffffff"/><rect x="3.5" y="1.5" width="2" height="1" fill="#ffffff"/><rect x="4" y="6" width="1" height="2" fill="#ffffff"/><rect x="7" y="6" width="1" height="2" fill="#ffffff"/></svg>"##,
             // Two-user pixel silhouette.

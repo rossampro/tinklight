@@ -58,6 +58,7 @@ pub enum AttentionLevel {
 pub enum ActivePage {
     #[default]
     Chat,
+    Inbox,
     Agents,
     Groups,
     Board,
@@ -72,6 +73,7 @@ pub enum ActivePage {
 impl ActivePage {
     pub const ALL: &'static [ActivePage] = &[
         Self::Chat,
+        Self::Inbox,
         Self::Agents,
         Self::Groups,
         Self::Board,
@@ -86,6 +88,7 @@ impl ActivePage {
     pub fn label(self) -> &'static str {
         match self {
             Self::Chat => "Chat",
+            Self::Inbox => "Inbox",
             Self::Agents => "Agents",
             Self::Groups => "Groups",
             Self::Board => "Board",
@@ -146,6 +149,14 @@ pub enum LibraryFilter {
     Artifacts,
     Files,
     Links,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OpsTab {
+    #[default]
+    Inbox,
+    Webhooks,
+    CommandCenter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -749,6 +760,21 @@ pub struct AppState {
     pub overview_item_filter: OverviewItemFilter,
     pub library_filter: LibraryFilter,
     pub library_search: String,
+    pub ops_tab: OpsTab,
+    pub ops_notice: Option<String>,
+    pub inbox_items: Vec<Value>,
+    pub inbox_unread_count: u64,
+    pub inbox_available: bool,
+    pub inbox_error: Option<String>,
+    pub webhooks_data: Option<Value>,
+    pub webhook_created_secret: Option<(String, String)>,
+    pub cc_status: Option<Value>,
+    pub cc_analytics: Option<Value>,
+    pub cc_days: u32,
+    pub cc_empty_count: Option<u64>,
+    pub cc_log_file: String,
+    pub cc_log_level: String,
+    pub cc_logs: Vec<String>,
     pub right_panel_by_session: HashMap<String, bool>,
     pub workspace_root: PathBuf,
     pub fs_expanded: HashSet<PathBuf>,
@@ -915,6 +941,21 @@ impl AppState {
             overview_item_filter: OverviewItemFilter::All,
             library_filter: LibraryFilter::All,
             library_search: String::new(),
+            ops_tab: OpsTab::Inbox,
+            ops_notice: None,
+            inbox_items: Vec::new(),
+            inbox_unread_count: 0,
+            inbox_available: true,
+            inbox_error: None,
+            webhooks_data: None,
+            webhook_created_secret: None,
+            cc_status: None,
+            cc_analytics: None,
+            cc_days: 30,
+            cc_empty_count: None,
+            cc_log_file: "desktop".to_string(),
+            cc_log_level: "ALL".to_string(),
+            cc_logs: Vec::new(),
             right_panel_by_session: HashMap::new(),
             workspace_root,
             fs_expanded: HashSet::new(),
@@ -1092,6 +1133,14 @@ impl AppState {
         self.group_driver_status.clear();
         self.kanban_board = None;
         self.kanban_boards.clear();
+        self.inbox_items.clear();
+        self.inbox_unread_count = 0;
+        self.webhooks_data = None;
+        self.webhook_created_secret = None;
+        self.cc_status = None;
+        self.cc_analytics = None;
+        self.cc_empty_count = None;
+        self.cc_logs.clear();
     }
 
     pub fn rebuild_fs_entries(&mut self) {

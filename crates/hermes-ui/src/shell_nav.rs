@@ -10,6 +10,7 @@ use crate::state::{ActivePage, ConnectionBanner};
 
 const PRIMARY_PAGES: &[(ActivePage, PortalIcon)] = &[
     (ActivePage::Chat, PortalIcon::Chat),
+    (ActivePage::Inbox, PortalIcon::Inbox),
     (ActivePage::Agents, PortalIcon::Agents),
     (ActivePage::Groups, PortalIcon::Groups),
     (ActivePage::Board, PortalIcon::Board),

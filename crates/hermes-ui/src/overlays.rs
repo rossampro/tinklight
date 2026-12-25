@@ -143,6 +143,7 @@ pub enum PaletteCmd {
     SetAccent(PortalAccent),
     SetDensity(SidebarStyle),
     OpenPage(crate::state::ActivePage),
+    OpenOpsTab(crate::state::OpsTab),
     Reconnect,
     OpenLogs,
     ToggleTimestamps,
@@ -177,6 +178,14 @@ pub fn palette_items() -> Vec<(String, PaletteCmd)> {
         ),
         ("Reconnect gateway".to_string(), PaletteCmd::Reconnect),
         ("Open logs folder".to_string(), PaletteCmd::OpenLogs),
+        (
+            "Open Webhooks".to_string(),
+            PaletteCmd::OpenOpsTab(crate::state::OpsTab::Webhooks),
+        ),
+        (
+            "Open Command Center".to_string(),
+            PaletteCmd::OpenOpsTab(crate::state::OpsTab::CommandCenter),
+        ),
     ];
     for &pg in crate::state::ActivePage::ALL {
         items.push((format!("Go to: {}", pg.label()), PaletteCmd::OpenPage(pg)));

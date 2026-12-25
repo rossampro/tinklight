@@ -78,6 +78,10 @@ pub struct HermesAppView {
     pub ep_key_input: Entity<TextInput>,
     pub split_composer_input: Entity<TextInput>,
     pub library_search_input: Entity<TextInput>,
+    pub wh_name_input: Entity<TextInput>,
+    pub wh_events_input: Entity<TextInput>,
+    pub wh_prompt_input: Entity<TextInput>,
+    pub wh_deliver_input: Entity<TextInput>,
     pub terminal_focus: FocusHandle,
     pub pty: NativePtyManager,
     pub webview: Option<EmbeddedWebView>,
@@ -151,6 +155,12 @@ impl HermesAppView {
             cx.new(|cx| TextInput::new(cx, "Message split chat…", true, false));
         let library_search_input =
             cx.new(|cx| TextInput::new(cx, "Filter library…", false, false));
+        let wh_name_input = cx.new(|cx| TextInput::new(cx, "Hook slug (e.g. gh-pr)", false, false));
+        let wh_events_input =
+            cx.new(|cx| TextInput::new(cx, "Events (comma-sep, optional)", false, false));
+        let wh_prompt_input =
+            cx.new(|cx| TextInput::new(cx, "Prompt template…", false, false));
+        let wh_deliver_input = cx.new(|cx| TextInput::new(cx, "log / discord / …", false, false));
         cx.subscribe(&library_search_input, |this, _, action: &TextInputAction, cx| {
             if let TextInputAction::Changed(q) = action {
                 this.state.library_search = q.clone();
@@ -555,6 +565,10 @@ impl HermesAppView {
             ep_key_input,
             split_composer_input,
             library_search_input,
+            wh_name_input,
+            wh_events_input,
+            wh_prompt_input,
+            wh_deliver_input,
             terminal_focus,
             pty: NativePtyManager::new(),
             webview: None,
@@ -1094,6 +1108,43 @@ impl HermesAppView {
             GatewayUiUpdate::BackupTransferNotice(msg) => {
                 self.state.backup_notice = Some(msg);
             }
+            GatewayUiUpdate::InboxData {
+                items,
+                unread_count,
+                available,
+                error,
+            } => {
+                self.state.inbox_items = items;
+                self.state.inbox_unread_count = unread_count;
+                self.state.inbox_available = available;
+                self.state.inbox_error = error;
+            }
+            GatewayUiUpdate::WebhooksData(data) => {
+                self.state.webhooks_data = Some(data);
+            }
+            GatewayUiUpdate::WebhookCreatedSecret { name, secret } => {
+                self.state.webhook_created_secret = Some((name, secret));
+            }
+            GatewayUiUpdate::CommandCenterData {
+                status,
+                analytics,
+                empty_count,
+                logs,
+            } => {
+                if let Some(s) = status {
+                    self.state.cc_status = Some(s);
+                }
+                if let Some(a) = analytics {
+                    self.state.cc_analytics = Some(a);
+                }
+                if let Some(c) = empty_count {
+                    self.state.cc_empty_count = Some(c);
+                }
+                self.state.cc_logs = logs;
+            }
+            GatewayUiUpdate::OpsNotice(msg) => {
+                self.state.ops_notice = Some(msg);
+            }
             GatewayUiUpdate::GroupsCaps(caps) => {
                 self.state.groups_caps = Some(caps);
             }
@@ -1309,6 +1360,25 @@ impl HermesAppView {
             .update(cx, |inp, cx| inp.set_text(next, cx));
     }
 
+    pub fn fetch_active_ops_tab(&self) {
+        let profile = self.state.active_profile.clone();
+        match self.state.ops_tab {
+            crate::state::OpsTab::Inbox => {
+                let _ = self.cmd_tx.send(AppCommand::FetchInbox { profile });
+            }
+            crate::state::OpsTab::Webhooks => {
+                let _ = self.cmd_tx.send(AppCommand::FetchWebhooks { profile });
+            }
+            crate::state::OpsTab::CommandCenter => {
+                let _ = self.cmd_tx.send(AppCommand::FetchCommandCenter {
+                    profile,
+                    days: self.state.cc_days,
+                    log_file: self.state.cc_log_file.clone(),
+                });
+            }
+        }
+    }
+
     pub fn open_page(&mut self, page: ActivePage, window: &mut Window, cx: &mut Context<Self>) {
         self.state.active_page = page;
         match page {
@@ -1376,6 +1446,9 @@ impl HermesAppView {
                 for t in urls {
                     self.queue_remote_images_for_text(&t);
                 }
+            }
+            ActivePage::Inbox => {
+                self.fetch_active_ops_tab();
             }
             _ => {}
         }
@@ -2411,6 +2484,14 @@ impl HermesAppView {
                 self.open_page(pg, window, cx);
                 return;
             }
+            PaletteCmd::OpenOpsTab(tab) => {
+                self.close_overlay(window, cx);
+                self.state.ops_tab = tab;
+                self.state.active_page = ActivePage::Inbox;
+                self.fetch_active_ops_tab();
+                cx.notify();
+                return;
+            }
             other => self.apply_palette_cmd_no_win(other, cx),
         }
         self.close_overlay(window, cx);
@@ -2432,6 +2513,11 @@ impl HermesAppView {
             PaletteCmd::SetAccent(ac) => self.state.set_accent(ac),
             PaletteCmd::SetDensity(st) => self.state.set_sidebar_style(st),
             PaletteCmd::OpenPage(pg) => self.state.active_page = pg,
+            PaletteCmd::OpenOpsTab(tab) => {
+                self.state.ops_tab = tab;
+                self.state.active_page = ActivePage::Inbox;
+                self.fetch_active_ops_tab();
+            }
             PaletteCmd::Reconnect => self.request_reconnect(cx),
             PaletteCmd::OpenLogs => {
                 let _ = hermes_host::open_logs_dir();

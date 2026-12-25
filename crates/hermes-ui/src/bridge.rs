@@ -349,6 +349,53 @@ pub enum AppCommand {
     PackProfileBackup {
         profile: String,
     },
+    // Inbox, Webhooks, Command Center
+    FetchInbox {
+        profile: String,
+    },
+    MarkInboxRead {
+        profile: String,
+        session_id: String,
+        unread: bool,
+    },
+    FetchWebhooks {
+        profile: String,
+    },
+    EnableWebhooks {
+        profile: String,
+    },
+    CreateWebhook {
+        profile: String,
+        name: String,
+        events: Vec<String>,
+        prompt: String,
+        deliver: String,
+    },
+    ToggleWebhook {
+        profile: String,
+        name: String,
+        enabled: bool,
+    },
+    DeleteWebhook {
+        profile: String,
+        name: String,
+    },
+    FetchCommandCenter {
+        profile: String,
+        days: u32,
+        log_file: String,
+    },
+    RestartGateway {
+        profile: String,
+    },
+    DeleteEmptySessions {
+        profile: String,
+    },
+    PruneOldSessions {
+        profile: String,
+        older_than_days: u32,
+        dry_run: bool,
+    },
     FetchMessaging {
         profile: String,
     },
@@ -591,6 +638,24 @@ pub enum GatewayUiUpdate {
     },
     CustomEndpointValidation(String),
     BackupTransferNotice(String),
+    InboxData {
+        items: Vec<Value>,
+        unread_count: u64,
+        available: bool,
+        error: Option<String>,
+    },
+    WebhooksData(Value),
+    WebhookCreatedSecret {
+        name: String,
+        secret: String,
+    },
+    CommandCenterData {
+        status: Option<Value>,
+        analytics: Option<Value>,
+        empty_count: Option<u64>,
+        logs: Vec<String>,
+    },
+    OpsNotice(String),
     ErrorNotice {
         session_id: Option<String>,
         message: String,
