@@ -69,7 +69,7 @@ pub(crate) fn parse_local_jobs(val: &Value) -> Vec<LocalJobRow> {
                 .or_else(|| {
                     let done = obj.get("downloaded_bytes").and_then(Value::as_f64)?;
                     let total = obj.get("total_bytes").and_then(Value::as_f64)?;
-                    (total > 0.0).then(|| (done / total) * 100.0)
+                    (total > 0.0).then_some((done / total) * 100.0)
                 })
                 .unwrap_or(0.0);
             let percent = pct_raw.round().clamp(0.0, 100.0) as u32;

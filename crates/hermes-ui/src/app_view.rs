@@ -50,6 +50,11 @@ pub struct HermesAppView {
     pub preview_url_input: Entity<TextInput>,
     pub conn_url_input: Entity<TextInput>,
     pub conn_token_input: Entity<TextInput>,
+    pub ssh_label_input: Entity<TextInput>,
+    pub ssh_host_input: Entity<TextInput>,
+    pub ssh_user_input: Entity<TextInput>,
+    pub ssh_port_input: Entity<TextInput>,
+    pub ssh_key_input: Entity<TextInput>,
     pub bot_name_input: Entity<TextInput>,
     pub bot_title_input: Entity<TextInput>,
     pub bot_desc_input: Entity<TextInput>,
@@ -133,6 +138,17 @@ impl HermesAppView {
             cx.new(|cx| TextInput::new(cx, "wss://host/api/ws", false, false));
         let conn_token_input =
             cx.new(|cx| TextInput::new(cx, "Bearer token (optional)", false, true));
+        let ssh_label_input =
+            cx.new(|cx| TextInput::new(cx, "Label (e.g. Main Windows PC)", false, false));
+        let ssh_host_input =
+            cx.new(|cx| TextInput::new(cx, "Host or IP (e.g. 192.168.1.50)", false, false));
+        let ssh_user_input =
+            cx.new(|cx| TextInput::new(cx, "SSH user (optional)", false, false));
+        let ssh_port_input =
+            cx.new(|cx| TextInput::new(cx, "Port (default 22)", false, false));
+        let ssh_key_input = cx.new(|cx| {
+            TextInput::new(cx, "Key path (optional, e.g. ~/.ssh/id_ed25519)", false, false)
+        });
         let bot_name_input = cx.new(|cx| TextInput::new(cx, "Bot slug (e.g. research-bot)", false, false));
         let bot_title_input = cx.new(|cx| TextInput::new(cx, "Display title…", false, false));
         let bot_desc_input = cx.new(|cx| TextInput::new(cx, "Short description…", false, false));
@@ -638,6 +654,11 @@ impl HermesAppView {
             preview_url_input,
             conn_url_input,
             conn_token_input,
+            ssh_label_input,
+            ssh_host_input,
+            ssh_user_input,
+            ssh_port_input,
+            ssh_key_input,
             bot_name_input,
             bot_title_input,
             bot_desc_input,

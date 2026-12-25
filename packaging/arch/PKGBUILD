@@ -1,0 +1,43 @@
+# Maintainer: Ross A.M.
+pkgname=tinklight
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Fast native Rust desktop client for Hermes Agent'
+arch=('x86_64' 'aarch64')
+url='https://github.com/rossampro/tinklight'
+license=('MIT')
+depends=(
+  'vulkan-icd-loader'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'wayland'
+  'libxcb'
+  'libx11'
+  'fontconfig'
+  'freetype2'
+  'openssl'
+  'openssh'
+)
+makedepends=(
+  'rust'
+  'cargo'
+  'pkgconf'
+)
+optdepends=(
+  'xdg-desktop-portal: native file picker dialogs'
+)
+options=('!lto')
+
+build() {
+  local repo_root="$startdir/../.."
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked --manifest-path "$repo_root/Cargo.toml" -p tinklight
+}
+
+package() {
+  local repo_root="$startdir/../.."
+  install -Dm755 "$srcdir/target/release/tinklight" "$pkgdir/usr/bin/tinklight"
+  install -Dm644 "$startdir/tinklight.desktop" "$pkgdir/usr/share/applications/tinklight.desktop"
+  install -Dm644 "$repo_root/crates/tinklight/assets/icon.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/tinklight.png"
+  install -Dm644 "$repo_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

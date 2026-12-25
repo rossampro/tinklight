@@ -18,8 +18,6 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{Mutex, oneshot};
 
-#[cfg(not(windows))]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TICKET_TIMEOUT: Duration = Duration::from_secs(10);
 
 // shortcut: POSIX uses canonical Python ticket bridge (Windows uses native win32_pipe.rs); upgrade to native Unix domain socket when adding first-class macOS/Linux support.
@@ -257,6 +255,7 @@ pub struct TicketBridge {
     seq: AtomicU64,
     #[cfg_attr(windows, allow(dead_code))]
     python_path: Option<PathBuf>,
+    ssh_client: Mutex<Option<Arc<crate::ssh_tunnel::SshTicketClient>>>,
 }
 
 impl Default for TicketBridge {
@@ -274,7 +273,32 @@ impl TicketBridge {
             #[cfg(not(windows))]
             seq: AtomicU64::new(1),
             python_path: None,
+            ssh_client: Mutex::new(None),
         }
+    }
+
+    pub async fn set_ssh_client(&self, client: Option<Arc<crate::ssh_tunnel::SshTicketClient>>) {
+        *self.ssh_client.lock().await = client;
+    }
+
+    /// Mint a ticket for either a local gateway endpoint or an active SSH `tickets --serve` session.
+    pub async fn mint_for_profile(
+        &self,
+        endpoint: &GatewayEndpoint,
+        profile: Option<&str>,
+        purpose: TicketPurpose,
+    ) -> Result<Ticket, TicketError> {
+        if endpoint.transport.as_deref() == Some("ssh") {
+            let client = self
+                .ssh_client
+                .lock()
+                .await
+                .clone()
+                .ok_or_else(|| TicketError::Failed("SSH ticket channel disconnected".to_string()))?;
+            return client.mint(purpose, profile).await;
+        }
+        let routed = routed_endpoint(endpoint, profile.unwrap_or("default"))?;
+        self.mint(&routed, purpose).await
     }
 
     #[cfg(not(windows))]
@@ -298,8 +322,6 @@ impl TicketBridge {
         if let Some(pp) = find_hermes_pythonpath() {
             cmd.env("PYTHONPATH", pp);
         }
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
 
         let mut child = cmd
             .spawn()

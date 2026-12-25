@@ -12,7 +12,10 @@ pub use ensure::{
     parse_gateway_ensure_output,
 };
 pub use http::{GatewayHttpClient, GatewayHttpError, encode_uri_component};
-pub use ssh_tunnel::{SshTunnelGuard, build_ssh_args};
+pub use ssh_tunnel::{
+    SshGatewaySession, SshTicketClient, SshTunnelGuard, build_ssh_args, build_ssh_exec_args,
+    build_ssh_forward_args, extract_loopback_port, parse_ticket_reply, parse_tickets_hello,
+};
 pub use tickets::{
     Ticket, TicketBridge, TicketError, TicketPurpose, native_grant_purpose, routed_endpoint,
 };

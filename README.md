@@ -83,6 +83,25 @@ powershell -ExecutionPolicy Bypass -File scripts\install-win.ps1
 python scripts\gen_protocol.py --hermes-repo <path-to-hermes-agent>
 ```
 
+## Arch Linux + Remote SSH Setup
+
+Build and install the native Arch package directly from a clone of this repo:
+
+```bash
+cd packaging/arch
+makepkg -si
+# Or run: ./scripts/install-arch.sh
+```
+
+Dependencies declared in `packaging/arch/PKGBUILD` include Wayland/X11, Vulkan, fontconfig/freetype2, OpenSSL, and OpenSSH (plus optional `xdg-desktop-portal` for file picker dialogs).
+
+To connect Arch Linux to your main Windows 11 Hermes machine over SSH:
+
+1. Enable **OpenSSH Server** on Windows 11 (`sshd`) and add your Arch public key (`C:\ProgramData\ssh\administrators_authorized_keys` for admin accounts, or `%USERPROFILE%\.ssh\authorized_keys`).
+2. Ensure `hermes` is on the system `PATH` and the gateway is running in your Windows user session.
+3. Open **Tinklight → Connections → Add SSH host**, enter the Windows PC's label, host/IP, SSH user, optional port, and optional key path, then click **Save & Connect**.
+4. Tinklight attaches via `ssh <host> hermes gateway tickets --serve --json` and opens a dynamic loopback tunnel so chat, skills, agents, routines, board, and settings all work remotely. The active SSH connection is persisted and reconnected on future launches.
+
 ## Shortcuts
 
 - `Ctrl+K` — Command palette

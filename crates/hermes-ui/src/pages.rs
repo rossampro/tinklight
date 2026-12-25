@@ -1201,7 +1201,7 @@ fn render_connections(
                                     div()
                                         .text_size(px(10.0))
                                         .text_color(to_hsla(p.text_brand))
-                                        .child("Token saved in Windows Credential Manager"),
+                                        .child("Token saved in OS keyring"),
                                 )
                             },
                         ),
@@ -1280,6 +1280,150 @@ fn render_connections(
                 .text_color(to_hsla(p.text_brand))
                 .child(m.clone())
         }))
+        .child({
+            let ssh_field = |id: &'static str,
+                             input: &gpui::Entity<crate::primitives::TextInput>,
+                             cx: &mut Context<HermesAppView>| {
+                let fh = input.read(cx).focus_handle.clone();
+                let focused = fh.is_focused(window);
+                let inp_k = input.clone();
+                let inp_c = input.clone();
+                div()
+                    .id(id)
+                    .cursor_text()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.surface_keycap))
+                    .border_1()
+                    .border_color(to_hsla(if focused {
+                        p.stroke_brand
+                    } else {
+                        p.stroke_field
+                    }))
+                    .track_focus(&fh)
+                    .on_click(cx.listener(move |_this, _, win, cx| {
+                        let h = inp_c.read(cx).focus_handle.clone();
+                        win.focus(&h, cx);
+                    }))
+                    .on_key_down(cx.listener(move |_this, ev, win, cx| {
+                        inp_k.update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                    }))
+                    .child(crate::primitives::TextInput::interactive_box(
+                        input, p, focused, cx,
+                    ))
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .child(
+                    div()
+                        .text_size(px(TYPE_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Add SSH host (recommended for remote / Arch Linux)"),
+                )
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child("Attaches to the remote host's running Hermes gateway via `hermes gateway tickets --serve` over SSH."),
+                )
+                .child(ssh_field("conn-ssh-label", &view.ssh_label_input, cx))
+                .child(ssh_field("conn-ssh-host", &view.ssh_host_input, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(div().flex_1().child(ssh_field(
+                            "conn-ssh-user",
+                            &view.ssh_user_input,
+                            cx,
+                        )))
+                        .child(div().w(px(140.0)).child(ssh_field(
+                            "conn-ssh-port",
+                            &view.ssh_port_input,
+                            cx,
+                        ))),
+                )
+                .child(ssh_field("conn-ssh-key", &view.ssh_key_input, cx))
+                .child(
+                    div()
+                        .id("conn-ssh-add-btn")
+                        .cursor_pointer()
+                        .self_start()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_brand))
+                        .text_size(px(TYPE_META))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(to_hsla(p.text_on_brand))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            let host = this.ssh_host_input.read(cx).text.trim().to_string();
+                            if host.is_empty()
+                                || host.starts_with('-')
+                                || host.chars().any(char::is_whitespace)
+                            {
+                                this.state.conn_status_msg =
+                                    Some("Enter a valid SSH host or IP address.".to_string());
+                                cx.notify();
+                                return;
+                            }
+                            let port_raw = this.ssh_port_input.read(cx).text.trim().to_string();
+                            let ssh_port = if port_raw.is_empty() {
+                                None
+                            } else {
+                                match port_raw.parse::<u16>() {
+                                    Ok(p) if p > 0 => Some(p),
+                                    _ => {
+                                        this.state.conn_status_msg =
+                                            Some("SSH port must be a number from 1 to 65535.".to_string());
+                                        cx.notify();
+                                        return;
+                                    }
+                                }
+                            };
+                            let label_raw = this.ssh_label_input.read(cx).text.trim().to_string();
+                            let label = if label_raw.is_empty() {
+                                host.clone()
+                            } else {
+                                label_raw
+                            };
+                            let ssh_user = Some(this.ssh_user_input.read(cx).text.trim().to_string())
+                                .filter(|s| !s.is_empty());
+                            let ssh_key_path =
+                                Some(this.ssh_key_input.read(cx).text.trim().to_string())
+                                    .filter(|s| !s.is_empty());
+                            let conn = SavedConnection {
+                                id: format!("ssh-{}", uuid::Uuid::new_v4().simple()),
+                                label,
+                                kind: ConnectionKind::Ssh,
+                                ws_url: None,
+                                api_origin: None,
+                                profile: None,
+                                ssh_host: Some(host),
+                                ssh_user,
+                                ssh_port,
+                                ssh_key_path,
+                                ssh_remote_port: None,
+                            };
+                            this.state.connection_registry.connections.push(conn.clone());
+                            let _ = this.state.connection_registry.save();
+                            this.ssh_label_input.update(cx, |i, cx| i.clear(cx));
+                            this.ssh_host_input.update(cx, |i, cx| i.clear(cx));
+                            this.ssh_user_input.update(cx, |i, cx| i.clear(cx));
+                            this.ssh_port_input.update(cx, |i, cx| i.clear(cx));
+                            this.ssh_key_input.update(cx, |i, cx| i.clear(cx));
+                            this.switch_connection(conn, None, cx);
+                        }))
+                        .child("Save & Connect"),
+                )
+        })
         .child(
             div()
                 .flex()

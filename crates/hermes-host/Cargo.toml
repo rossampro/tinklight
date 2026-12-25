@@ -15,8 +15,8 @@ thiserror.workspace = true
 url.workspace = true
 portable-pty.workspace = true
 alacritty_terminal.workspace = true
-wry.workspace = true
 raw-window-handle.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+wry.workspace = true

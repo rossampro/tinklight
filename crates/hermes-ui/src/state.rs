@@ -2671,6 +2671,136 @@ fn now_hm() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
+/// Reasoning capabilities resolved from the gateway's `model.options` catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelReasoningCaps {
+    pub supports_reasoning: bool,
+    pub can_disable: bool,
+    pub levels: Vec<String>,
+}
+
+const DEFAULT_REASONING_LEVELS: &[&str] = &[
+    "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
+pub fn model_reasoning_caps(
+    providers: &[ModelOptionProvider],
+    provider: &str,
+    model: &str,
+) -> ModelReasoningCaps {
+    let prov_norm = provider
+        .trim()
+        .strip_prefix("custom:")
+        .unwrap_or(provider.trim())
+        .to_ascii_lowercase();
+    let cap = providers
+        .iter()
+        .find(|p| {
+            let slug = p
+                .slug
+                .trim()
+                .strip_prefix("custom:")
+                .unwrap_or(p.slug.trim())
+                .to_ascii_lowercase();
+            slug == prov_norm || (!prov_norm.is_empty() && p.name.eq_ignore_ascii_case(&prov_norm))
+        })
+        .and_then(|p| p.capabilities.get(model));
+
+    let Some(val) = cap else {
+        return ModelReasoningCaps {
+            supports_reasoning: true,
+            can_disable: true,
+            levels: DEFAULT_REASONING_LEVELS.iter().map(|s| (*s).to_string()).collect(),
+        };
+    };
+
+    let supports_reasoning = val
+        .get("supports_reasoning")
+        .or_else(|| val.get("reasoning"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let can_disable = val
+        .get("can_disable_reasoning")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let declared: Vec<String> = val
+        .get("reasoning_efforts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty() && s != "none")
+                .collect()
+        })
+        .unwrap_or_default();
+    let levels = if declared.is_empty() {
+        DEFAULT_REASONING_LEVELS.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        declared
+    };
+    ModelReasoningCaps {
+        supports_reasoning,
+        can_disable,
+        levels,
+    }
+}
+
+pub fn is_thinking_enabled(effort: Option<&str>) -> bool {
+    !matches!(
+        effort.map(str::trim),
+        Some(e)
+            if e.eq_ignore_ascii_case("none")
+                || e.eq_ignore_ascii_case("off")
+                || e.eq_ignore_ascii_case("false")
+    )
+}
+
+pub fn reasoning_short_label(level: &str) -> &str {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "none" | "off" | "false" => "Off",
+        "minimal" => "Min",
+        "low" => "Low",
+        "medium" => "Med",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        "persistent" => "Persistent",
+        _ => level,
+    }
+}
+
+pub fn reasoning_long_label(level: &str) -> &str {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "none" | "off" | "false" => "Off",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        "persistent" => "Persistent",
+        _ => level,
+    }
+}
+
+pub fn reasoning_pill_label(effort: Option<&str>, wire: Option<&str>) -> String {
+    if !is_thinking_enabled(effort) {
+        return "Thinking: Off".to_string();
+    }
+    let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "Auto".to_string();
+    };
+    if let Some(w) = wire.map(str::trim).filter(|s| !s.is_empty())
+        && !w.eq_ignore_ascii_case(eff)
+    {
+        return format!("{}→{}", reasoning_short_label(eff), reasoning_short_label(w));
+    }
+    reasoning_short_label(eff).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3210,134 +3340,4 @@ mod tests {
         assert!(st.split_session.is_none());
         assert!(!st.split_focused);
     }
-}
-
-/// Reasoning capabilities resolved from the gateway's `model.options` catalog.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelReasoningCaps {
-    pub supports_reasoning: bool,
-    pub can_disable: bool,
-    pub levels: Vec<String>,
-}
-
-const DEFAULT_REASONING_LEVELS: &[&str] = &[
-    "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-];
-
-pub fn model_reasoning_caps(
-    providers: &[ModelOptionProvider],
-    provider: &str,
-    model: &str,
-) -> ModelReasoningCaps {
-    let prov_norm = provider
-        .trim()
-        .strip_prefix("custom:")
-        .unwrap_or(provider.trim())
-        .to_ascii_lowercase();
-    let cap = providers
-        .iter()
-        .find(|p| {
-            let slug = p
-                .slug
-                .trim()
-                .strip_prefix("custom:")
-                .unwrap_or(p.slug.trim())
-                .to_ascii_lowercase();
-            slug == prov_norm || (!prov_norm.is_empty() && p.name.eq_ignore_ascii_case(&prov_norm))
-        })
-        .and_then(|p| p.capabilities.get(model));
-
-    let Some(val) = cap else {
-        return ModelReasoningCaps {
-            supports_reasoning: true,
-            can_disable: true,
-            levels: DEFAULT_REASONING_LEVELS.iter().map(|s| (*s).to_string()).collect(),
-        };
-    };
-
-    let supports_reasoning = val
-        .get("supports_reasoning")
-        .or_else(|| val.get("reasoning"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let can_disable = val
-        .get("can_disable_reasoning")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let declared: Vec<String> = val
-        .get("reasoning_efforts")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty() && s != "none")
-                .collect()
-        })
-        .unwrap_or_default();
-    let levels = if declared.is_empty() {
-        DEFAULT_REASONING_LEVELS.iter().map(|s| (*s).to_string()).collect()
-    } else {
-        declared
-    };
-    ModelReasoningCaps {
-        supports_reasoning,
-        can_disable,
-        levels,
-    }
-}
-
-pub fn is_thinking_enabled(effort: Option<&str>) -> bool {
-    !matches!(
-        effort.map(str::trim),
-        Some(e)
-            if e.eq_ignore_ascii_case("none")
-                || e.eq_ignore_ascii_case("off")
-                || e.eq_ignore_ascii_case("false")
-    )
-}
-
-pub fn reasoning_short_label(level: &str) -> &str {
-    match level.trim().to_ascii_lowercase().as_str() {
-        "none" | "off" | "false" => "Off",
-        "minimal" => "Min",
-        "low" => "Low",
-        "medium" => "Med",
-        "high" => "High",
-        "xhigh" => "XHigh",
-        "max" => "Max",
-        "ultra" => "Ultra",
-        "persistent" => "Persistent",
-        _ => level,
-    }
-}
-
-pub fn reasoning_long_label(level: &str) -> &str {
-    match level.trim().to_ascii_lowercase().as_str() {
-        "none" | "off" | "false" => "Off",
-        "minimal" => "Minimal",
-        "low" => "Low",
-        "medium" => "Medium",
-        "high" => "High",
-        "xhigh" => "XHigh",
-        "max" => "Max",
-        "ultra" => "Ultra",
-        "persistent" => "Persistent",
-        _ => level,
-    }
-}
-
-pub fn reasoning_pill_label(effort: Option<&str>, wire: Option<&str>) -> String {
-    if !is_thinking_enabled(effort) {
-        return "Thinking: Off".to_string();
-    }
-    let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) else {
-        return "Auto".to_string();
-    };
-    if let Some(w) = wire.map(str::trim).filter(|s| !s.is_empty())
-        && !w.eq_ignore_ascii_case(eff)
-    {
-        return format!("{}→{}", reasoning_short_label(eff), reasoning_short_label(w));
-    }
-    reasoning_short_label(eff).to_string()
 }

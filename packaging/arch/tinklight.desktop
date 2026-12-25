@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Tinklight
+Comment=Fast native Rust desktop client for Hermes Agent
+Exec=/usr/bin/tinklight %u
+Icon=tinklight
+Terminal=false
+Type=Application
+Categories=Development;Utility;Network;
+StartupWMClass=tinklight

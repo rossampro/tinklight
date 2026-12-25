@@ -4,9 +4,11 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+#[cfg(target_os = "windows")]
+use gpui::WindowsWindowBackground;
 use gpui::{
-    App, AppContext, Bounds, QuitMode, Size, TitlebarOptions, WindowBounds, WindowOptions,
-    WindowsWindowBackground, px, size,
+    App, AppContext, Bounds, QuitMode, Size, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
 };
 use hermes_gateway::{GatewayWsClient, TicketBridge};
 use hermes_host::{
@@ -284,7 +286,7 @@ fn main() {
 async fn run_smoke_gateway(boot_start: Instant, profile: &str, ws_url_override: Option<&str>) -> i32 {
     let (client, _events, _states) = GatewayWsClient::new(true);
     let tickets = TicketBridge::new();
-    let result = connect_canonical(profile, ws_url_override, None, &client, &tickets).await;
+    let result = connect_canonical(profile, ws_url_override, None, None, &client, &tickets).await;
     match result {
         Ok((_, attach_ms)) => {
             let profiles_res = client

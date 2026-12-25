@@ -10,6 +10,7 @@ use url::Url;
 const ENSURE_TIMEOUT: Duration = Duration::from_secs(75);
 const MAX_STDOUT_BYTES: usize = 65_536;
 const MAX_STDERR_BYTES: usize = 4_096;
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, thiserror::Error)]

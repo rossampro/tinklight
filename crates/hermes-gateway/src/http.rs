@@ -4,7 +4,7 @@ use hermes_protocol::GatewayEndpoint;
 use reqwest::{Client, Method};
 use serde_json::Value;
 
-use crate::tickets::{TicketBridge, TicketError, native_grant_purpose, routed_endpoint};
+use crate::tickets::{TicketBridge, TicketError, native_grant_purpose};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayHttpError {
@@ -60,9 +60,11 @@ impl GatewayHttpClient {
             let sep = if url.contains('?') { '&' } else { '?' };
             url.push_str(&format!("{sep}profile={}", encode_uri_component(p)));
         }
-        let routed = routed_endpoint(endpoint, profile.unwrap_or("default"))?;
         let purpose = native_grant_purpose(path, method.as_str());
-        let ticket = self.tickets.mint(&routed, purpose).await?;
+        let ticket = self
+            .tickets
+            .mint_for_profile(endpoint, profile, purpose)
+            .await?;
 
         let mut req = self
             .http

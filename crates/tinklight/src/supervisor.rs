@@ -3,9 +3,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use hermes_gateway::{
-    ConnectionKind, ConnectionState, GatewayHttpClient, GatewayWsClient,
-    SavedConnection, SshTunnelGuard, TicketBridge, TicketPurpose, ensure_local_gateway,
-    find_hermes_binary, routed_endpoint,
+    ConnectionKind, ConnectionRegistry, ConnectionState, GatewayHttpClient, GatewayWsClient,
+    SavedConnection, SshGatewaySession, SshTunnelGuard, TicketBridge, TicketPurpose,
+    ensure_local_gateway, find_hermes_binary,
 };
 use hermes_host::{Win32TrayHost, hermes_home, log_line};
 use hermes_protocol::{
@@ -24,10 +24,29 @@ pub(crate) async fn connect_canonical(
     profile: &str,
     ws_url_override: Option<&str>,
     bearer_token: Option<&str>,
+    preconnected_endpoint: Option<GatewayEndpoint>,
     client: &GatewayWsClient,
     tickets: &TicketBridge,
 ) -> Result<(Option<GatewayEndpoint>, u64), String> {
     let t0 = Instant::now();
+    if let Some(ep) = preconnected_endpoint {
+        let ticket = tickets
+            .mint_for_profile(&ep, None, TicketPurpose::Interactive)
+            .await
+            .map_err(|e| e.to_string())?;
+        let ws_url = format!(
+            "{}/api/ws",
+            ep.api_origin
+                .trim_end_matches('/')
+                .replacen("http", "ws", 1)
+        );
+        client
+            .connect_once(&ws_url, Some(&ticket), None)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok((Some(ep), t0.elapsed().as_millis() as u64));
+    }
+
     if let Some(url) = ws_url_override {
         client
             .connect_once(url, None, bearer_token)
@@ -44,9 +63,8 @@ pub(crate) async fn connect_canonical(
     if let Some(w) = stale_warn {
         log_line("WARN", &w);
     }
-    let routed = routed_endpoint(&endpoint, profile).map_err(|e| e.to_string())?;
     let ticket = tickets
-        .mint(&routed, TicketPurpose::Interactive)
+        .mint_for_profile(&endpoint, Some(profile), TicketPurpose::Interactive)
         .await
         .map_err(|e| e.to_string())?;
     let ws_url = format!(
@@ -117,11 +135,22 @@ pub(crate) async fn run_gateway_supervisor(
             ws_url: Some(url),
             ..SavedConnection::local_default()
         },
-        None => SavedConnection::local_default(),
+        None => ConnectionRegistry::load().active().clone(),
     };
-    let mut active_profile = initial_profile.clone();
-    let mut active_ws_override = initial_ws_override;
-    let mut active_bearer: Option<String> = None;
+    let mut active_profile = active_conn
+        .profile
+        .clone()
+        .unwrap_or_else(|| initial_profile.clone());
+    let mut active_ws_override = match &initial_ws_override {
+        Some(u) => Some(u.clone()),
+        None => connection_ws_override(&active_conn),
+    };
+    let mut active_bearer: Option<String> = if active_conn.kind == ConnectionKind::RemoteUrl {
+        hermes_host::load_secret(&hermes_host::credential_target(&active_conn.id))
+    } else {
+        None
+    };
+    let mut active_ssh_session: Option<SshGatewaySession> = None;
     let mut active_ssh_tunnel: Option<SshTunnelGuard> = None;
     let img_http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -132,6 +161,7 @@ pub(crate) async fn run_gateway_supervisor(
     let try_connect = |prof: String,
                        ws_ovr: Option<String>,
                        bearer: Option<String>,
+                       pre_ep: Option<GatewayEndpoint>,
                        cl: GatewayWsClient,
                        tk: Arc<TicketBridge>,
                        ep_slot: Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
@@ -141,7 +171,16 @@ pub(crate) async fn run_gateway_supervisor(
         let mut attempt = 0u32;
         loop {
             let _ = tx.send(GatewayUiUpdate::State(ConnectionState::Connecting));
-            match connect_canonical(&prof, ws_ovr.as_deref(), bearer.as_deref(), &cl, &tk).await {
+            match connect_canonical(
+                &prof,
+                ws_ovr.as_deref(),
+                bearer.as_deref(),
+                pre_ep.clone(),
+                &cl,
+                &tk,
+            )
+            .await
+            {
                 Ok((ep, attach_ms)) => {
                     *ep_slot.lock().await = ep;
                     let _ = tx.send(GatewayUiUpdate::AttachTimingMs(attach_ms));
@@ -175,17 +214,48 @@ pub(crate) async fn run_gateway_supervisor(
         }
     };
 
-    try_connect(
-        active_profile.clone(),
-        active_ws_override.clone(),
-        active_bearer.clone(),
-        client.clone(),
-        tickets.clone(),
-        active_endpoint.clone(),
-        intentional_close.clone(),
-        ui_tx.clone(),
-    )
-    .await;
+    let initial_pre_ep = if active_conn.kind == ConnectionKind::Ssh {
+        match prepare_ssh_connection(
+            &active_conn,
+            &mut active_ssh_session,
+            &mut active_ssh_tunnel,
+            &tickets,
+        )
+        .await
+        {
+            Ok((pre_ep, ws_ovr)) => {
+                active_ws_override = ws_ovr;
+                pre_ep
+            }
+            Err(err) => {
+                log_line("WARN", &format!("initial SSH connect failed: {err}"));
+                let _ = ui_tx.send(GatewayUiUpdate::Degraded(format!(
+                    "SSH connection failed: {err}"
+                )));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    if active_conn.kind != ConnectionKind::Ssh
+        || initial_pre_ep.is_some()
+        || active_ws_override.is_some()
+    {
+        try_connect(
+            active_profile.clone(),
+            active_ws_override.clone(),
+            active_bearer.clone(),
+            initial_pre_ep,
+            client.clone(),
+            tickets.clone(),
+            active_endpoint.clone(),
+            intentional_close.clone(),
+            ui_tx.clone(),
+        )
+        .await;
+    }
     let mut connect_task: Option<tokio::task::JoinHandle<()>> = None;
 
     if let Some(sid) = initial_session
@@ -250,9 +320,19 @@ pub(crate) async fn run_gateway_supervisor(
                 if connect_task.as_ref().is_some_and(|t| !t.is_finished()) {
                     continue;
                 }
-                if active_conn.kind == ConnectionKind::Ssh {
-                    match ensure_ssh_tunnel(&active_conn, &mut active_ssh_tunnel).await {
-                        Ok(ws) => active_ws_override = ws,
+                let pre_ep = if active_conn.kind == ConnectionKind::Ssh {
+                    match prepare_ssh_connection(
+                        &active_conn,
+                        &mut active_ssh_session,
+                        &mut active_ssh_tunnel,
+                        &tickets,
+                    )
+                    .await
+                    {
+                        Ok((ep, ws)) => {
+                            active_ws_override = ws;
+                            ep
+                        }
                         Err(err) => {
                             log_line("WARN", &format!("SSH tunnel reconnect failed: {err}"));
                             let _ = ui_tx.send(GatewayUiUpdate::Degraded(format!(
@@ -261,7 +341,9 @@ pub(crate) async fn run_gateway_supervisor(
                             continue;
                         }
                     }
-                }
+                } else {
+                    None
+                };
                 let cl = client.clone();
                 let tk = tickets.clone();
                 let ep_slot = active_endpoint.clone();
@@ -271,7 +353,7 @@ pub(crate) async fn run_gateway_supervisor(
                 let ws_ovr = active_ws_override.clone();
                 let tok = active_bearer.clone();
                 connect_task = Some(tokio::spawn(async move {
-                    try_connect(prof, ws_ovr, tok, cl, tk, ep_slot, ic, tx).await;
+                    try_connect(prof, ws_ovr, tok, pre_ep, cl, tk, ep_slot, ic, tx).await;
                 }));
                 continue;
             }
@@ -283,9 +365,19 @@ pub(crate) async fn run_gateway_supervisor(
                 }
                 intentional_close.store(true, Ordering::Release);
                 client.close().await;
-                if active_conn.kind == ConnectionKind::Ssh {
-                    match ensure_ssh_tunnel(&active_conn, &mut active_ssh_tunnel).await {
-                        Ok(ws) => active_ws_override = ws,
+                let pre_ep = if active_conn.kind == ConnectionKind::Ssh {
+                    match prepare_ssh_connection(
+                        &active_conn,
+                        &mut active_ssh_session,
+                        &mut active_ssh_tunnel,
+                        &tickets,
+                    )
+                    .await
+                    {
+                        Ok((ep, ws)) => {
+                            active_ws_override = ws;
+                            ep
+                        }
                         Err(err) => {
                             intentional_close.store(false, Ordering::Release);
                             log_line("WARN", &format!("SSH tunnel retry failed: {err}"));
@@ -295,7 +387,9 @@ pub(crate) async fn run_gateway_supervisor(
                             continue;
                         }
                     }
-                }
+                } else {
+                    None
+                };
                 intentional_close.store(false, Ordering::Release);
                 let cl = client.clone();
                 let tk = tickets.clone();
@@ -306,7 +400,7 @@ pub(crate) async fn run_gateway_supervisor(
                 let ws_ovr = active_ws_override.clone();
                 let tok = active_bearer.clone();
                 connect_task = Some(tokio::spawn(async move {
-                    try_connect(prof, ws_ovr, tok, cl, tk, ep_slot, ic, tx).await;
+                    try_connect(prof, ws_ovr, tok, pre_ep, cl, tk, ep_slot, ic, tx).await;
                 }));
             }
             AppCommand::SwitchConnection { connection, token } => {
@@ -316,15 +410,27 @@ pub(crate) async fn run_gateway_supervisor(
                 intentional_close.store(true, Ordering::Release);
                 client.close().await;
                 *active_endpoint.lock().await = None;
+                tickets.set_ssh_client(None).await;
+                drop(active_ssh_session.take());
                 drop(active_ssh_tunnel.take());
                 active_conn = connection.clone();
                 active_profile = connection
                     .profile
                     .clone()
                     .unwrap_or_else(|| initial_profile.clone());
-                if connection.kind == ConnectionKind::Ssh {
-                    match ensure_ssh_tunnel(&active_conn, &mut active_ssh_tunnel).await {
-                        Ok(ws) => active_ws_override = ws,
+                let pre_ep = if connection.kind == ConnectionKind::Ssh {
+                    match prepare_ssh_connection(
+                        &active_conn,
+                        &mut active_ssh_session,
+                        &mut active_ssh_tunnel,
+                        &tickets,
+                    )
+                    .await
+                    {
+                        Ok((ep, ws)) => {
+                            active_ws_override = ws;
+                            ep
+                        }
                         Err(err) => {
                             intentional_close.store(false, Ordering::Release);
                             log_line("WARN", &format!("SSH tunnel failed: {err}"));
@@ -336,7 +442,8 @@ pub(crate) async fn run_gateway_supervisor(
                     }
                 } else {
                     active_ws_override = connection_ws_override(&connection);
-                }
+                    None
+                };
                 active_bearer = token;
                 intentional_close.store(false, Ordering::Release);
                 let cl = client.clone();
@@ -348,7 +455,7 @@ pub(crate) async fn run_gateway_supervisor(
                 let ws_ovr = active_ws_override.clone();
                 let tok = active_bearer.clone();
                 connect_task = Some(tokio::spawn(async move {
-                    try_connect(prof, ws_ovr, tok, cl, tk, ep_slot, ic, tx).await;
+                    try_connect(prof, ws_ovr, tok, pre_ep, cl, tk, ep_slot, ic, tx).await;
                 }));
             }
             other => {
@@ -367,20 +474,48 @@ pub(crate) async fn run_gateway_supervisor(
     }
 }
 
-async fn ensure_ssh_tunnel(
+async fn prepare_ssh_connection(
     conn: &SavedConnection,
-    slot: &mut Option<SshTunnelGuard>,
-) -> Result<Option<String>, String> {
-    if let Some(guard) = slot.as_mut()
-        && guard.is_alive()
+    session_slot: &mut Option<SshGatewaySession>,
+    tunnel_slot: &mut Option<SshTunnelGuard>,
+    tickets: &TicketBridge,
+) -> Result<(Option<GatewayEndpoint>, Option<String>), String> {
+    if let Some(sess) = session_slot.as_mut()
+        && sess.is_alive()
     {
-        return Ok(Some(guard.ws_url()));
+        tickets.set_ssh_client(Some(sess.tickets.clone())).await;
+        return Ok((Some(sess.endpoint.clone()), None));
     }
-    drop(slot.take());
-    let guard = SshTunnelGuard::start(conn).await?;
-    let ws = guard.ws_url();
-    *slot = Some(guard);
-    Ok(Some(ws))
+    tickets.set_ssh_client(None).await;
+    drop(session_slot.take());
+
+    match SshGatewaySession::connect(conn).await {
+        Ok(sess) => {
+            let ep = sess.endpoint.clone();
+            tickets.set_ssh_client(Some(sess.tickets.clone())).await;
+            *session_slot = Some(sess);
+            Ok((Some(ep), None))
+        }
+        Err(attach_err) => {
+            if conn.ssh_remote_port.is_none() {
+                return Err(attach_err);
+            }
+            log_line(
+                "WARN",
+                &format!("SSH tickets --serve attach failed ({attach_err}); trying direct port forward"),
+            );
+            if let Some(guard) = tunnel_slot.as_mut()
+                && guard.is_alive()
+            {
+                return Ok((None, Some(guard.ws_url())));
+            }
+            drop(tunnel_slot.take());
+            let guard = SshTunnelGuard::start(conn).await?;
+            let ws = guard.ws_url();
+            *tunnel_slot = Some(guard);
+            Ok((None, Some(ws)))
+        }
+    }
 }
 
 async fn fetch_active_sessions(
