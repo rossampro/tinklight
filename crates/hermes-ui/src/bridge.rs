@@ -79,12 +79,6 @@ pub enum AppCommand {
         session_id: String,
         admission_id: String,
     },
-    SteerLive {
-        profile: String,
-        session_id: String,
-        execution_generation: u64,
-        text: String,
-    },
     InterruptSession {
         profile: String,
         session_id: String,
@@ -146,12 +140,6 @@ pub enum AppCommand {
     UnarchiveSession {
         profile: String,
         session_id: String,
-    },
-    ReplaySince {
-        profile: String,
-        session_id: String,
-        last_sequence: u64,
-        replay_epoch: Option<String>,
     },
     FetchCron,
     TriggerCron {

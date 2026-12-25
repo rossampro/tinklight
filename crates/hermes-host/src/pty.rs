@@ -340,9 +340,12 @@ impl NativePtyManager {
 fn pick_shell() -> String {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         for cand in ["pwsh.exe", "powershell.exe", "cmd.exe"] {
             if std::process::Command::new("where")
                 .arg(cand)
+                .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .is_ok_and(|o| o.status.success())
             {

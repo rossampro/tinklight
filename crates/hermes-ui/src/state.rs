@@ -1,6 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+const MAX_CACHED_TRANSCRIPTS: usize = 32;
+const MAX_REMOTE_IMAGES: usize = 64;
 
 use hermes_gateway::{ConnectionRegistry, ConnectionState as WsState};
 use hermes_host::{FsEntry, GitReviewSnapshot};
@@ -672,11 +677,14 @@ pub struct AppState {
     pub machine_collapsed: bool,
     pub profiles: Vec<ProfileRow>,
     pub profile_avatars: HashMap<String, gpui::ImageSource>,
-    pub remote_images: HashMap<String, gpui::ImageSource>,
+    pub remote_images: Rc<HashMap<String, gpui::ImageSource>>,
+    pub remote_image_order: VecDeque<String>,
     pub remote_images_requested: HashSet<String>,
+    pub conn_has_saved_token: HashMap<String, bool>,
     pub active_profile: String,
     pub sessions_by_profile: HashMap<String, Vec<SessionListRow>>,
     pub transcripts: HashMap<SessionKey, TranscriptState>,
+    pub transcript_lru: VecDeque<SessionKey>,
     pub tabs: Vec<SessionTab>,
     pub active_tab: Option<usize>,
     pub drafts: HashMap<String, String>,
@@ -703,7 +711,6 @@ pub struct AppState {
     pub find_cursor: usize,
     pub attached_files: Vec<crate::bridge::PendingAttachment>,
     pub reply_to: Option<(String, String)>,
-    pub copied_notice_id: Option<String>,
     pub prompt_history: Vec<String>,
     pub history_cursor: Option<usize>,
     pub history_draft_backup: Option<String>,
@@ -832,11 +839,14 @@ impl AppState {
                 ..Default::default()
             }],
             profile_avatars: HashMap::new(),
-            remote_images: HashMap::new(),
+            remote_images: Rc::new(HashMap::new()),
+            remote_image_order: VecDeque::new(),
             remote_images_requested: HashSet::new(),
+            conn_has_saved_token: HashMap::new(),
             active_profile,
             sessions_by_profile: HashMap::new(),
             transcripts: HashMap::new(),
+            transcript_lru: VecDeque::new(),
             tabs: Vec::new(),
             active_tab: None,
             drafts: HashMap::new(),
@@ -863,7 +873,6 @@ impl AppState {
             find_cursor: 0,
             attached_files: Vec::new(),
             reply_to: None,
-            copied_notice_id: None,
             prompt_history: Vec::new(),
             history_cursor: None,
             history_draft_backup: None,
@@ -953,7 +962,59 @@ impl AppState {
             kanban_status_msg: None,
         };
         st.rebuild_fs_entries();
+        st.refresh_saved_token_flags();
         st
+    }
+
+    /// Cache Windows Credential Manager token presence so `render_connections`
+    /// never calls `CredReadW` on every frame.
+    pub fn refresh_saved_token_flags(&mut self) {
+        self.conn_has_saved_token.clear();
+        for conn in &self.connection_registry.connections {
+            if conn.kind != hermes_gateway::ConnectionKind::Local {
+                let present =
+                    hermes_host::load_secret(&hermes_host::credential_target(&conn.id)).is_some();
+                self.conn_has_saved_token.insert(conn.id.clone(), present);
+            }
+        }
+    }
+
+    pub fn touch_transcript_lru(&mut self, key: &SessionKey) {
+        self.transcript_lru.retain(|k| k != key);
+        self.transcript_lru.push_back(key.clone());
+    }
+
+    /// Evict oldest inactive transcripts past `MAX_CACHED_TRANSCRIPTS`,
+    /// never dropping the active session or any open tab.
+    pub fn prune_transcripts(&mut self) {
+        if self.transcripts.len() <= MAX_CACHED_TRANSCRIPTS {
+            return;
+        }
+        let mut protected: HashSet<SessionKey> = self.tabs.iter().map(|t| t.key.clone()).collect();
+        if let Some(active) = self.active_key().cloned() {
+            protected.insert(active);
+        }
+        let mut kept = VecDeque::with_capacity(self.transcript_lru.len());
+        while let Some(candidate) = self.transcript_lru.pop_front() {
+            if self.transcripts.len() > MAX_CACHED_TRANSCRIPTS && !protected.contains(&candidate) {
+                self.transcripts.remove(&candidate);
+            } else {
+                kept.push_back(candidate);
+            }
+        }
+        self.transcript_lru = kept;
+        if self.transcripts.len() > MAX_CACHED_TRANSCRIPTS {
+            let overflow: Vec<SessionKey> = self
+                .transcripts
+                .keys()
+                .filter(|k| !protected.contains(*k))
+                .take(self.transcripts.len().saturating_sub(MAX_CACHED_TRANSCRIPTS))
+                .cloned()
+                .collect();
+            for k in overflow {
+                self.transcripts.remove(&k);
+            }
+        }
     }
 
     /// Soft re-home per `apps/desktop/AGENTS.md`: wipe gateway-bound caches explicitly,
@@ -964,13 +1025,15 @@ impl AppState {
         self.connection = ConnectionBanner::Connecting;
         self.sessions_by_profile.clear();
         self.transcripts.clear();
+        self.transcript_lru.clear();
         self.tabs.clear();
         self.active_tab = None;
         self.active_model.clear();
         self.active_provider.clear();
         self.model_providers.clear();
         self.profile_avatars.clear();
-        self.remote_images.clear();
+        self.remote_images = Rc::new(HashMap::new());
+        self.remote_image_order.clear();
         self.remote_images_requested.clear();
         self.selecting_message_id = None;
         self.context_menu_session = None;
@@ -1102,9 +1165,19 @@ impl AppState {
             "image/gif" => gpui::ImageFormat::Gif,
             _ => return,
         };
-        let img = std::sync::Arc::new(gpui::Image::from_bytes(format, bytes));
-        self.remote_images
-            .insert(url.to_string(), gpui::ImageSource::Image(img));
+        let img = Arc::new(gpui::Image::from_bytes(format, bytes));
+        let map = Rc::make_mut(&mut self.remote_images);
+        let key = url.to_string();
+        if !map.contains_key(&key) {
+            self.remote_image_order.push_back(key.clone());
+        }
+        map.insert(key, gpui::ImageSource::Image(img));
+        while self.remote_image_order.len() > MAX_REMOTE_IMAGES {
+            if let Some(oldest) = self.remote_image_order.pop_front() {
+                map.remove(&oldest);
+                self.remote_images_requested.remove(&oldest);
+            }
+        }
     }
 
     pub fn refresh_palette(&mut self) {
@@ -2271,6 +2344,31 @@ mod tests {
             tr.messages
                 .iter()
                 .any(|m| m.role == MessageRole::User && m.text == "follow up")
+        );
+    }
+
+    #[test]
+    fn prune_transcripts_caps_inactive_and_keeps_open_tabs() {
+        let mut st = AppState::default();
+        let tab_key = SessionKey::new("local", "default", "pinned-tab");
+        st.open_or_focus_tab(tab_key.clone(), "Tab".into());
+        st.transcripts.insert(tab_key.clone(), TranscriptState::default());
+        st.touch_transcript_lru(&tab_key);
+        for i in 0..(MAX_CACHED_TRANSCRIPTS + 10) {
+            let k = SessionKey::new("local", "default", format!("s-{i}"));
+            st.transcripts.insert(k.clone(), TranscriptState::default());
+            st.touch_transcript_lru(&k);
+        }
+        st.prune_transcripts();
+        assert!(st.transcripts.len() <= MAX_CACHED_TRANSCRIPTS);
+        assert!(st.transcripts.contains_key(&tab_key));
+        assert!(
+            st.transcripts
+                .contains_key(&SessionKey::new("local", "default", "s-41"))
+        );
+        assert!(
+            !st.transcripts
+                .contains_key(&SessionKey::new("local", "default", "s-0"))
         );
     }
 }

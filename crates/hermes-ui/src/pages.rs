@@ -1179,10 +1179,12 @@ fn render_connections(
                         )
                         .when(
                             !is_local
-                                && hermes_host::load_secret(&hermes_host::credential_target(
-                                    &conn.id,
-                                ))
-                                .is_some(),
+                                && view
+                                    .state
+                                    .conn_has_saved_token
+                                    .get(&conn.id)
+                                    .copied()
+                                    .unwrap_or(false),
                             |d| {
                                 d.child(
                                     div()
@@ -1241,6 +1243,7 @@ fn render_connections(
                                             .connections
                                             .retain(|c| c.id != conn_id_del);
                                         let _ = this.state.connection_registry.save();
+                                        this.state.refresh_saved_token_flags();
                                         cx.notify();
                                     }))
                                     .child("Remove"),
@@ -1366,6 +1369,7 @@ fn render_connections(
                                         &tok,
                                     );
                                 }
+                                this.state.refresh_saved_token_flags();
                                 this.conn_url_input.update(cx, |i, cx| i.clear(cx));
                                 this.conn_token_input.update(cx, |i, cx| i.clear(cx));
                                 this.switch_connection(

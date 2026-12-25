@@ -17,7 +17,7 @@ pub use files::{
     pick_avatar_image, pick_export_session_path, pick_import_session_file, recent_logs,
 };
 pub use fs_tree::{
-    FsEntry, WorkspaceWatcher, list_dir_children, pick_workspace_folder, read_text_preview,
+    FsEntry, list_dir_children, pick_workspace_folder, read_text_preview,
 };
 pub use git::{
     GitChangedFile, GitReviewSnapshot, GitWorktree, git_commit, git_file_diff, git_push,

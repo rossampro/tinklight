@@ -309,6 +309,7 @@ fn render_terminal_tab(
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     this.pty.clear_screen();
                                     this.state.terminal_lines = this.pty.snapshot_lines();
+                                    this.state.terminal_styled = this.pty.snapshot_styled_lines();
                                     cx.notify();
                                 }))
                                 .child("Clear"),
@@ -326,6 +327,7 @@ fn render_terminal_tab(
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     let _ = this.pty.restart(&this.state.workspace_root, 96, 28);
                                     this.state.terminal_lines = this.pty.snapshot_lines();
+                                    this.state.terminal_styled = this.pty.snapshot_styled_lines();
                                     cx.notify();
                                 }))
                                 .child("Restart"),
@@ -531,7 +533,7 @@ fn render_files_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                                 this.state.workspace_root = dir;
                                 this.state.fs_expanded.clear();
                                 this.state.rebuild_fs_entries();
-                                this.refresh_git_review();
+                                this.refresh_git_review(cx);
                                 cx.notify();
                             }
                         }))
@@ -651,16 +653,7 @@ fn render_review_tab(
                             .text_color(to_hsla(p.text_secondary))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 cx.stop_propagation();
-                                if let Some(snap) = &this.state.git_snapshot {
-                                    let res = if staged {
-                                        hermes_host::git_unstage(&snap.repo_root, &path_stage)
-                                    } else {
-                                        hermes_host::git_stage(&snap.repo_root, &path_stage)
-                                    };
-                                    this.state.git_status_msg = res.err();
-                                }
-                                this.refresh_git_review();
-                                cx.notify();
+                                this.git_stage_toggle(path_stage.clone(), staged, cx);
                             }))
                             .child(if staged { "Unstage" } else { "Stage" }),
                     )
@@ -677,13 +670,7 @@ fn render_review_tab(
                                 .text_color(to_hsla(p.text_danger))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     cx.stop_propagation();
-                                    if let Some(snap) = &this.state.git_snapshot {
-                                        let res =
-                                            hermes_host::git_revert(&snap.repo_root, &path_revert);
-                                        this.state.git_status_msg = res.err();
-                                    }
-                                    this.refresh_git_review();
-                                    cx.notify();
+                                    this.git_revert_file(path_revert.clone(), cx);
                                 }))
                                 .child("Revert"),
                         )
@@ -773,7 +760,7 @@ fn render_review_tab(
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, cx| {
-                            this.refresh_git_review();
+                            this.refresh_git_review(cx);
                             cx.notify();
                         }))
                         .child("Refresh"),
@@ -841,20 +828,7 @@ fn render_review_tab(
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     let msg = this.commit_input.read(cx).text.clone();
-                                    if let Some(snap) = &this.state.git_snapshot {
-                                        match hermes_host::git_commit(&snap.repo_root, &msg) {
-                                            Ok(_) => {
-                                                this.commit_input.update(cx, |i, cx| i.clear(cx));
-                                                this.state.git_status_msg =
-                                                    Some("Committed.".to_string());
-                                            }
-                                            Err(e) => {
-                                                this.state.git_status_msg = Some(e);
-                                            }
-                                        }
-                                    }
-                                    this.refresh_git_review();
-                                    cx.notify();
+                                    this.git_commit_changes(msg, cx);
                                 }))
                                 .child("Commit"),
                         )
@@ -869,14 +843,7 @@ fn render_review_tab(
                                 .text_size(px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .on_click(cx.listener(|this, _, _win, cx| {
-                                    if let Some(snap) = &this.state.git_snapshot {
-                                        this.state.git_status_msg =
-                                            Some(match hermes_host::git_push(&snap.repo_root) {
-                                                Ok(_) => "Pushed.".to_string(),
-                                                Err(e) => e,
-                                            });
-                                    }
-                                    cx.notify();
+                                    this.git_push_changes(cx);
                                 }))
                                 .child("Push"),
                         ),

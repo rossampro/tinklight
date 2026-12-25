@@ -9,6 +9,22 @@ use chrono::Utc;
 use crate::paths::{desktop_state_dir, log_file_path};
 
 const MAX_RING_LINES: usize = 500;
+const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+fn rotate_log_if_needed(path: &std::path::Path, max_bytes: u64) {
+    if let Ok(meta) = fs::metadata(path)
+        && meta.len() >= max_bytes
+    {
+        let backup = path.with_file_name(format!(
+            "{}.1",
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("desktop.log")
+        ));
+        let _ = fs::remove_file(&backup);
+        let _ = fs::rename(path, backup);
+    }
+}
 
 fn log_ring() -> &'static Mutex<VecDeque<String>> {
     static RING: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
@@ -28,6 +44,7 @@ pub fn log_line(level: &str, msg: &str) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    rotate_log_if_needed(&path, MAX_LOG_BYTES);
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(file, "{line}");
     }
@@ -116,6 +133,21 @@ pub fn open_local_file(path: &std::path::Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn rotate_log_moves_oversized_file_to_dot_1() {
+        let dir = std::env::temp_dir().join(format!("hermes_log_rot_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let log_path = dir.join("desktop.log");
+        let backup = dir.join("desktop.log.1");
+        let _ = fs::remove_file(&backup);
+        fs::write(&log_path, "x".repeat(64)).unwrap();
+        rotate_log_if_needed(&log_path, 32);
+        assert!(!log_path.exists());
+        assert!(backup.exists());
+        let _ = fs::remove_file(&backup);
+        let _ = fs::remove_dir(&dir);
+    }
 
     #[test]
     fn safe_open_local_path_allows_media_docs_and_blocks_executables() {

@@ -1,8 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 
 const IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -83,28 +80,6 @@ pub fn pick_workspace_folder() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Open workspace folder")
         .pick_folder()
-}
-
-pub struct WorkspaceWatcher {
-    _watcher: RecommendedWatcher,
-    pub rx: mpsc::Receiver<()>,
-}
-
-impl WorkspaceWatcher {
-    pub fn watch(root: &Path) -> Option<Self> {
-        let (tx, rx) = mpsc::channel();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            if res.is_ok() {
-                let _ = tx.send(());
-            }
-        })
-        .ok()?;
-        watcher.watch(root, RecursiveMode::Recursive).ok()?;
-        Some(Self {
-            _watcher: watcher,
-            rx,
-        })
-    }
 }
 
 #[cfg(test)]

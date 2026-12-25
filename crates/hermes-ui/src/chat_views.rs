@@ -80,11 +80,9 @@ pub fn render_transcript(
         return render_empty_hero(view, cx).into_any_element();
     }
 
-    let messages = tr.messages.clone();
-    let msg_count = messages.len();
+    let msg_count = tr.messages.len();
     let show_ts = view.state.prefs.show_timestamps;
-    let find_matches = view.state.find_matches.clone();
-    let remote_images = view.state.remote_images.clone();
+    let remote_images = std::rc::Rc::clone(&view.state.remote_images);
     let selecting_id = view.state.selecting_message_id.clone();
     let select_input = view.select_msg_input.clone();
     let list_state = view.transcript_list.clone();
@@ -92,10 +90,18 @@ pub fn render_transcript(
     let view_entity = cx.entity();
 
     let list_el = list(list_state, move |idx, win, cx| {
-        let Some(msg) = messages.get(idx) else {
-            return div().into_any_element();
+        let (msg, is_match) = {
+            let v = view_entity.read(cx);
+            let Some(m) = v
+                .state
+                .active_transcript()
+                .and_then(|t| t.messages.get(idx))
+                .cloned()
+            else {
+                return div().into_any_element();
+            };
+            (m, v.state.find_matches.contains(&idx))
         };
-        let is_match = find_matches.contains(&idx);
         let is_selecting = selecting_id.as_deref() == Some(msg.id.as_str());
         div()
             .w_full()
@@ -103,7 +109,7 @@ pub fn render_transcript(
             .flex_row()
             .justify_center()
             .child(render_message_row(
-                msg,
+                &msg,
                 &p,
                 show_ts,
                 is_match,

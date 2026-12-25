@@ -1122,6 +1122,10 @@ impl HermesAppView {
             .map(|t| t.messages.len())
             .unwrap_or(0);
         let old_len = self.transcript_list.item_count();
+        if let Some(active) = self.state.active_key().cloned() {
+            self.state.touch_transcript_lru(&active);
+            self.state.prune_transcripts();
+        }
         if active_key != self.last_synced_key {
             self.last_synced_key = active_key;
             self.transcript_list.reset(len);
@@ -1267,7 +1271,7 @@ impl HermesAppView {
                 }
             }
             RightPaneTab::Review => {
-                self.refresh_git_review();
+                self.refresh_git_review(cx);
             }
             RightPaneTab::Preview => {
                 self.sync_preview_webview(window, cx);
@@ -1406,25 +1410,156 @@ impl HermesAppView {
         cx.notify();
     }
 
-    pub fn refresh_git_review(&mut self) {
-        match hermes_host::git_status(&self.state.workspace_root) {
-            Ok(snap) => {
-                self.state.git_snapshot = Some(snap);
-            }
-            Err(e) => {
-                self.state.git_snapshot = None;
-                self.state.git_status_msg = Some(e);
-            }
-        }
+    pub fn refresh_git_review(&mut self, cx: &mut Context<Self>) {
+        let root = self.state.workspace_root.clone();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg.spawn(async move { hermes_host::git_status(&root) }).await;
+            let _ = this.update(cx, |view, cx| {
+                match res {
+                    Ok(snap) => view.state.git_snapshot = Some(snap),
+                    Err(e) => {
+                        view.state.git_snapshot = None;
+                        view.state.git_status_msg = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn open_git_diff(&mut self, file: String, staged: bool, cx: &mut Context<Self>) {
-        if let Some(snap) = &self.state.git_snapshot {
-            self.state.git_diff_text = hermes_host::git_file_diff(&snap.repo_root, &file, staged)
-                .unwrap_or_else(|e| e);
-            self.state.git_selected_file = Some((file, staged));
-        }
-        cx.notify();
+        let Some(repo_root) = self
+            .state
+            .git_snapshot
+            .as_ref()
+            .map(|s| s.repo_root.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        let file_for_bg = file.clone();
+        cx.spawn(async move |this, cx| {
+            let text = bg
+                .spawn(async move {
+                    hermes_host::git_file_diff(&repo_root, &file_for_bg, staged)
+                        .unwrap_or_else(|e| e)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.state.git_diff_text = text;
+                view.state.git_selected_file = Some((file, staged));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_stage_toggle(&mut self, path: String, staged: bool, cx: &mut Context<Self>) {
+        let Some(repo_root) = self
+            .state
+            .git_snapshot
+            .as_ref()
+            .map(|s| s.repo_root.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move {
+                    if staged {
+                        hermes_host::git_unstage(&repo_root, &path)
+                    } else {
+                        hermes_host::git_stage(&repo_root, &path)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.state.git_status_msg = res.err();
+                view.refresh_git_review(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_revert_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(repo_root) = self
+            .state
+            .git_snapshot
+            .as_ref()
+            .map(|s| s.repo_root.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move { hermes_host::git_revert(&repo_root, &path) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.state.git_status_msg = res.err();
+                view.refresh_git_review(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_commit_changes(&mut self, msg: String, cx: &mut Context<Self>) {
+        let Some(repo_root) = self
+            .state
+            .git_snapshot
+            .as_ref()
+            .map(|s| s.repo_root.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move { hermes_host::git_commit(&repo_root, &msg) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match res {
+                    Ok(_) => {
+                        view.commit_input.update(cx, |i, cx| i.clear(cx));
+                        view.state.git_status_msg = Some("Committed.".to_string());
+                    }
+                    Err(e) => view.state.git_status_msg = Some(e),
+                }
+                view.refresh_git_review(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_push_changes(&mut self, cx: &mut Context<Self>) {
+        let Some(repo_root) = self
+            .state
+            .git_snapshot
+            .as_ref()
+            .map(|s| s.repo_root.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move { hermes_host::git_push(&repo_root) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.state.git_status_msg = Some(match res {
+                    Ok(_) => "Pushed.".to_string(),
+                    Err(e) => e,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Hide child WebView2 whenever Preview tab is inactive or any modal overlay is open,

@@ -1,0 +1,499 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use hermes_gateway::{
+    ConnectionKind, ConnectionState, GatewayHttpClient, GatewayWsClient,
+    SavedConnection, SshTunnelGuard, TicketBridge, TicketPurpose, ensure_local_gateway,
+    find_hermes_binary, routed_endpoint,
+};
+use hermes_host::{Win32TrayHost, hermes_home, log_line};
+use hermes_protocol::{
+    CommandsCatalogResult, GatewayEndpoint, ModelOptionsResult, ProfilesListResult,
+    SessionResumeParams, SessionResumeResult, decode_base64,
+};
+use hermes_ui::{AppCommand, GatewayUiUpdate};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::rpc_actions::{
+    dispatch_rpc_command, fetch_groups, fetch_sessions, fetch_subagents, refresh_cron,
+};
+
+pub(crate) async fn connect_canonical(
+    profile: &str,
+    ws_url_override: Option<&str>,
+    bearer_token: Option<&str>,
+    client: &GatewayWsClient,
+    tickets: &TicketBridge,
+) -> Result<(Option<GatewayEndpoint>, u64), String> {
+    let t0 = Instant::now();
+    if let Some(url) = ws_url_override {
+        client
+            .connect_once(url, None, bearer_token)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok((None, t0.elapsed().as_millis() as u64));
+    }
+
+    let hermes_bin = find_hermes_binary().map_err(|e| e.to_string())?;
+    let home = hermes_home(Some(profile));
+    let (endpoint, stale_warn) = ensure_local_gateway(&hermes_bin, &home, Some(profile))
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(w) = stale_warn {
+        log_line("WARN", &w);
+    }
+    let routed = routed_endpoint(&endpoint, profile).map_err(|e| e.to_string())?;
+    let ticket = tickets
+        .mint(&routed, TicketPurpose::Interactive)
+        .await
+        .map_err(|e| e.to_string())?;
+    let ws_url = format!(
+        "{}/api/ws",
+        endpoint
+            .api_origin
+            .trim_end_matches('/')
+            .replacen("http", "ws", 1)
+    );
+    client
+        .connect_once(&ws_url, Some(&ticket), None)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((Some(endpoint), t0.elapsed().as_millis() as u64))
+}
+
+
+pub(crate) async fn run_gateway_supervisor(
+    _boot_start: Instant,
+    initial_profile: String,
+    initial_session: Option<String>,
+    initial_ws_override: Option<String>,
+    tray_slot: Arc<OnceLock<Arc<Win32TrayHost>>>,
+    mut cmd_rx: mpsc::UnboundedReceiver<AppCommand>,
+    ui_tx: mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    let (client, mut event_rx, mut state_rx) = GatewayWsClient::new(true);
+    let (srq_tx, mut srq_rx) = mpsc::unbounded_channel();
+    client.set_server_request_sender(srq_tx).await;
+    let tickets = Arc::new(TicketBridge::new());
+    let http_client = Arc::new(GatewayHttpClient::new(tickets.clone()));
+    let active_endpoint: Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>> =
+        Arc::new(tokio::sync::Mutex::new(None));
+
+    let (auto_rc_tx, mut auto_rc_rx) = mpsc::unbounded_channel::<()>();
+    let intentional_close = Arc::new(AtomicBool::new(false));
+
+    let ui_ev = ui_tx.clone();
+    tokio::spawn(async move {
+        while let Ok(env) = event_rx.recv().await {
+            let _ = ui_ev.send(GatewayUiUpdate::Event(env));
+        }
+    });
+    let ui_st = ui_tx.clone();
+    let ic_st = intentional_close.clone();
+    tokio::spawn(async move {
+        while let Ok(st) = state_rx.recv().await {
+            let should_reconnect =
+                matches!(st, ConnectionState::Closed) && !ic_st.load(Ordering::Acquire);
+            let _ = ui_st.send(GatewayUiUpdate::State(st));
+            if should_reconnect {
+                let _ = auto_rc_tx.send(());
+            }
+        }
+    });
+    let ui_srq = ui_tx.clone();
+    tokio::spawn(async move {
+        while let Some(req) = srq_rx.recv().await {
+            let _ = ui_srq.send(GatewayUiUpdate::ServerRequest(req));
+        }
+    });
+
+    let mut active_conn = match initial_ws_override.clone() {
+        Some(url) => SavedConnection {
+            id: "override".to_string(),
+            label: url.clone(),
+            kind: ConnectionKind::RemoteUrl,
+            ws_url: Some(url),
+            ..SavedConnection::local_default()
+        },
+        None => SavedConnection::local_default(),
+    };
+    let mut active_profile = initial_profile.clone();
+    let mut active_ws_override = initial_ws_override;
+    let mut active_bearer: Option<String> = None;
+    let mut active_ssh_tunnel: Option<SshTunnelGuard> = None;
+    let img_http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok();
+
+    let try_connect = |prof: String,
+                       ws_ovr: Option<String>,
+                       bearer: Option<String>,
+                       cl: GatewayWsClient,
+                       tk: Arc<TicketBridge>,
+                       ep_slot: Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
+                       ic: Arc<AtomicBool>,
+                       tx: mpsc::UnboundedSender<GatewayUiUpdate>| async move {
+        ic.store(false, Ordering::Release);
+        let mut attempt = 0u32;
+        loop {
+            let _ = tx.send(GatewayUiUpdate::State(ConnectionState::Connecting));
+            match connect_canonical(&prof, ws_ovr.as_deref(), bearer.as_deref(), &cl, &tk).await {
+                Ok((ep, attach_ms)) => {
+                    *ep_slot.lock().await = ep;
+                    let _ = tx.send(GatewayUiUpdate::AttachTimingMs(attach_ms));
+                    let _ = tx.send(GatewayUiUpdate::State(ConnectionState::Open));
+                    hydrate_initial(&cl, &prof, &tx).await;
+                    let http = GatewayHttpClient::new(tk.clone());
+                    refresh_cron(&cl, &http, &ep_slot, &tx).await;
+                    return;
+                }
+                Err(err) => {
+                    log_line(
+                        "WARN",
+                        &format!("gateway connect attempt {attempt} failed: {err}"),
+                    );
+                    match GatewayWsClient::backoff_delay_ms(attempt) {
+                        Some(delay_ms) => {
+                            let _ = tx.send(GatewayUiUpdate::State(ConnectionState::Reconnecting {
+                                attempt: attempt + 1,
+                                next_retry_ms: delay_ms,
+                            }));
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                            attempt += 1;
+                        }
+                        None => {
+                            let _ = tx.send(GatewayUiUpdate::State(ConnectionState::Exhausted(err)));
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    try_connect(
+        active_profile.clone(),
+        active_ws_override.clone(),
+        active_bearer.clone(),
+        client.clone(),
+        tickets.clone(),
+        active_endpoint.clone(),
+        intentional_close.clone(),
+        ui_tx.clone(),
+    )
+    .await;
+    let mut connect_task: Option<tokio::task::JoinHandle<()>> = None;
+
+    if let Some(sid) = initial_session
+        && client.is_connected()
+    {
+        let params = SessionResumeParams {
+            session_id: sid.clone(),
+            profile: Some(initial_profile.clone()),
+        };
+        if let Ok(result) = client
+            .call::<_, SessionResumeResult>("session.resume", &params)
+            .await
+        {
+            let _ = ui_tx.send(GatewayUiUpdate::SessionResumed {
+                profile: initial_profile.clone(),
+                result,
+            });
+            fetch_subagents(&client, &initial_profile, &sid, &ui_tx).await;
+        } else {
+            log_line(
+                "WARN",
+                &format!("popout session.resume failed profile={initial_profile} session={sid}"),
+            );
+        }
+    }
+
+    // Background roster refresh so bots added/renamed in CLI/Electron appear automatically.
+    let cl_poll = client.clone();
+    let tx_poll = ui_tx.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(10));
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            if !cl_poll.is_connected() {
+                continue;
+            }
+            if let Ok(profs) = cl_poll
+                .call::<_, ProfilesListResult>("profiles.list", &json!({}))
+                .await
+                && !profs.profiles.is_empty()
+            {
+                let _ = tx_poll.send(GatewayUiUpdate::Profiles(profs.profiles));
+            }
+        }
+    });
+
+    loop {
+        let cmd = tokio::select! {
+            maybe_cmd = cmd_rx.recv() => {
+                let Some(cmd) = maybe_cmd else { break };
+                cmd
+            }
+            maybe_rc = auto_rc_rx.recv() => {
+                if maybe_rc.is_none() || client.is_connected() || intentional_close.load(Ordering::Acquire) {
+                    continue;
+                }
+                if connect_task.as_ref().is_some_and(|t| !t.is_finished()) {
+                    continue;
+                }
+                if active_conn.kind == ConnectionKind::Ssh {
+                    match ensure_ssh_tunnel(&active_conn, &mut active_ssh_tunnel).await {
+                        Ok(ws) => active_ws_override = ws,
+                        Err(err) => {
+                            log_line("WARN", &format!("SSH tunnel reconnect failed: {err}"));
+                            let _ = ui_tx.send(GatewayUiUpdate::Degraded(format!(
+                                "SSH tunnel failed: {err}"
+                            )));
+                            continue;
+                        }
+                    }
+                }
+                let cl = client.clone();
+                let tk = tickets.clone();
+                let ep_slot = active_endpoint.clone();
+                let ic = intentional_close.clone();
+                let tx = ui_tx.clone();
+                let prof = active_profile.clone();
+                let ws_ovr = active_ws_override.clone();
+                let tok = active_bearer.clone();
+                connect_task = Some(tokio::spawn(async move {
+                    try_connect(prof, ws_ovr, tok, cl, tk, ep_slot, ic, tx).await;
+                }));
+                continue;
+            }
+        };
+        match cmd {
+            AppCommand::Reconnect => {
+                if let Some(prev) = connect_task.take() {
+                    prev.abort();
+                }
+                intentional_close.store(true, Ordering::Release);
+                client.close().await;
+                if active_conn.kind == ConnectionKind::Ssh {
+                    match ensure_ssh_tunnel(&active_conn, &mut active_ssh_tunnel).await {
+                        Ok(ws) => active_ws_override = ws,
+                        Err(err) => {
+                            intentional_close.store(false, Ordering::Release);
+                            log_line("WARN", &format!("SSH tunnel retry failed: {err}"));
+                            let _ = ui_tx.send(GatewayUiUpdate::Degraded(format!(
+                                "SSH tunnel failed: {err}"
+                            )));
+                            continue;
+                        }
+                    }
+                }
+                intentional_close.store(false, Ordering::Release);
+                let cl = client.clone();
+                let tk = tickets.clone();
+                let ep_slot = active_endpoint.clone();
+                let ic = intentional_close.clone();
+                let tx = ui_tx.clone();
+                let prof = active_profile.clone();
+                let ws_ovr = active_ws_override.clone();
+                let tok = active_bearer.clone();
+                connect_task = Some(tokio::spawn(async move {
+                    try_connect(prof, ws_ovr, tok, cl, tk, ep_slot, ic, tx).await;
+                }));
+            }
+            AppCommand::SwitchConnection { connection, token } => {
+                if let Some(prev) = connect_task.take() {
+                    prev.abort();
+                }
+                intentional_close.store(true, Ordering::Release);
+                client.close().await;
+                *active_endpoint.lock().await = None;
+                drop(active_ssh_tunnel.take());
+                active_conn = connection.clone();
+                active_profile = connection
+                    .profile
+                    .clone()
+                    .unwrap_or_else(|| initial_profile.clone());
+                if connection.kind == ConnectionKind::Ssh {
+                    match ensure_ssh_tunnel(&active_conn, &mut active_ssh_tunnel).await {
+                        Ok(ws) => active_ws_override = ws,
+                        Err(err) => {
+                            intentional_close.store(false, Ordering::Release);
+                            log_line("WARN", &format!("SSH tunnel failed: {err}"));
+                            let _ = ui_tx.send(GatewayUiUpdate::Degraded(format!(
+                                "SSH tunnel failed: {err}"
+                            )));
+                            continue;
+                        }
+                    }
+                } else {
+                    active_ws_override = connection_ws_override(&connection);
+                }
+                active_bearer = token;
+                intentional_close.store(false, Ordering::Release);
+                let cl = client.clone();
+                let tk = tickets.clone();
+                let ep_slot = active_endpoint.clone();
+                let ic = intentional_close.clone();
+                let tx = ui_tx.clone();
+                let prof = active_profile.clone();
+                let ws_ovr = active_ws_override.clone();
+                let tok = active_bearer.clone();
+                connect_task = Some(tokio::spawn(async move {
+                    try_connect(prof, ws_ovr, tok, cl, tk, ep_slot, ic, tx).await;
+                }));
+            }
+            other => {
+                dispatch_rpc_command(
+                    other,
+                    &client,
+                    &http_client,
+                    &img_http,
+                    &active_endpoint,
+                    &ui_tx,
+                    &tray_slot,
+                )
+                .await;
+            }
+        }
+    }
+}
+
+async fn ensure_ssh_tunnel(
+    conn: &SavedConnection,
+    slot: &mut Option<SshTunnelGuard>,
+) -> Result<Option<String>, String> {
+    if let Some(guard) = slot.as_mut()
+        && guard.is_alive()
+    {
+        return Ok(Some(guard.ws_url()));
+    }
+    drop(slot.take());
+    let guard = SshTunnelGuard::start(conn).await?;
+    let ws = guard.ws_url();
+    *slot = Some(guard);
+    Ok(Some(ws))
+}
+
+pub(crate) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn connection_ws_override(conn: &SavedConnection) -> Option<String> {
+    match conn.kind {
+        ConnectionKind::Local | ConnectionKind::Ssh => None,
+        ConnectionKind::RemoteUrl => conn.ws_url.clone(),
+    }
+}
+
+async fn hydrate_initial(
+    client: &GatewayWsClient,
+    profile: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    let mut profile_names = Vec::new();
+    match client
+        .call::<_, ProfilesListResult>("profiles.list", &json!({}))
+        .await
+    {
+        Ok(profs) => {
+            log_line(
+                "INFO",
+                &format!("profiles.list loaded {} profiles", profs.profiles.len()),
+            );
+            for p in &profs.profiles {
+                if !p.name.trim().is_empty() && !profile_names.contains(&p.name) {
+                    profile_names.push(p.name.clone());
+                }
+            }
+            let avatar_names: Vec<String> = profs
+                .profiles
+                .iter()
+                .filter(|p| p.has_avatar)
+                .map(|p| p.name.clone())
+                .collect();
+            let _ = ui_tx.send(GatewayUiUpdate::Profiles(profs.profiles));
+            // For remote profiles (or any profile missing locally), fetch avatar bytes via profiles.get_asset.
+            for aname in avatar_names {
+                if hermes_host::profile_avatar_path(&aname).is_some() {
+                    continue;
+                }
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Ok(val) = cl
+                        .call_raw(
+                            "profiles.get_asset",
+                            json!({ "name": aname, "asset": "avatar" }),
+                            15_000,
+                        )
+                        .await
+                        && val.get("found").and_then(Value::as_bool) == Some(true)
+                        && let Some(data_url) = val.get("data").and_then(Value::as_str)
+                        && let Some((header, b64)) = data_url.split_once(";base64,")
+                        && let Some(mime) = header.strip_prefix("data:")
+                        && let Some(bytes) = decode_base64(b64)
+                    {
+                        let _ = tx.send(GatewayUiUpdate::ProfileAvatarBytes {
+                            name: aname,
+                            mime: mime.to_string(),
+                            bytes,
+                        });
+                    }
+                });
+            }
+        }
+        Err(e) => {
+            log_line("WARN", &format!("profiles.list failed: {e}"));
+        }
+    }
+    if !profile_names.iter().any(|n| n == profile) {
+        profile_names.push(profile.to_string());
+    }
+    let mut joins = tokio::task::JoinSet::new();
+    for pname in profile_names {
+        let cl = client.clone();
+        let tx = ui_tx.clone();
+        joins.spawn(async move {
+            fetch_sessions(&cl, &pname, &tx).await;
+        });
+    }
+    while joins.join_next().await.is_some() {}
+
+    match client
+        .call::<_, ModelOptionsResult>("model.options", &json!({ "profile": profile }))
+        .await
+    {
+        Ok(models) => {
+            let _ = ui_tx.send(GatewayUiUpdate::Models(models));
+        }
+        Err(e) => {
+            log_line("WARN", &format!("model.options failed: {e}"));
+        }
+    }
+    match client
+        .call::<_, CommandsCatalogResult>("commands.catalog", &json!({ "profile": profile }))
+        .await
+    {
+        Ok(cat) => {
+            let _ = ui_tx.send(GatewayUiUpdate::Catalog(cat));
+        }
+        Err(e) => {
+            log_line("WARN", &format!("commands.catalog failed: {e}"));
+        }
+    }
+    fetch_groups(client, ui_tx).await;
+}
