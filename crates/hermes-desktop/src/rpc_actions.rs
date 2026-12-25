@@ -311,6 +311,26 @@ AppCommand::MutateReasoning {
                     }
                 });
             }
+            AppCommand::SetShowThinking {
+                profile,
+                session_id,
+                show,
+            } => {
+                let cl = client.clone();
+                tokio::spawn(async move {
+                    let mut params = json!({
+                        "key": "reasoning",
+                        "value": if show { "show" } else { "hide" },
+                        "profile": profile,
+                    });
+                    if let Some(sid) = session_id {
+                        params["session_id"] = Value::String(sid);
+                    }
+                    if let Err(e) = cl.call_raw("config.set", params, 10_000).await {
+                        log_line("WARN", &format!("config.set reasoning show/hide failed: {e}"));
+                    }
+                });
+            }
             AppCommand::MutateBranch {
                 profile,
                 session_id,

@@ -95,9 +95,14 @@ pub enum AppCommand {
     MutateReasoning {
         profile: String,
         session_id: String,
-        effort: Option<String>,
+        effort: String,
         revision: u64,
         generation: u64,
+    },
+    SetShowThinking {
+        profile: String,
+        session_id: Option<String>,
+        show: bool,
     },
     MutateBranch {
         profile: String,

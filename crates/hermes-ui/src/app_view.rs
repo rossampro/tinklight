@@ -211,6 +211,9 @@ impl HermesAppView {
                     if this.state.overlay != ActiveOverlay::None {
                         this.state.overlay = ActiveOverlay::None;
                         cx.notify();
+                    } else if this.state.reasoning_menu_open {
+                        this.state.reasoning_menu_open = false;
+                        cx.notify();
                     } else if this.state.selecting_message_id.is_some() {
                         this.state.selecting_message_id = None;
                         cx.notify();
@@ -1658,6 +1661,7 @@ impl HermesAppView {
     ) {
         self.state.overlay = overlay;
         self.state.overlay_selected = 0;
+        self.state.reasoning_menu_open = false;
         let fh = match overlay {
             ActiveOverlay::CommandPalette => {
                 self.palette_input.update(cx, |inp, cx| inp.clear(cx));
@@ -1852,30 +1856,75 @@ impl HermesAppView {
         }
     }
 
-    pub fn cycle_reasoning_effort(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_reasoning_menu(&mut self, cx: &mut Context<Self>) {
+        self.state.reasoning_menu_open = !self.state.reasoning_menu_open;
+        cx.notify();
+    }
+
+    pub fn set_reasoning_effort(
+        &mut self,
+        effort: String,
+        close_menu: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(key) = self.state.active_key().cloned() else {
             return;
         };
-        let (next, revision, generation) = {
+        let (revision, generation) = {
             let tr = self.state.transcripts.entry(key.clone()).or_default();
-            let next = match tr.reasoning_effort.as_deref() {
-                None | Some("") => Some("low"),
-                Some("low") => Some("medium"),
-                Some("medium") => Some("high"),
-                Some("high") => Some("xhigh"),
-                Some("xhigh") => Some("none"),
-                _ => None,
+            tr.reasoning_effort = Some(effort.clone());
+            tr.reasoning_effort_wire = None;
+            if crate::state::is_thinking_enabled(Some(&effort)) {
+                tr.last_non_none_effort = Some(effort.clone());
             }
-            .map(ToString::to_string);
-            tr.reasoning_effort = next.clone();
-            (next, tr.revision, tr.execution_generation)
+            (tr.revision, tr.execution_generation)
         };
+        if close_menu {
+            self.state.reasoning_menu_open = false;
+        }
         let _ = self.cmd_tx.send(AppCommand::MutateReasoning {
             profile: key.profile,
             session_id: key.session_id,
-            effort: next,
+            effort,
             revision,
             generation,
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_thinking_enabled(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.state.active_key().cloned() else {
+            return;
+        };
+        let (currently_on, restore) = self
+            .state
+            .transcripts
+            .get(&key)
+            .map(|tr| {
+                (
+                    crate::state::is_thinking_enabled(tr.reasoning_effort.as_deref()),
+                    tr.last_non_none_effort
+                        .clone()
+                        .unwrap_or_else(|| "medium".to_string()),
+                )
+            })
+            .unwrap_or((true, "medium".to_string()));
+        let next = if currently_on {
+            "none".to_string()
+        } else {
+            restore
+        };
+        self.set_reasoning_effort(next, false, cx);
+    }
+
+    pub fn toggle_show_thinking(&mut self, cx: &mut Context<Self>) {
+        let next = !self.state.prefs.show_thinking;
+        self.state.prefs.show_thinking = next;
+        self.state.prefs.save();
+        let _ = self.cmd_tx.send(AppCommand::SetShowThinking {
+            profile: self.state.active_profile.clone(),
+            session_id: self.state.active_session_id().map(ToString::to_string),
+            show: next,
         });
         cx.notify();
     }
@@ -2318,6 +2367,9 @@ impl HermesAppView {
         } else if ks.key == "escape" {
             if self.state.overlay != ActiveOverlay::None {
                 self.close_overlay(window, cx);
+            } else if self.state.reasoning_menu_open {
+                self.state.reasoning_menu_open = false;
+                cx.notify();
             } else if self.state.selecting_message_id.is_some() {
                 self.state.selecting_message_id = None;
                 let fh = self.composer_input.read(cx).focus_handle.clone();
@@ -2359,8 +2411,13 @@ impl Render for HermesAppView {
         let right_pane = (self.state.active_page == ActivePage::Chat && self.state.right_open)
             .then(|| render_right_sidebar(self, window, cx));
 
+        let reasoning_menu = self
+            .state
+            .reasoning_menu_open
+            .then(|| crate::chat_views::render_reasoning_menu(self, cx));
         let center = if self.state.active_page == ActivePage::Chat {
             div()
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -2370,6 +2427,7 @@ impl Render for HermesAppView {
                 .child(render_transcript(self, window, cx))
                 .children(server_reqs)
                 .child(render_composer(self, window, cx))
+                .children(reasoning_menu)
                 .into_any_element()
         } else {
             render_page(self, window, cx).into_any_element()

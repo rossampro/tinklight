@@ -186,6 +186,8 @@ pub struct UiPreferences {
     pub right_width: Option<f32>,
     #[serde(default)]
     pub pinned_sessions: Vec<String>,
+    #[serde(default = "default_true")]
+    pub show_thinking: bool,
 }
 
 impl Default for UiPreferences {
@@ -204,6 +206,7 @@ impl Default for UiPreferences {
             sidebar_open: true,
             right_width: None,
             pinned_sessions: Vec::new(),
+            show_thinking: true,
         }
     }
 }
@@ -601,6 +604,8 @@ pub struct TranscriptState {
     pub model: Option<String>,
     pub provider: Option<String>,
     pub reasoning_effort: Option<String>,
+    pub reasoning_effort_wire: Option<String>,
+    pub last_non_none_effort: Option<String>,
     pub total_tokens: Option<(u64, u64)>,
     pub title: Option<String>,
     pub pending_requests: Vec<PendingRequest>,
@@ -697,6 +702,7 @@ pub struct AppState {
     pub at_ref_selected: usize,
     pub overlay: ActiveOverlay,
     pub overlay_selected: usize,
+    pub reasoning_menu_open: bool,
     pub sidebar_filter: String,
     pub sidebar_open: bool,
     pub sidebar_search_open: bool,
@@ -859,6 +865,7 @@ impl AppState {
             at_ref_selected: 0,
             overlay: ActiveOverlay::None,
             overlay_selected: 0,
+            reasoning_menu_open: false,
             sidebar_filter: String::new(),
             sidebar_open,
             sidebar_search_open: false,
@@ -1038,6 +1045,7 @@ impl AppState {
         self.selecting_message_id = None;
         self.context_menu_session = None;
         self.renaming_session = None;
+        self.reasoning_menu_open = false;
         self.slash_suggestions = offline_slash_suggestions();
         self.cron_data = None;
         self.skills_data = None;
@@ -1306,6 +1314,14 @@ impl AppState {
             tr.model = info.model.clone();
             tr.provider = info.provider.clone();
             tr.reasoning_effort = info.reasoning_effort.clone();
+            tr.reasoning_effort_wire = info.reasoning_effort_wire.clone();
+            if let Some(eff) = info
+                .reasoning_effort
+                .as_deref()
+                .filter(|s| !s.trim().is_empty() && is_thinking_enabled(Some(s)))
+            {
+                tr.last_non_none_effort = Some(eff.to_string());
+            }
             if let Some(m) = &info.model {
                 self.active_model = m.clone();
             }
@@ -1362,6 +1378,14 @@ impl AppState {
             tr.model = info.model.clone();
             tr.provider = info.provider.clone();
             tr.reasoning_effort = info.reasoning_effort.clone();
+            tr.reasoning_effort_wire = info.reasoning_effort_wire.clone();
+            if let Some(eff) = info
+                .reasoning_effort
+                .as_deref()
+                .filter(|s| !s.trim().is_empty() && is_thinking_enabled(Some(s)))
+            {
+                tr.last_non_none_effort = Some(eff.to_string());
+            }
             if let Some(m) = &info.model {
                 self.active_model = m.clone();
             }
@@ -1603,14 +1627,45 @@ impl AppState {
                 }
             }
             GatewayEvent::SessionInfo { raw } => {
+                let inner_sid = raw.get("session_id").and_then(Value::as_str);
                 if let Some(title) = raw.get("title").and_then(Value::as_str)
                     && !title.trim().is_empty()
                 {
-                    if let Some(inner_sid) = raw.get("session_id").and_then(Value::as_str) {
-                        self.apply_session_title(inner_sid, title);
+                    if let Some(sid) = inner_sid {
+                        self.apply_session_title(sid, title);
                     }
                     if let Some(outer_sid) = env.session_id.as_deref() {
                         self.apply_session_title(outer_sid, title);
+                    }
+                }
+                if let Some(sid) = inner_sid.or(env.session_id.as_deref()) {
+                    let key = self.find_or_default_key(sid);
+                    let is_active = self.active_key() == Some(&key);
+                    let tr = self.transcripts.entry(key).or_default();
+                    if let Some(eff) = raw.get("reasoning_effort").and_then(Value::as_str) {
+                        tr.reasoning_effort = Some(eff.to_string());
+                        if !eff.trim().is_empty() && is_thinking_enabled(Some(eff)) {
+                            tr.last_non_none_effort = Some(eff.to_string());
+                        }
+                    }
+                    if let Some(wire) = raw.get("reasoning_effort_wire").and_then(Value::as_str) {
+                        tr.reasoning_effort_wire = Some(wire.to_string());
+                    }
+                    if let Some(m) = raw.get("model").and_then(Value::as_str)
+                        && !m.is_empty()
+                    {
+                        tr.model = Some(m.to_string());
+                        if is_active {
+                            self.active_model = m.to_string();
+                        }
+                    }
+                    if let Some(p) = raw.get("provider").and_then(Value::as_str)
+                        && !p.is_empty()
+                    {
+                        tr.provider = Some(p.to_string());
+                        if is_active {
+                            self.active_provider = p.to_string();
+                        }
                     }
                 }
             }
@@ -2371,4 +2426,177 @@ mod tests {
                 .contains_key(&SessionKey::new("local", "default", "s-0"))
         );
     }
+
+    #[test]
+    fn reasoning_caps_and_labels_handle_off_clamped_and_declared_levels() {
+        assert!(!is_thinking_enabled(Some("none")));
+        assert!(!is_thinking_enabled(Some("off")));
+        assert!(!is_thinking_enabled(Some("false")));
+        assert!(is_thinking_enabled(Some("high")));
+        assert!(is_thinking_enabled(None));
+
+        assert_eq!(reasoning_pill_label(Some("none"), None), "Thinking: Off");
+        assert_eq!(reasoning_pill_label(Some("medium"), None), "Med");
+        assert_eq!(reasoning_pill_label(Some("ultra"), Some("max")), "Ultra→Max");
+        assert_eq!(reasoning_pill_label(Some("high"), Some("high")), "High");
+        assert_eq!(reasoning_pill_label(None, None), "Auto");
+
+        let mut caps_map = std::collections::HashMap::new();
+        caps_map.insert(
+            "custom-reasoner".to_string(),
+            serde_json::json!({
+                "reasoning": true,
+                "can_disable_reasoning": false,
+                "reasoning_efforts": ["low", "high", "persistent"]
+            }),
+        );
+        let providers = vec![ModelOptionProvider {
+            slug: "openai".to_string(),
+            name: "OpenAI".to_string(),
+            models: vec![serde_json::json!("custom-reasoner")],
+            is_current: true,
+            authenticated: Some(true),
+            capabilities: caps_map,
+        }];
+        let caps = model_reasoning_caps(&providers, "custom:openai", "custom-reasoner");
+        assert!(caps.supports_reasoning);
+        assert!(!caps.can_disable);
+        assert_eq!(caps.levels, vec!["low", "high", "persistent"]);
+
+        let fallback = model_reasoning_caps(&providers, "openai", "unknown-model");
+        assert!(fallback.supports_reasoning);
+        assert!(fallback.can_disable);
+        assert!(!fallback.levels.contains(&"persistent".to_string()));
+        assert!(fallback.levels.contains(&"medium".to_string()));
+    }
+}
+
+/// Reasoning capabilities resolved from the gateway's `model.options` catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelReasoningCaps {
+    pub supports_reasoning: bool,
+    pub can_disable: bool,
+    pub levels: Vec<String>,
+}
+
+const DEFAULT_REASONING_LEVELS: &[&str] = &[
+    "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
+pub fn model_reasoning_caps(
+    providers: &[ModelOptionProvider],
+    provider: &str,
+    model: &str,
+) -> ModelReasoningCaps {
+    let prov_norm = provider
+        .trim()
+        .strip_prefix("custom:")
+        .unwrap_or(provider.trim())
+        .to_ascii_lowercase();
+    let cap = providers
+        .iter()
+        .find(|p| {
+            let slug = p
+                .slug
+                .trim()
+                .strip_prefix("custom:")
+                .unwrap_or(p.slug.trim())
+                .to_ascii_lowercase();
+            slug == prov_norm || (!prov_norm.is_empty() && p.name.eq_ignore_ascii_case(&prov_norm))
+        })
+        .and_then(|p| p.capabilities.get(model));
+
+    let Some(val) = cap else {
+        return ModelReasoningCaps {
+            supports_reasoning: true,
+            can_disable: true,
+            levels: DEFAULT_REASONING_LEVELS.iter().map(|s| (*s).to_string()).collect(),
+        };
+    };
+
+    let supports_reasoning = val
+        .get("supports_reasoning")
+        .or_else(|| val.get("reasoning"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let can_disable = val
+        .get("can_disable_reasoning")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let declared: Vec<String> = val
+        .get("reasoning_efforts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty() && s != "none")
+                .collect()
+        })
+        .unwrap_or_default();
+    let levels = if declared.is_empty() {
+        DEFAULT_REASONING_LEVELS.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        declared
+    };
+    ModelReasoningCaps {
+        supports_reasoning,
+        can_disable,
+        levels,
+    }
+}
+
+pub fn is_thinking_enabled(effort: Option<&str>) -> bool {
+    !matches!(
+        effort.map(str::trim),
+        Some(e)
+            if e.eq_ignore_ascii_case("none")
+                || e.eq_ignore_ascii_case("off")
+                || e.eq_ignore_ascii_case("false")
+    )
+}
+
+pub fn reasoning_short_label(level: &str) -> &str {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "none" | "off" | "false" => "Off",
+        "minimal" => "Min",
+        "low" => "Low",
+        "medium" => "Med",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        "persistent" => "Persistent",
+        _ => level,
+    }
+}
+
+pub fn reasoning_long_label(level: &str) -> &str {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "none" | "off" | "false" => "Off",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        "persistent" => "Persistent",
+        _ => level,
+    }
+}
+
+pub fn reasoning_pill_label(effort: Option<&str>, wire: Option<&str>) -> String {
+    if !is_thinking_enabled(effort) {
+        return "Thinking: Off".to_string();
+    }
+    let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "Auto".to_string();
+    };
+    if let Some(w) = wire.map(str::trim).filter(|s| !s.is_empty())
+        && !w.eq_ignore_ascii_case(eff)
+    {
+        return format!("{}→{}", reasoning_short_label(eff), reasoning_short_label(w));
+    }
+    reasoning_short_label(eff).to_string()
 }

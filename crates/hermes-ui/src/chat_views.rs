@@ -82,6 +82,7 @@ pub fn render_transcript(
 
     let msg_count = tr.messages.len();
     let show_ts = view.state.prefs.show_timestamps;
+    let show_thinking = view.state.prefs.show_thinking;
     let remote_images = std::rc::Rc::clone(&view.state.remote_images);
     let selecting_id = view.state.selecting_message_id.clone();
     let select_input = view.select_msg_input.clone();
@@ -112,6 +113,7 @@ pub fn render_transcript(
                 &msg,
                 &p,
                 show_ts,
+                show_thinking,
                 is_match,
                 is_selecting,
                 &remote_images,
@@ -296,6 +298,7 @@ fn render_message_row(
     msg: &ChatMessage,
     p: &hermes_theme::PortalPalette,
     show_ts: bool,
+    show_thinking: bool,
     is_find_match: bool,
     is_selecting: bool,
     remote_images: &std::collections::HashMap<String, gpui::ImageSource>,
@@ -532,7 +535,7 @@ fn render_message_row(
         MessageRole::Assistant => {
             let mut body = div().flex().flex_col().gap(px(8.0)).w_full().max_w(px(780.0));
 
-            if !msg.thinking.is_empty() {
+            if show_thinking && !msg.thinking.is_empty() {
                 let think_id = SharedString::from(format!("think-toggle-{}", msg.id));
                 let mid = msg.id.clone();
                 let ve = view_entity.clone();
@@ -2338,40 +2341,62 @@ pub fn render_composer(
                                     .child(model_pill),
                             )
                             .when(view.state.active_key().is_some(), |d| {
-                                let effort_lbl = match view
-                                    .state
-                                    .active_transcript()
-                                    .and_then(|t| t.reasoning_effort.as_deref())
-                                {
-                                    None | Some("") => "Effort: Auto",
-                                    Some("low") => "Effort: Low",
-                                    Some("medium") => "Effort: Med",
-                                    Some("high") => "Effort: High",
-                                    Some("xhigh") => "Effort: XHigh",
-                                    Some("none") => "Effort: Off",
-                                    Some(_) => "Effort",
+                                let tr = view.state.active_transcript();
+                                let cur_eff = tr.and_then(|t| t.reasoning_effort.as_deref());
+                                let cur_wire = tr.and_then(|t| t.reasoning_effort_wire.as_deref());
+                                let caps = crate::state::model_reasoning_caps(
+                                    &view.state.model_providers,
+                                    &view.state.active_provider,
+                                    &view.state.active_model,
+                                );
+                                let thinking_on = crate::state::is_thinking_enabled(cur_eff);
+                                let pill_text = crate::state::reasoning_pill_label(cur_eff, cur_wire);
+                                let effort_lbl = if thinking_on {
+                                    format!("Thinking: {pill_text} ▾")
+                                } else {
+                                    "Thinking: Off ▾".to_string()
                                 };
-                                let tokens_lbl = view
-                                    .state
-                                    .active_transcript()
+                                let menu_open = view.state.reasoning_menu_open;
+                                let tokens_lbl = tr
                                     .and_then(|t| t.total_tokens)
                                     .map(|(i, o)| format!("{i}/{o} tok"));
-                                d.child(
-                                    div()
-                                        .id("composer-effort")
-                                        .cursor_pointer()
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(to_hsla(p.surface_keycap))
-                                        .text_size(px(TYPE_META))
-                                        .text_color(to_hsla(p.text_secondary))
-                                        .hover(move |s| s.bg(hover))
-                                        .on_click(cx.listener(|this, _, _win, cx| {
-                                            this.cycle_reasoning_effort(cx);
-                                        }))
-                                        .child(effort_lbl),
-                                )
+                                d.when(caps.supports_reasoning, |d| {
+                                    d.child(
+                                        div()
+                                            .id("composer-effort")
+                                            .cursor_pointer()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .px(px(8.0))
+                                            .py(px(4.0))
+                                            .rounded(px(5.0))
+                                            .bg(to_hsla(if menu_open {
+                                                p.surface_brand_selected
+                                            } else {
+                                                p.surface_keycap
+                                            }))
+                                            .border_1()
+                                            .border_color(to_hsla(if menu_open {
+                                                p.stroke_brand
+                                            } else {
+                                                p.stroke_hairline
+                                            }))
+                                            .text_size(px(TYPE_META))
+                                            .text_color(to_hsla(if thinking_on {
+                                                p.text_primary
+                                            } else {
+                                                p.text_tertiary
+                                            }))
+                                            .hover(move |s| s.bg(hover))
+                                            .on_click(cx.listener(|this, _, _win, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_reasoning_menu(cx);
+                                            }))
+                                            .child(effort_lbl),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id("composer-compact")
@@ -2425,6 +2450,236 @@ pub fn render_composer(
                     ),
             ),
     )
+}
+
+/// Floating popover for configuring Thinking mode (on/off, show in chat) and reasoning effort.
+pub fn render_reasoning_menu(
+    view: &HermesAppView,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Stateful<gpui::Div> {
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let tr = view.state.active_transcript();
+    let cur_eff = tr.and_then(|t| t.reasoning_effort.as_deref());
+    let cur_wire = tr.and_then(|t| t.reasoning_effort_wire.as_deref());
+    let thinking_on = crate::state::is_thinking_enabled(cur_eff);
+    let show_thinking = view.state.prefs.show_thinking;
+    let caps = crate::state::model_reasoning_caps(
+        &view.state.model_providers,
+        &view.state.active_provider,
+        &view.state.active_model,
+    );
+    let selected_level = if thinking_on {
+        cur_eff
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("medium")
+            .to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+
+    let mut card = div()
+        .id("reasoning-menu-card")
+        .absolute()
+        .bottom(px(60.0))
+        .left(px(96.0))
+        .w(px(236.0))
+        .p(px(6.0))
+        .rounded(px(10.0))
+        .bg(to_hsla(p.elevated))
+        .border_1()
+        .border_color(to_hsla(p.stroke_floating))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .px(px(8.0))
+                .py(px(3.0))
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(to_hsla(p.text_quaternary))
+                .child("THINKING"),
+        );
+
+    if caps.can_disable {
+        card = card.child(
+            div()
+                .id("rmenu-toggle-enabled")
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(|this, _, _win, cx| {
+                    this.toggle_thinking_enabled(cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_primary))
+                        .child("Thinking"),
+                )
+                .child(
+                    div()
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(to_hsla(if thinking_on {
+                            p.surface_brand
+                        } else {
+                            p.surface_keycap
+                        }))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(if thinking_on {
+                            p.text_on_brand
+                        } else {
+                            p.text_tertiary
+                        }))
+                        .child(if thinking_on { "On" } else { "Off" }),
+                ),
+        );
+    }
+
+    card = card
+        .child(
+            div()
+                .id("rmenu-toggle-show")
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(|this, _, _win, cx| {
+                    this.toggle_show_thinking(cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_primary))
+                        .child("Show in chat"),
+                )
+                .child(
+                    div()
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(to_hsla(if show_thinking {
+                            p.surface_brand_selected
+                        } else {
+                            p.surface_keycap
+                        }))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(if show_thinking {
+                            p.text_brand
+                        } else {
+                            p.text_tertiary
+                        }))
+                        .child(if show_thinking { "On" } else { "Off" }),
+                ),
+        )
+        .child(
+            div()
+                .my(px(4.0))
+                .h(px(1.0))
+                .w_full()
+                .bg(to_hsla(p.stroke_divider)),
+        )
+        .child(
+            div()
+                .px(px(8.0))
+                .py(px(3.0))
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(to_hsla(p.text_quaternary))
+                .child("EFFORT"),
+        );
+
+    for level in caps.levels {
+        let is_selected = selected_level == level;
+        let clamped_note = cur_wire
+            .map(str::trim)
+            .filter(|w| !w.is_empty() && is_selected && !w.eq_ignore_ascii_case(&level))
+            .map(|w| format!(" (sends {})", crate::state::reasoning_long_label(w)));
+        let label = format!(
+            "{}{}",
+            crate::state::reasoning_long_label(&level),
+            clamped_note.unwrap_or_default()
+        );
+        let level_click = level.clone();
+        card = card.child(
+            div()
+                .id(SharedString::from(format!("rmenu-eff-{level}")))
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(if is_selected {
+                    p.surface_brand_selected
+                } else {
+                    p.elevated
+                }))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, _win, cx| {
+                    this.set_reasoning_effort(level_click.clone(), true, cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .font_weight(if is_selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(to_hsla(if is_selected {
+                            p.text_brand
+                        } else {
+                            p.text_primary
+                        }))
+                        .child(label),
+                )
+                .when(is_selected, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(to_hsla(p.text_brand))
+                            .child("✓"),
+                    )
+                }),
+        );
+    }
+
+    // Transparent backdrop inside `center` dismisses the popover on outside click.
+    div()
+        .id("reasoning-menu-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .on_click(cx.listener(|this, _, _win, cx| {
+            this.state.reasoning_menu_open = false;
+            cx.notify();
+        }))
+        .child(card)
 }
 
 #[cfg(test)]

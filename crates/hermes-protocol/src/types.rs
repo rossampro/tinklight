@@ -368,6 +368,8 @@ pub struct SessionLiveInfo {
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
+    pub reasoning_effort_wire: Option<String>,
+    #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
     pub desktop_protocol: Option<String>,
@@ -850,6 +852,8 @@ pub struct ModelOptionProvider {
     pub is_current: bool,
     #[serde(default)]
     pub authenticated: Option<bool>,
+    #[serde(default)]
+    pub capabilities: std::collections::HashMap<String, Value>,
 }
 
 impl ModelOptionProvider {

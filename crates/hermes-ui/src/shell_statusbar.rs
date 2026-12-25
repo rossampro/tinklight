@@ -54,11 +54,10 @@ pub fn render_status_bar(
         .map(|t| t.subagents.iter().filter(|s| s.is_live()).count())
         .unwrap_or(0);
     let tokens = tr.and_then(|t| t.total_tokens);
-    let effort_label = tr
-        .and_then(|t| t.reasoning_effort.as_deref())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("auto")
-        .to_string();
+    let effort_label = crate::state::reasoning_pill_label(
+        tr.and_then(|t| t.reasoning_effort.as_deref()),
+        tr.and_then(|t| t.reasoning_effort_wire.as_deref()),
+    );
 
     let model_label = if view.state.active_model.is_empty() {
         "model".to_string()
@@ -210,9 +209,11 @@ pub fn render_status_bar(
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, cx| {
-                            this.cycle_reasoning_effort(cx);
+                            cx.stop_propagation();
+                            this.state.active_page = ActivePage::Chat;
+                            this.toggle_reasoning_menu(cx);
                         }))
-                        .child(format!("Effort: {effort_label}")),
+                        .child(format!("Thinking: {effort_label} ▾")),
                 )
                 .child(
                     div()
