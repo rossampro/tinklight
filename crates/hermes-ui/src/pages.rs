@@ -23,6 +23,7 @@ pub fn render_page(
         ActivePage::Settings => render_settings(view, window, cx),
         ActivePage::Connections => render_connections(view, window, cx),
         ActivePage::Routines => render_routines(view, window, cx),
+        ActivePage::Library => crate::library_page::render_library_page(view, window, cx),
         ActivePage::Skills => render_skills(view, window, cx),
         ActivePage::Messaging => render_messaging(view, cx),
         ActivePage::Chat => div(),

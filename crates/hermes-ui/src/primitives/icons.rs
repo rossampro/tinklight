@@ -12,6 +12,7 @@ pub enum PortalIcon {
     Groups,
     Board,
     Routines,
+    Library,
     Skills,
     Messaging,
     Connections,
@@ -35,6 +36,7 @@ impl PortalIcon {
         Self::Groups,
         Self::Board,
         Self::Routines,
+        Self::Library,
         Self::Skills,
         Self::Messaging,
         Self::Connections,
@@ -63,6 +65,8 @@ impl PortalIcon {
             Self::Board => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="4" width="6" height="2" fill="#ffffff"/><rect x="2" y="18" width="6" height="2" fill="#ffffff"/><rect x="2" y="6" width="2" height="12" fill="#ffffff"/><rect x="6" y="6" width="2" height="12" fill="#ffffff"/><rect x="9" y="4" width="6" height="2" fill="#ffffff"/><rect x="9" y="12" width="6" height="2" fill="#ffffff"/><rect x="9" y="6" width="2" height="6" fill="#ffffff"/><rect x="13" y="6" width="2" height="6" fill="#ffffff"/><rect x="16" y="4" width="6" height="2" fill="#ffffff"/><rect x="16" y="16" width="6" height="2" fill="#ffffff"/><rect x="16" y="6" width="2" height="10" fill="#ffffff"/><rect x="20" y="6" width="2" height="10" fill="#ffffff"/></svg>"##,
             // Clock ring with 12-to-3 hands.
             Self::Routines => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="2" fill="#ffffff"/><rect x="8" y="20" width="8" height="2" fill="#ffffff"/><rect x="2" y="8" width="2" height="8" fill="#ffffff"/><rect x="20" y="8" width="2" height="8" fill="#ffffff"/><rect x="6" y="4" width="2" height="2" fill="#ffffff"/><rect x="4" y="6" width="2" height="2" fill="#ffffff"/><rect x="16" y="4" width="2" height="2" fill="#ffffff"/><rect x="18" y="6" width="2" height="2" fill="#ffffff"/><rect x="4" y="16" width="2" height="2" fill="#ffffff"/><rect x="6" y="18" width="2" height="2" fill="#ffffff"/><rect x="18" y="16" width="2" height="2" fill="#ffffff"/><rect x="16" y="18" width="2" height="2" fill="#ffffff"/><rect x="11" y="7" width="2" height="6" fill="#ffffff"/><rect x="11" y="11" width="6" height="2" fill="#ffffff"/></svg>"##,
+            // 2x2 pixel gallery grid.
+            Self::Library => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="2" fill="#ffffff"/><rect x="3" y="9" width="8" height="2" fill="#ffffff"/><rect x="3" y="5" width="2" height="4" fill="#ffffff"/><rect x="9" y="5" width="2" height="4" fill="#ffffff"/><rect x="13" y="3" width="8" height="2" fill="#ffffff"/><rect x="13" y="9" width="8" height="2" fill="#ffffff"/><rect x="13" y="5" width="2" height="4" fill="#ffffff"/><rect x="19" y="5" width="2" height="4" fill="#ffffff"/><rect x="3" y="13" width="8" height="2" fill="#ffffff"/><rect x="3" y="19" width="8" height="2" fill="#ffffff"/><rect x="3" y="15" width="2" height="4" fill="#ffffff"/><rect x="9" y="15" width="2" height="4" fill="#ffffff"/><rect x="13" y="13" width="8" height="2" fill="#ffffff"/><rect x="13" y="19" width="8" height="2" fill="#ffffff"/><rect x="13" y="15" width="2" height="4" fill="#ffffff"/><rect x="19" y="15" width="2" height="4" fill="#ffffff"/></svg>"##,
             // Modular blocks (three aligned squares + offset top-right block).
             Self::Skills => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="4" width="8" height="2" fill="#ffffff"/><rect x="2" y="10" width="8" height="2" fill="#ffffff"/><rect x="2" y="6" width="2" height="4" fill="#ffffff"/><rect x="8" y="6" width="2" height="4" fill="#ffffff"/><rect x="2" y="14" width="8" height="2" fill="#ffffff"/><rect x="2" y="20" width="8" height="2" fill="#ffffff"/><rect x="2" y="16" width="2" height="4" fill="#ffffff"/><rect x="8" y="16" width="2" height="4" fill="#ffffff"/><rect x="12" y="14" width="8" height="2" fill="#ffffff"/><rect x="12" y="20" width="8" height="2" fill="#ffffff"/><rect x="12" y="16" width="2" height="4" fill="#ffffff"/><rect x="18" y="16" width="2" height="4" fill="#ffffff"/><rect x="14" y="2" width="8" height="2" fill="#ffffff"/><rect x="14" y="8" width="8" height="2" fill="#ffffff"/><rect x="14" y="4" width="2" height="4" fill="#ffffff"/><rect x="20" y="4" width="2" height="4" fill="#ffffff"/></svg>"##,
             // Envelope with V-flap.

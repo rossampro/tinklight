@@ -14,6 +14,7 @@ const PRIMARY_PAGES: &[(ActivePage, PortalIcon)] = &[
     (ActivePage::Groups, PortalIcon::Groups),
     (ActivePage::Board, PortalIcon::Board),
     (ActivePage::Routines, PortalIcon::Routines),
+    (ActivePage::Library, PortalIcon::Library),
     (ActivePage::Skills, PortalIcon::Skills),
     (ActivePage::Messaging, PortalIcon::Messaging),
 ];

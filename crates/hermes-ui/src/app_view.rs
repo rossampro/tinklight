@@ -77,6 +77,7 @@ pub struct HermesAppView {
     pub ep_model_input: Entity<TextInput>,
     pub ep_key_input: Entity<TextInput>,
     pub split_composer_input: Entity<TextInput>,
+    pub library_search_input: Entity<TextInput>,
     pub terminal_focus: FocusHandle,
     pub pty: NativePtyManager,
     pub webview: Option<EmbeddedWebView>,
@@ -148,6 +149,15 @@ impl HermesAppView {
         let ep_key_input = cx.new(|cx| TextInput::new(cx, "API key (optional)", false, true));
         let split_composer_input =
             cx.new(|cx| TextInput::new(cx, "Message split chat…", true, false));
+        let library_search_input =
+            cx.new(|cx| TextInput::new(cx, "Filter library…", false, false));
+        cx.subscribe(&library_search_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Changed(q) = action {
+                this.state.library_search = q.clone();
+                cx.notify();
+            }
+        })
+        .detach();
         let split_transcript_list = ListState::new(0, ListAlignment::Bottom, px(300.0));
         split_transcript_list.set_follow_mode(FollowMode::Tail);
         cx.subscribe(&split_composer_input, |this, _, action: &TextInputAction, cx| {
@@ -544,6 +554,7 @@ impl HermesAppView {
             ep_model_input,
             ep_key_input,
             split_composer_input,
+            library_search_input,
             terminal_focus,
             pty: NativePtyManager::new(),
             webview: None,
@@ -1353,6 +1364,17 @@ impl HermesAppView {
                     let _ = self.cmd_tx.send(AppCommand::FetchLocalModels {
                         profile: self.state.active_profile.clone(),
                     });
+                }
+            }
+            ActivePage::Library => {
+                let urls: Vec<String> = self
+                    .state
+                    .transcripts
+                    .values()
+                    .flat_map(|t| t.messages.iter().map(|m| m.text.clone()))
+                    .collect();
+                for t in urls {
+                    self.queue_remote_images_for_text(&t);
                 }
             }
             _ => {}

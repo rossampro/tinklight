@@ -62,6 +62,7 @@ pub enum ActivePage {
     Groups,
     Board,
     Routines,
+    Library,
     Skills,
     Messaging,
     Connections,
@@ -75,6 +76,7 @@ impl ActivePage {
         Self::Groups,
         Self::Board,
         Self::Routines,
+        Self::Library,
         Self::Skills,
         Self::Messaging,
         Self::Connections,
@@ -88,6 +90,7 @@ impl ActivePage {
             Self::Groups => "Groups",
             Self::Board => "Board",
             Self::Routines => "Routines",
+            Self::Library => "Library",
             Self::Skills => "Skills",
             Self::Messaging => "Messaging",
             Self::Connections => "Connections",
@@ -130,6 +133,16 @@ impl RightPaneTab {
 pub enum OverviewItemFilter {
     #[default]
     All,
+    Artifacts,
+    Files,
+    Links,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LibraryFilter {
+    #[default]
+    All,
+    Images,
     Artifacts,
     Files,
     Links,
@@ -734,6 +747,8 @@ pub struct AppState {
     pub right_wide: bool,
     pub right_tab: RightPaneTab,
     pub overview_item_filter: OverviewItemFilter,
+    pub library_filter: LibraryFilter,
+    pub library_search: String,
     pub right_panel_by_session: HashMap<String, bool>,
     pub workspace_root: PathBuf,
     pub fs_expanded: HashSet<PathBuf>,
@@ -898,6 +913,8 @@ impl AppState {
             right_wide: false,
             right_tab: RightPaneTab::Overview,
             overview_item_filter: OverviewItemFilter::All,
+            library_filter: LibraryFilter::All,
+            library_search: String::new(),
             right_panel_by_session: HashMap::new(),
             workspace_root,
             fs_expanded: HashSet::new(),
