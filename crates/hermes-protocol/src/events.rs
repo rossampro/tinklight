@@ -135,6 +135,13 @@ pub enum GatewayEvent {
         kind: String,
         raw: Value,
     },
+    PreviewOpen {
+        url: String,
+        label: Option<String>,
+    },
+    PreviewClose {
+        url: Option<String>,
+    },
     Unknown {
         event_type: String,
         raw: Value,
@@ -231,6 +238,13 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
                 })
                 .unwrap_or_default(),
             reason: opt_str(&p, "reason").unwrap_or_default(),
+        },
+        "preview.open" => GatewayEvent::PreviewOpen {
+            url: opt_str(&p, "url").unwrap_or_default(),
+            label: opt_str(&p, "label"),
+        },
+        "preview.close" => GatewayEvent::PreviewClose {
+            url: opt_str(&p, "url"),
         },
         t if t.starts_with("subagent.") => GatewayEvent::Subagent {
             kind: t.to_string(),

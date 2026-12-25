@@ -250,12 +250,12 @@ AppCommand::CreateSession {
                     }
                 });
             }
-AppCommand::MutateReasoning {
+            AppCommand::MutateReasoning {
                 profile,
                 session_id,
                 effort,
                 revision,
-                generation: _,
+                generation,
             } => {
                 let cl = client.clone();
                 let tx = ui_tx.clone();
@@ -265,9 +265,9 @@ AppCommand::MutateReasoning {
                         profile: Some(profile.clone()),
                         request_id: uuid_like_id(),
                         expected_revision: revision,
-                        expected_generation: None,
+                        expected_generation: Some(generation),
                         operation: "reasoning".to_string(),
-                        payload: json!({ "effort": effort }),
+                        payload: json!({ "effort": normalize_reasoning_effort_wire(&effort) }),
                     };
                     match call_session_mutate(&cl, params).await {
                         Ok(val) => {
@@ -1028,11 +1028,27 @@ async fn submit_prompt(
     }
 }
 
+pub(crate) fn normalize_reasoning_effort_wire(effort: &str) -> Value {
+    let norm = effort.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "" | "auto" | "default" => Value::Null,
+        "off" | "false" | "disabled" | "none" => Value::String("none".to_string()),
+        _ => Value::String(norm),
+    }
+}
+
 async fn call_session_mutate(
     client: &GatewayWsClient,
     mut params: SessionMutateParams,
 ) -> Result<Value, GatewayWsError> {
-    let first = client.call_typed_raw("session.mutate", &params, 30_000).await;
+    let timeout_ms = if params.operation == "compress" {
+        120_000
+    } else {
+        30_000
+    };
+    let first = client
+        .call_typed_raw("session.mutate", &params, timeout_ms)
+        .await;
     match first {
         Err(GatewayWsError::Rpc(ref err)) => {
             let reason = err
@@ -1061,7 +1077,9 @@ async fn call_session_mutate(
                         params.expected_generation = Some(g);
                     }
                     params.request_id = uuid_like_id();
-                    return client.call_typed_raw("session.mutate", &params, 30_000).await;
+                    return client
+                        .call_typed_raw("session.mutate", &params, timeout_ms)
+                        .await;
                 }
             }
             first
@@ -1145,6 +1163,21 @@ pub(crate) async fn fetch_sessions(
             profile: profile.to_string(),
             sessions: merged,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_reasoning_effort_maps_auto_off_and_levels() {
+        assert_eq!(normalize_reasoning_effort_wire(""), Value::Null);
+        assert_eq!(normalize_reasoning_effort_wire(" Auto "), Value::Null);
+        assert_eq!(normalize_reasoning_effort_wire("default"), Value::Null);
+        assert_eq!(normalize_reasoning_effort_wire("off"), json!("none"));
+        assert_eq!(normalize_reasoning_effort_wire("DISABLED"), json!("none"));
+        assert_eq!(normalize_reasoning_effort_wire("High"), json!("high"));
     }
 }
 

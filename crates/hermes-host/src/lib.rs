@@ -30,7 +30,10 @@ pub use paths::{
 };
 pub use pty::{NativePtyManager, TerminalLine, TerminalSpan, ansi_256_to_rgb};
 pub use single_instance::SingleInstanceGuard;
-pub use webview_win::{DEFAULT_ARTIFACT_HTML, EmbeddedWebView, is_allowed_preview_url};
+pub use webview_win::{
+    DEFAULT_ARTIFACT_HTML, EmbeddedWebView, build_preview_act_script, build_preview_read_script,
+    is_allowed_preview_url, parse_webview_eval_json, slice_preview_read_result,
+};
 pub use win32_os::{
     TraySignal, Win32TrayHost, apply_window_icon_from_ico, is_window_foreground, pick_ico_entry,
     raise_window,

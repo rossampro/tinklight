@@ -92,6 +92,8 @@ pub struct HermesAppView {
     pub resizing_split_pane: bool,
     pub spinner_frame: usize,
     spinner_running: bool,
+    pending_preview_load: Option<String>,
+    pending_preview_requests: Vec<hermes_gateway::InboundServerRequest>,
     local_jobs_polling: bool,
     pty_polling: bool,
     screen_polling: bool,
@@ -583,6 +585,8 @@ impl HermesAppView {
             resizing_split_pane: false,
             spinner_frame: 0,
             spinner_running: false,
+            pending_preview_load: None,
+            pending_preview_requests: Vec::new(),
             local_jobs_polling: false,
             pty_polling: false,
             screen_polling: false,
@@ -895,6 +899,29 @@ impl HermesAppView {
                 });
             }
             GatewayUiUpdate::Event(env) => {
+                match &env.event {
+                    GatewayEvent::PreviewOpen { url, .. } => {
+                        let trimmed = url.trim();
+                        if !trimmed.is_empty() && hermes_host::is_allowed_preview_url(trimmed) {
+                            self.state.preview_url = trimmed.to_string();
+                            self.preview_url_input
+                                .update(cx, |i, cx| i.set_text(trimmed.to_string(), cx));
+                            self.state.right_tab = RightPaneTab::Preview;
+                            self.state.right_open = true;
+                            self.state.remember_right_open_for_active();
+                            self.pending_preview_load = Some(trimmed.to_string());
+                        }
+                    }
+                    GatewayEvent::PreviewClose { .. }
+                        if self.state.right_tab == RightPaneTab::Preview =>
+                    {
+                        self.state.right_open = false;
+                        if let Some(wv) = &self.webview {
+                            wv.set_visible(false);
+                        }
+                    }
+                    _ => {}
+                }
                 let completed = matches!(env.event, GatewayEvent::MessageComplete { .. });
                 let is_active_event = env.session_id.is_some()
                     && env.session_id.as_deref() == self.state.active_session_id();
@@ -943,16 +970,18 @@ impl HermesAppView {
                 }
             }
             GatewayUiUpdate::ServerRequest(req) => {
-                if self.state.prefs.notifications_enabled {
-                    let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
-                        title: "Hermes needs input".to_string(),
-                        body: format!(
-                            "Approval or input requested ({}) in {}",
-                            req.method, self.state.active_profile
-                        ),
-                    });
+                if let Some(interactive) = self.try_handle_desktop_bridge_request(req) {
+                    if self.state.prefs.notifications_enabled {
+                        let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
+                            title: "Hermes needs input".to_string(),
+                            body: format!(
+                                "Approval or input requested ({}) in {}",
+                                interactive.method, self.state.active_profile
+                            ),
+                        });
+                    }
+                    self.state.push_server_request(interactive);
                 }
-                self.state.push_server_request(req);
             }
             GatewayUiUpdate::FocusQuickEntry => {
                 self.state.active_page = ActivePage::Chat;
@@ -2032,6 +2061,200 @@ impl HermesAppView {
         }
     }
 
+    fn try_handle_desktop_bridge_request(
+        &mut self,
+        req: hermes_gateway::InboundServerRequest,
+    ) -> Option<hermes_gateway::InboundServerRequest> {
+        let params = match &req.kind {
+            hermes_protocol::ServerRequestKind::Other { params, .. } => params.clone(),
+            _ => return Some(req),
+        };
+        match req.method.as_str() {
+            "terminal.read" => {
+                let text = self.pty.snapshot_lines().join("\n");
+                let chars: Vec<char> = text.chars().collect();
+                let total = chars.len();
+                let start = params
+                    .get("start")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(0)
+                    .min(total);
+                let count = params
+                    .get("count")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(24_000)
+                    .clamp(1, 24_000);
+                let end = start.saturating_add(count).min(total);
+                let slice: String = chars[start..end].iter().collect();
+                let payload = serde_json::json!({
+                    "start": start,
+                    "end": end,
+                    "total_chars": total,
+                    "text": slice,
+                });
+                let _ = req.handle.respond(serde_json::json!({
+                    "value": serde_json::to_string(&payload).unwrap_or_default()
+                }));
+                None
+            }
+            "preview.read" => {
+                self.handle_preview_read_request(req, params);
+                None
+            }
+            "preview.act" => {
+                self.handle_preview_act_request(req, params);
+                None
+            }
+            "theme.apply" => {
+                if let Some(mode) = params.get("mode").and_then(serde_json::Value::as_str) {
+                    match mode {
+                        "light" => self.state.set_theme_mode(hermes_theme::ThemeMode::Light),
+                        "dark" => self.state.set_theme_mode(hermes_theme::ThemeMode::Dark),
+                        _ => {}
+                    }
+                }
+                if let Some(accent) = params.get("accent").and_then(serde_json::Value::as_str) {
+                    let norm = accent.trim().to_ascii_lowercase();
+                    let mapped = match norm.as_str() {
+                        "blue" => Some(hermes_theme::PortalAccent::Blue),
+                        "violet" | "purple" => Some(hermes_theme::PortalAccent::Violet),
+                        "pink" | "rose" => Some(hermes_theme::PortalAccent::Pink),
+                        "red" => Some(hermes_theme::PortalAccent::Red),
+                        "orange" | "amber" => Some(hermes_theme::PortalAccent::Orange),
+                        "yellow" => Some(hermes_theme::PortalAccent::Yellow),
+                        "green" | "emerald" => Some(hermes_theme::PortalAccent::Green),
+                        "cyan" | "teal" => Some(hermes_theme::PortalAccent::Cyan),
+                        _ => None,
+                    };
+                    if let Some(a) = mapped {
+                        self.state.set_accent(a);
+                    }
+                }
+                let _ = req.handle.respond(serde_json::json!({
+                    "value": serde_json::to_string(&serde_json::json!({ "success": true })).unwrap_or_default()
+                }));
+                None
+            }
+            "window.read" | "tour" | "theme.pick" => {
+                let _ = req.handle.respond(serde_json::json!({ "value": "" }));
+                None
+            }
+            _ => Some(req),
+        }
+    }
+
+    fn handle_preview_read_request(
+        &mut self,
+        req: hermes_gateway::InboundServerRequest,
+        params: serde_json::Value,
+    ) {
+        let Some(wv) = &self.webview else {
+            if self.pending_preview_load.is_some() {
+                self.pending_preview_requests.push(req);
+            } else {
+                let _ = req.handle.respond(serde_json::json!({ "value": "" }));
+            }
+            return;
+        };
+        let start = params
+            .get("start")
+            .and_then(serde_json::Value::as_u64)
+            .map(|n| n as usize);
+        let count = params
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .map(|n| n as usize);
+        let handle = req.handle.clone();
+        if let Err(e) = wv.evaluate_script_with_callback(
+            hermes_host::build_preview_read_script(),
+            move |raw| {
+                let val = hermes_host::parse_webview_eval_json(&raw);
+                let windowed = hermes_host::slice_preview_read_result(val, start, count);
+                let _ = handle.respond(serde_json::json!({
+                    "value": serde_json::to_string(&windowed).unwrap_or_default()
+                }));
+            },
+        ) {
+            let err = serde_json::json!({ "success": false, "error": e });
+            let _ = req.handle.respond(serde_json::json!({
+                "value": serde_json::to_string(&err).unwrap_or_default()
+            }));
+        }
+    }
+
+    fn handle_preview_act_request(
+        &mut self,
+        req: hermes_gateway::InboundServerRequest,
+        params: serde_json::Value,
+    ) {
+        let action = params
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if action == "vault" {
+            let msg = serde_json::json!({
+                "success": false,
+                "error": "Preview vault bindings are not supported in this client."
+            });
+            let _ = req.handle.respond(serde_json::json!({
+                "value": serde_json::to_string(&msg).unwrap_or_default()
+            }));
+            return;
+        }
+        let Some(wv) = &self.webview else {
+            if self.pending_preview_load.is_some() {
+                self.pending_preview_requests.push(req);
+            } else {
+                let msg = serde_json::json!({
+                    "success": false,
+                    "error": "No live page is open in the in-app browser — open one with open_preview first."
+                });
+                let _ = req.handle.respond(serde_json::json!({
+                    "value": serde_json::to_string(&msg).unwrap_or_default()
+                }));
+            }
+            return;
+        };
+        if action == "reload" {
+            wv.reload();
+            let msg = serde_json::json!({
+                "success": true,
+                "acted": "reloaded",
+                "url": wv.url().unwrap_or_default(),
+            });
+            let _ = req.handle.respond(serde_json::json!({
+                "value": serde_json::to_string(&msg).unwrap_or_default()
+            }));
+            return;
+        }
+        let script = match hermes_host::build_preview_act_script(&params) {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = serde_json::json!({ "success": false, "error": e });
+                let _ = req.handle.respond(serde_json::json!({
+                    "value": serde_json::to_string(&msg).unwrap_or_default()
+                }));
+                return;
+            }
+        };
+        let handle = req.handle.clone();
+        if let Err(e) = wv.evaluate_script_with_callback(&script, move |raw| {
+            let val = hermes_host::parse_webview_eval_json(&raw);
+            let _ = handle.respond(serde_json::json!({
+                "value": serde_json::to_string(&val).unwrap_or_default()
+            }));
+        }) {
+            let msg = serde_json::json!({ "success": false, "error": e });
+            let _ = req.handle.respond(serde_json::json!({
+                "value": serde_json::to_string(&msg).unwrap_or_default()
+            }));
+        }
+    }
+
     pub fn load_preview_url(&mut self, raw: String, window: &mut Window, cx: &mut Context<Self>) {
         self.state.preview_url = raw.trim().to_string();
         self.sync_preview_webview(window, cx);
@@ -3039,6 +3262,15 @@ impl HermesAppView {
 
 impl Render for HermesAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(url) = self.pending_preview_load.take() {
+            self.load_preview_url(url, window, cx);
+        }
+        if !self.pending_preview_requests.is_empty() && self.webview.is_some() {
+            let pending = std::mem::take(&mut self.pending_preview_requests);
+            for req in pending {
+                let _ = self.try_handle_desktop_bridge_request(req);
+            }
+        }
         let vp = window.viewport_size();
         let vp_key = (
             f32::from(vp.width) as u32,
