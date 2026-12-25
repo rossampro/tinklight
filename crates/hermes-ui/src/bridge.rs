@@ -140,6 +140,13 @@ pub enum AppCommand {
     RefreshSessions {
         profile: String,
     },
+    FetchArchivedSessions {
+        profile: String,
+    },
+    UnarchiveSession {
+        profile: String,
+        session_id: String,
+    },
     ReplaySince {
         profile: String,
         session_id: String,
@@ -156,6 +163,22 @@ pub enum AppCommand {
         schedule: String,
         prompt: String,
         profile: Option<String>,
+        deliver: Option<String>,
+    },
+    UpdateCron {
+        job_id: String,
+        profile: Option<String>,
+        name: String,
+        schedule: String,
+        prompt: String,
+        deliver: Option<String>,
+    },
+    FetchCronDeliveryTargets {
+        profile: String,
+    },
+    FetchCronRuns {
+        job_id: String,
+        profile: String,
     },
     ToggleCron {
         job_id: String,
@@ -455,6 +478,15 @@ pub enum GatewayUiUpdate {
     Event(GatewayEventEnvelope),
     ServerRequest(InboundServerRequest),
     CronData(Value),
+    CronDeliveryTargets(Vec<Value>),
+    CronRuns {
+        job_id: String,
+        runs: Vec<Value>,
+    },
+    ArchivedSessions {
+        profile: String,
+        sessions: Vec<SessionListRow>,
+    },
     SkillsData(Value),
     SkillsNotice(String),
     McpServersData(Value),

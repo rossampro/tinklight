@@ -176,6 +176,8 @@ pub struct UiPreferences {
     pub sidebar_open: bool,
     #[serde(default)]
     pub right_width: Option<f32>,
+    #[serde(default)]
+    pub pinned_sessions: Vec<String>,
 }
 
 impl Default for UiPreferences {
@@ -193,6 +195,7 @@ impl Default for UiPreferences {
             hidden_agents_expanded: false,
             sidebar_open: true,
             right_width: None,
+            pinned_sessions: Vec::new(),
         }
     }
 }
@@ -680,11 +683,15 @@ pub struct AppState {
     pub model_providers: Vec<ModelOptionProvider>,
     pub slash_suggestions: Vec<DesktopSlashSuggestion>,
     pub slash_selected: usize,
+    pub at_ref_selected: usize,
     pub overlay: ActiveOverlay,
     pub overlay_selected: usize,
     pub sidebar_filter: String,
     pub sidebar_open: bool,
     pub sidebar_search_open: bool,
+    pub show_archived_sidebar: bool,
+    pub archived_sessions_by_profile: HashMap<String, Vec<SessionListRow>>,
+    pub pinned_set: HashSet<String>,
     pub selecting_message_id: Option<String>,
     pub context_menu_session: Option<(String, String)>,
     pub renaming_session: Option<(String, String)>,
@@ -696,6 +703,7 @@ pub struct AppState {
     pub copied_notice_id: Option<String>,
     pub prompt_history: Vec<String>,
     pub history_cursor: Option<usize>,
+    pub history_draft_backup: Option<String>,
     pub skin_override: Option<Value>,
     pub hidden_set: HashSet<String>,
     pub collapsed_set: HashSet<String>,
@@ -726,6 +734,11 @@ pub struct AppState {
     pub cron_data: Option<Value>,
     pub cron_error: Option<String>,
     pub cron_pending_ids: HashSet<String>,
+    pub editing_cron: Option<(String, String)>,
+    pub cron_deliver_pick: String,
+    pub cron_delivery_targets: Vec<Value>,
+    pub cron_runs_open_id: Option<String>,
+    pub cron_runs_by_job: HashMap<String, Vec<Value>>,
     pub skills_data: Option<Value>,
     pub skills_notice: Option<String>,
     pub skills_filter: String,
@@ -787,6 +800,7 @@ impl AppState {
         let palette = PortalPalette::build(prefs.mode, prefs.accent);
         let hidden_set = prefs.hidden_agents.iter().cloned().collect();
         let collapsed_set = prefs.collapsed_agents.iter().cloned().collect();
+        let pinned_set = prefs.pinned_sessions.iter().cloned().collect();
         let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let sidebar_open = prefs.sidebar_open;
         let connection_registry = ConnectionRegistry::load();
@@ -822,11 +836,15 @@ impl AppState {
             model_providers: Vec::new(),
             slash_suggestions: offline_slash_suggestions(),
             slash_selected: 0,
+            at_ref_selected: 0,
             overlay: ActiveOverlay::None,
             overlay_selected: 0,
             sidebar_filter: String::new(),
             sidebar_open,
             sidebar_search_open: false,
+            show_archived_sidebar: false,
+            archived_sessions_by_profile: HashMap::new(),
+            pinned_set,
             selecting_message_id: None,
             context_menu_session: None,
             renaming_session: None,
@@ -838,6 +856,7 @@ impl AppState {
             copied_notice_id: None,
             prompt_history: Vec::new(),
             history_cursor: None,
+            history_draft_backup: None,
             skin_override: None,
             hidden_set,
             collapsed_set,
@@ -864,6 +883,11 @@ impl AppState {
             cron_data: None,
             cron_error: None,
             cron_pending_ids: HashSet::new(),
+            editing_cron: None,
+            cron_deliver_pick: "local".to_string(),
+            cron_delivery_targets: Vec::new(),
+            cron_runs_open_id: None,
+            cron_runs_by_job: HashMap::new(),
             skills_data: None,
             skills_notice: None,
             skills_filter: String::new(),
@@ -1781,6 +1805,15 @@ impl AppState {
         {
             msg.notice_expanded = !msg.notice_expanded;
         }
+    }
+
+    pub fn toggle_pin_session(&mut self, session_id: &str) {
+        if !self.pinned_set.insert(session_id.to_string()) {
+            self.pinned_set.remove(session_id);
+        }
+        self.prefs.pinned_sessions = self.pinned_set.iter().cloned().collect();
+        self.prefs.pinned_sessions.sort();
+        self.prefs.save();
     }
 
     pub fn clear_finished_subagents(&mut self) {

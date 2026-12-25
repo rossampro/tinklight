@@ -35,6 +35,66 @@ pub(crate) fn agent_tile_color(name: &str) -> gpui::Rgba {
     rgb(PALETTE[hash % PALETTE.len()])
 }
 
+pub(crate) fn group_branch_sessions(
+    rows: &[hermes_protocol::SessionListRow],
+    pinned: &std::collections::HashSet<String>,
+) -> Vec<(hermes_protocol::SessionListRow, Vec<hermes_protocol::SessionListRow>)> {
+    use std::collections::{HashMap, HashSet};
+    let by_id: HashMap<&str, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.id.as_str(), i))
+        .collect();
+
+    let mut root_of: Vec<usize> = (0..rows.len()).collect();
+    for (i, slot) in root_of.iter_mut().enumerate() {
+        let mut cur = i;
+        let mut visited = HashSet::new();
+        visited.insert(cur);
+        for _ in 0..16 {
+            let Some(pid) = rows[cur].parent_session_id.as_deref().map(str::trim) else {
+                break;
+            };
+            if pid.is_empty() {
+                break;
+            }
+            let Some(&parent_idx) = by_id.get(pid) else {
+                break;
+            };
+            if !visited.insert(parent_idx) {
+                break;
+            }
+            cur = parent_idx;
+        }
+        *slot = cur;
+    }
+
+    let mut children_map: HashMap<usize, Vec<hermes_protocol::SessionListRow>> = HashMap::new();
+    let mut parents: Vec<(usize, hermes_protocol::SessionListRow)> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if root_of[i] == i {
+            parents.push((i, row.clone()));
+        } else {
+            children_map.entry(root_of[i]).or_default().push(row.clone());
+        }
+    }
+
+    parents.sort_by(|(_, a), (_, b)| {
+        let ap = pinned.contains(&a.id);
+        let bp = pinned.contains(&b.id);
+        bp.cmp(&ap)
+            .then_with(|| b.recency_secs().total_cmp(&a.recency_secs()))
+    });
+
+    parents
+        .into_iter()
+        .map(|(idx, p)| {
+            let kids = children_map.remove(&idx).unwrap_or_default();
+            (p, kids)
+        })
+        .collect()
+}
+
 pub(crate) fn render_bot_avatar(
     avatar: Option<&gpui::ImageSource>,
     label: &str,
@@ -309,15 +369,25 @@ pub fn render_sidebar(
             let mut group = div().flex().flex_col().w_full().child(agent_row);
 
             if !collapsed && !filtered.is_empty() {
-                for row in filtered {
+                let clusters = group_branch_sessions(&filtered, &view.state.pinned_set);
+                let flat_rows: Vec<(hermes_protocol::SessionListRow, bool)> = clusters
+                    .into_iter()
+                    .flat_map(|(parent, kids)| {
+                        std::iter::once((parent, false))
+                            .chain(kids.into_iter().map(|k| (k, true)))
+                    })
+                    .collect();
+                for (row, is_branch) in flat_rows {
                     let sid = row.id.clone();
                     let sid_click = sid.clone();
                     let sid_del = sid.clone();
                     let sid_ctx = sid.clone();
                     let sid_ren = sid.clone();
                     let sid_pop = sid.clone();
+                    let sid_pin = sid.clone();
                     let sid_menu_arch = sid.clone();
                     let sid_menu_del = sid.clone();
+                    let is_pinned = view.state.pinned_set.contains(&sid);
                     let p_click = pname.clone();
                     let p_del = pname.clone();
                     let p_ctx = pname.clone();
@@ -328,8 +398,15 @@ pub fn render_sidebar(
                     let is_active = active_sid.as_deref() == Some(sid.as_str());
                     let s_attn = attention_dot_color(view.state.session_attention(&pname, &sid), p);
                     let live_subs = view.state.active_subagent_count(&pname, &sid);
-                    let title = row.display_title().to_string();
-                    let title_ren = title.clone();
+                    let raw_title = row.display_title().to_string();
+                    let title = if is_branch {
+                        format!("↳ {raw_title}")
+                    } else if is_pinned {
+                        format!("★ {raw_title}")
+                    } else {
+                        raw_title.clone()
+                    };
+                    let title_ren = raw_title;
                     let is_renaming = view
                         .state
                         .renaming_session
@@ -590,6 +667,27 @@ pub fn render_sidebar(
                                 )
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!("ctx-pin-{pname}-{sid}")))
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(if is_pinned {
+                                            p.text_brand
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.state.context_menu_session = None;
+                                            this.state.toggle_pin_session(&sid_pin);
+                                            cx.notify();
+                                        }))
+                                        .child(if is_pinned { "Unpin" } else { "Pin" }),
+                                )
+                                .child(
+                                    div()
                                         .id(SharedString::from(format!("ctx-arc-{pname}-{sid}")))
                                         .cursor_pointer()
                                         .px(px(6.0))
@@ -831,6 +929,37 @@ pub fn render_sidebar(
                 )
                 .child(
                     div()
+                        .id("sidebar-archived-toggle")
+                        .cursor_pointer()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .bg(to_hsla(if view.state.show_archived_sidebar {
+                            p.surface_brand_selected
+                        } else {
+                            p.surface_keycap
+                        }))
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(if view.state.show_archived_sidebar {
+                            p.text_brand
+                        } else {
+                            p.text_tertiary
+                        }))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.state.show_archived_sidebar = !this.state.show_archived_sidebar;
+                            if this.state.show_archived_sidebar {
+                                let _ = this.cmd_tx.send(
+                                    crate::bridge::AppCommand::FetchArchivedSessions {
+                                        profile: this.state.active_profile.clone(),
+                                    },
+                                );
+                            }
+                            cx.notify();
+                        }))
+                        .child("Archived"),
+                )
+                .child(
+                    div()
                         .flex()
                         .flex_row()
                         .gap(px(4.0))
@@ -1043,7 +1172,121 @@ pub fn render_sidebar(
                 .track_scroll(&view.sidebar_scroll)
                 .px(px(12.0))
                 .pb(px(12.0))
-                .child(machine_card),
+                .child(machine_card)
+                .when(view.state.show_archived_sidebar, |d| {
+                    let prof = view.state.active_profile.clone();
+                    let archived = view
+                        .state
+                        .archived_sessions_by_profile
+                        .get(&prof)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut box_el = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .mt(px(10.0))
+                        .p(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child(format!("Archived ({})", archived.len())),
+                        );
+                    for (ai, arow) in archived.iter().take(25).enumerate() {
+                        let asid = arow.id.clone();
+                        let asid_rest = asid.clone();
+                        let aprof = prof.clone();
+                        let aprof_rest = prof.clone();
+                        box_el = box_el.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .px(px(6.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("arch-open-{ai}")))
+                                        .cursor_pointer()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.resume_session(&aprof, &asid, cx);
+                                        }))
+                                        .child(arow.display_title().to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("arch-rest-{ai}")))
+                                        .cursor_pointer()
+                                        .flex_shrink_0()
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(p.text_brand))
+                                        .on_click(cx.listener(move |this, _, _win, _cx| {
+                                            let _ = this.cmd_tx.send(
+                                                crate::bridge::AppCommand::UnarchiveSession {
+                                                    profile: aprof_rest.clone(),
+                                                    session_id: asid_rest.clone(),
+                                                },
+                                            );
+                                        }))
+                                        .child("Restore"),
+                                ),
+                        );
+                    }
+                    d.child(box_el)
+                }),
         )
         .child(hidden_footer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermes_protocol::SessionListRow;
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    #[test]
+    fn group_branch_sessions_nests_children_and_sorts_pinned_first() {
+        let rows = vec![
+            SessionListRow {
+                id: "p1".into(),
+                started_at: Some(json!(100.0)),
+                ..Default::default()
+            },
+            SessionListRow {
+                id: "p2".into(),
+                started_at: Some(json!(200.0)),
+                ..Default::default()
+            },
+            SessionListRow {
+                id: "b1".into(),
+                parent_session_id: Some("p2".into()),
+                started_at: Some(json!(250.0)),
+                ..Default::default()
+            },
+        ];
+        let mut pinned = HashSet::new();
+        pinned.insert("p1".to_string());
+        let grouped = group_branch_sessions(&rows, &pinned);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].0.id, "p1");
+        assert!(grouped[0].1.is_empty());
+        assert_eq!(grouped[1].0.id, "p2");
+        assert_eq!(grouped[1].1.len(), 1);
+        assert_eq!(grouped[1].1[0].id, "b1");
+    }
 }

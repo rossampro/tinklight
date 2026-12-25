@@ -15,6 +15,57 @@ use crate::primitives::{
 };
 use crate::state::{ChatMessage, MessageRole, PendingRequest, extract_html_code_block};
 
+/// Detect an active `@ref` token at the end of the composer text.
+/// Returns `(byte_start_of_at, query_after_at)` when preceded by start-of-string or whitespace.
+pub fn active_at_token(text: &str) -> Option<(usize, &str)> {
+    let at_pos = text.rfind('@')?;
+    if at_pos > 0 {
+        let prev = text[..at_pos].chars().next_back()?;
+        if !prev.is_whitespace() {
+            return None;
+        }
+    }
+    let query = &text[at_pos + 1..];
+    if query.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some((at_pos, query))
+}
+
+/// Extract `(goal, optional_status_or_summary)` from a `delegate_task` tool call for inline rendering.
+pub fn summarize_delegate_tool(
+    args_preview: Option<&str>,
+    result_text: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let goal = args_preview
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| {
+            v.get("goal")
+                .or_else(|| v.get("task"))
+                .and_then(serde_json::Value::as_str)
+                .map(ToString::to_string)
+                .or_else(|| {
+                    v.get("tasks")
+                        .and_then(serde_json::Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(|t| t.get("goal"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToString::to_string)
+                })
+        })
+        .map(|g| g.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())?;
+    let status = result_text
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| {
+            v.get("status")
+                .or_else(|| v.get("summary"))
+                .and_then(serde_json::Value::as_str)
+                .map(ToString::to_string)
+        });
+    Some((goal, status))
+}
+
 pub fn render_transcript(
     view: &HermesAppView,
     _window: &mut Window,
@@ -30,12 +81,14 @@ pub fn render_transcript(
     }
 
     let messages = tr.messages.clone();
+    let msg_count = messages.len();
     let show_ts = view.state.prefs.show_timestamps;
     let find_matches = view.state.find_matches.clone();
     let remote_images = view.state.remote_images.clone();
     let selecting_id = view.state.selecting_message_id.clone();
     let select_input = view.select_msg_input.clone();
     let list_state = view.transcript_list.clone();
+    let scrolled_up = msg_count > 3 && list_state.logical_scroll_top().item_ix + 3 < msg_count;
     let view_entity = cx.entity();
 
     let list_el = list(list_state, move |idx, win, cx| {
@@ -65,7 +118,9 @@ pub fn render_transcript(
     })
     .size_full();
 
+    let hover = to_hsla(p.surface_hover);
     div()
+        .relative()
         .flex()
         .flex_col()
         .flex_1()
@@ -73,6 +128,31 @@ pub fn render_transcript(
         .overflow_hidden()
         .bg(to_hsla(p.stage))
         .child(div().flex_1().w_full().child(list_el))
+        .when(scrolled_up, |d| {
+            d.child(
+                div()
+                    .id("jump-to-latest")
+                    .cursor_pointer()
+                    .absolute()
+                    .bottom(px(12.0))
+                    .right(px(24.0))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(99.0))
+                    .bg(to_hsla(p.floating))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_floating))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(to_hsla(p.text_primary))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(|this, _, _win, cx| {
+                        this.transcript_list.scroll_to_end();
+                        cx.notify();
+                    }))
+                    .child("↓ Jump to latest"),
+            )
+        })
         .into_any_element()
 }
 
@@ -545,6 +625,52 @@ fn render_message_row(
                                     .child(format!("{}{}", tool.name, dur)),
                             ),
                     );
+                if tool.name == "delegate_task"
+                    && let Some((goal, st)) = summarize_delegate_tool(
+                        tool.args_preview.as_deref(),
+                        tool.result_text.as_deref(),
+                    )
+                {
+                    card = card.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(99.0))
+                                    .bg(to_hsla(p.surface_brand_selected))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .child("Sub-agent"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .child(goal),
+                            )
+                            .when_some(st, |d, s| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(p.text_tertiary))
+                                        .child(s),
+                                )
+                            }),
+                    );
+                }
                 if tool.expanded {
                     if let Some(args) = &tool.args_preview {
                         card = card.child(
@@ -1295,6 +1421,40 @@ pub fn render_composer(
         Vec::new()
     };
 
+    let at_matches: Vec<(String, String)> = if slash_matches.is_empty()
+        && let Some((at_pos, q)) = active_at_token(&comp_text)
+    {
+        let mut cands: Vec<(String, String)> = view
+            .state
+            .fs_entries
+            .iter()
+            .take(120)
+            .map(|e| {
+                let rel = e
+                    .path
+                    .strip_prefix(&view.state.workspace_root)
+                    .unwrap_or(&e.path)
+                    .display()
+                    .to_string()
+                    .replace('\\', "/");
+                let prefix = if e.is_dir { "@folder:" } else { "@file:" };
+                (format!("{prefix}{rel}"), if e.is_dir { "folder" } else { "file" }.to_string())
+            })
+            .collect();
+        cands.push(("@url:https://".to_string(), "url".to_string()));
+        fuzzy_rank(q, &cands, |(label, _)| label.as_str())
+            .into_iter()
+            .take(8)
+            .map(|(i, _)| {
+                let (tok, kind) = &cands[i];
+                let replaced = format!("{}{tok} ", &comp_text[..at_pos]);
+                (replaced, format!("{tok} · {kind}"))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let model_pill = if view.state.active_model.is_empty() {
         "Model".to_string()
     } else {
@@ -1380,6 +1540,56 @@ pub fn render_composer(
                             } else {
                                 item.description.clone()
                             }),
+                    ),
+            );
+        }
+        wrapper = wrapper.child(pop);
+    } else if !at_matches.is_empty() {
+        let sel = view.state.at_ref_selected.min(at_matches.len() - 1);
+        let mut pop = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(520.0))
+            .mb(px(8.0))
+            .p(px(6.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(p.floating))
+            .border_1()
+            .border_color(to_hsla(p.stroke_floating));
+        for (i, (replacement, label)) in at_matches.iter().enumerate() {
+            let chosen = replacement.clone();
+            let is_sel = i == sel;
+            pop = pop.child(
+                div()
+                    .id(SharedString::from(format!("at-item-{i}")))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(if is_sel {
+                        p.surface_brand_selected
+                    } else {
+                        p.floating
+                    }))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, win, cx| {
+                        this.composer_input
+                            .update(cx, |inp, cx| inp.set_text(chosen.clone(), cx));
+                        let fh = this.composer_input.read(cx).focus_handle.clone();
+                        win.focus(&fh, cx);
+                    }))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(FONT_MONO)
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_primary))
+                            .child(label.clone()),
                     ),
             );
         }
@@ -2209,4 +2419,31 @@ pub fn render_composer(
                     ),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_at_token_detects_trailing_ref() {
+        assert_eq!(active_at_token("@main"), Some((0, "main")));
+        assert_eq!(active_at_token("look at @src/lib"), Some((8, "src/lib")));
+        assert_eq!(active_at_token("email@example.com"), None);
+        assert_eq!(active_at_token("@file:a.rs next"), None);
+        assert_eq!(active_at_token("plain text"), None);
+    }
+
+    #[test]
+    fn summarize_delegate_tool_extracts_goal_and_status() {
+        let out = summarize_delegate_tool(
+            Some(r#"{"goal":"Map the\n  rust client"}"#),
+            Some(r#"{"status":"completed"}"#),
+        );
+        assert_eq!(
+            out,
+            Some(("Map the rust client".to_string(), Some("completed".to_string())))
+        );
+        assert_eq!(summarize_delegate_tool(Some("{}"), None), None);
+    }
 }

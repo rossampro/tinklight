@@ -1356,46 +1356,214 @@ async fn run_gateway_supervisor(
                 schedule,
                 prompt,
                 profile,
+                deliver,
             } => {
                 let cl = client.clone();
-                let http = GatewayHttpClient::new(tickets.clone());
+                let http = http_client.clone();
                 let ep_slot = active_endpoint.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
                     let mut done = false;
+                    let mut body = json!({
+                        "name": name,
+                        "schedule": schedule,
+                        "prompt": prompt,
+                    });
+                    if let Some(d) = deliver.as_deref().filter(|s| !s.is_empty() && *s != "local") {
+                        body["deliver"] = json!(d);
+                    }
                     if let Some(ep) = ep_slot.lock().await.clone() {
                         let prof = profile.as_deref().unwrap_or("default");
                         done = http
-                            .post_json(
+                            .post_json(&ep, Some(prof), "/api/cron/jobs", body.clone())
+                            .await
+                            .is_ok();
+                    }
+                    if !done {
+                        let mut rpc_body = body;
+                        rpc_body["action"] = json!("create");
+                        if let Err(e) = cl.call_raw("cron.manage", rpc_body, 15_000).await {
+                            log_line("WARN", &format!("cron.manage create failed: {e}"));
+                        }
+                    }
+                    refresh_cron(&cl, &http, &ep_slot, &tx).await;
+                });
+            }
+            AppCommand::UpdateCron {
+                job_id,
+                profile,
+                name,
+                schedule,
+                prompt,
+                deliver,
+            } => {
+                let cl = client.clone();
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let mut updates = json!({
+                        "name": name,
+                        "schedule": schedule,
+                        "prompt": prompt,
+                    });
+                    if let Some(d) = deliver.as_deref().filter(|s| !s.is_empty()) {
+                        updates["deliver"] = json!(d);
+                    }
+                    let mut done = false;
+                    if is_safe_cron_job_id(&job_id)
+                        && let Some(ep) = ep_slot.lock().await.clone()
+                    {
+                        let prof = profile.as_deref().unwrap_or("default");
+                        done = http
+                            .put_json(
                                 &ep,
                                 Some(prof),
-                                "/api/cron/jobs",
-                                json!({
-                                    "name": name,
-                                    "schedule": schedule,
-                                    "prompt": prompt,
-                                }),
+                                &format!("/api/cron/jobs/{job_id}"),
+                                json!({ "updates": updates }),
                             )
                             .await
                             .is_ok();
                     }
-                    if !done
-                        && let Err(e) = cl
+                    if !done {
+                        let _ = cl
                             .call_raw(
                                 "cron.manage",
                                 json!({
-                                    "action": "create",
+                                    "action": "update",
+                                    "job_id": job_id,
                                     "name": name,
                                     "schedule": schedule,
                                     "prompt": prompt,
                                 }),
                                 15_000,
                             )
-                            .await
-                    {
-                        log_line("WARN", &format!("cron.manage create failed: {e}"));
+                            .await;
                     }
                     refresh_cron(&cl, &http, &ep_slot, &tx).await;
+                });
+            }
+            AppCommand::FetchCronDeliveryTargets { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    if let Ok(val) = http
+                        .get_json(&ep, Some(&profile), "/api/cron/delivery-targets")
+                        .await
+                    {
+                        let targets = val
+                            .get("targets")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let _ = tx.send(GatewayUiUpdate::CronDeliveryTargets(targets));
+                    }
+                });
+            }
+            AppCommand::FetchCronRuns { job_id, profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if !is_safe_cron_job_id(&job_id) {
+                        return;
+                    }
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    if let Ok(val) = http
+                        .get_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/cron/jobs/{job_id}/runs?limit=20"),
+                        )
+                        .await
+                    {
+                        let runs = val
+                            .get("runs")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let _ = tx.send(GatewayUiUpdate::CronRuns { job_id, runs });
+                    }
+                });
+            }
+            AppCommand::FetchArchivedSessions { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    if let Ok(val) = http
+                        .get_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/sessions?archived=true&limit=50",
+                        )
+                        .await
+                    {
+                        let arr = val
+                            .as_array()
+                            .or_else(|| val.get("sessions").and_then(Value::as_array))
+                            .cloned()
+                            .unwrap_or_default();
+                        let sessions: Vec<hermes_protocol::SessionListRow> = arr
+                            .into_iter()
+                            .filter_map(|v| serde_json::from_value(v).ok())
+                            .collect();
+                        let _ = tx.send(GatewayUiUpdate::ArchivedSessions { profile, sessions });
+                    }
+                });
+            }
+            AppCommand::UnarchiveSession {
+                profile,
+                session_id,
+            } => {
+                let cl = client.clone();
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let enc = hermes_gateway::encode_uri_component(&session_id);
+                        let _ = http
+                            .patch_json(
+                                &ep,
+                                Some(&profile),
+                                &format!("/api/sessions/{enc}"),
+                                json!({ "archived": false }),
+                            )
+                            .await;
+                        if let Ok(val) = http
+                            .get_json(
+                                &ep,
+                                Some(&profile),
+                                "/api/sessions?archived=true&limit=50",
+                            )
+                            .await
+                        {
+                            let arr = val
+                                .as_array()
+                                .or_else(|| val.get("sessions").and_then(Value::as_array))
+                                .cloned()
+                                .unwrap_or_default();
+                            let sessions: Vec<hermes_protocol::SessionListRow> = arr
+                                .into_iter()
+                                .filter_map(|v| serde_json::from_value(v).ok())
+                                .collect();
+                            let _ = tx.send(GatewayUiUpdate::ArchivedSessions {
+                                profile: profile.clone(),
+                                sessions,
+                            });
+                        }
+                    }
+                    fetch_sessions(&cl, &profile, &tx).await;
                 });
             }
             AppCommand::ToggleCron {

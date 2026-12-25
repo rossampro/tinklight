@@ -28,9 +28,9 @@ Standalone Rust workspace with vendored `schemas/` and SIL OFL 1.1 fonts.
 
 - [x] **Capabilities Hub**: Skills + MCP server manager (add/probe/toggle/delete) + Toolsets tab + Plugins tab (toggle)
 - [x] **Local Models (`llama.cpp`)**: Settings → Local Models tab (hardware budget, runtime install/update, quickstart, Start/Stop server, staged/catalog models, HF GGUF search/download/pause/resume/activate/eject/delete/sideload)
-- [ ] **Chat & Composer UX**: Drag-and-drop file/image overlay, `@file:`/`@folder:`/`@url:` inline reference autocomplete, floating scroll-to-bottom button, Up/Down prompt history recall, `Esc` to interrupt live turn, inline `delegate_task` status card
-- [ ] **Sidebar Organization**: Nested `/branch` tree grouping under parent chats, session pinning, archived chats view
-- [ ] **Routines Depth**: Edit existing routines, delivery target picker (local/messaging), per-routine run history viewer
+- [x] **Chat & Composer UX**: Drag-and-drop file/image overlay, `@file:`/`@folder:`/`@url:` inline reference autocomplete, floating scroll-to-bottom button, Up/Down prompt history recall, `Esc` to interrupt live turn, inline `delegate_task` status card
+- [x] **Sidebar Organization**: Nested `/branch` tree grouping under parent chats, session pinning, archived chats view
+- [x] **Routines Depth**: Edit existing routines, delivery target picker (local/messaging), per-routine run history viewer
 - [ ] **Settings Depth**: Approval/safety policies, fallback & delegation routing models, custom endpoints, env vars editor, backup & session import
 
 ### Later — Secondary Electron Features

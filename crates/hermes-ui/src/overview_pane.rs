@@ -73,6 +73,8 @@ pub(crate) struct CronJobRow {
     pub id: String,
     pub name: String,
     pub schedule: String,
+    pub prompt: String,
+    pub deliver: String,
     pub status: String,
     pub profile: String,
     pub paused: bool,
@@ -124,10 +126,25 @@ fn cron_job_from_value(job: &Value) -> Option<CronJobRow> {
     let paused = status.eq_ignore_ascii_case("paused")
         || obj.get("paused").and_then(Value::as_bool) == Some(true)
         || obj.get("enabled").and_then(Value::as_bool) == Some(false);
+    let prompt = obj
+        .get("prompt")
+        .or_else(|| obj.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let deliver = obj
+        .get("deliver")
+        .or_else(|| obj.get("delivery_target"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("local")
+        .to_string();
     Some(CronJobRow {
         id,
         name,
         schedule,
+        prompt,
+        deliver,
         status,
         profile,
         paused,

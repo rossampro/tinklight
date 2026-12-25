@@ -184,6 +184,13 @@ impl HermesAppView {
                     if this.state.overlay != ActiveOverlay::None {
                         this.state.overlay = ActiveOverlay::None;
                         cx.notify();
+                    } else if this.state.selecting_message_id.is_some() {
+                        this.state.selecting_message_id = None;
+                        cx.notify();
+                    } else if this.state.active_page == ActivePage::Chat
+                        && this.state.active_transcript().is_some_and(|t| t.running)
+                    {
+                        this.interrupt_active(cx);
                     }
                 }
                 TextInputAction::Changed(text) => {
@@ -195,6 +202,8 @@ impl HermesAppView {
                         }
                     }
                     this.state.slash_selected = 0;
+                    this.state.at_ref_selected = 0;
+                    this.state.history_cursor = None;
                     cx.notify();
                 }
                 TextInputAction::Up => {
@@ -202,7 +211,13 @@ impl HermesAppView {
                     if cur.starts_with('/') && !cur.contains(' ') {
                         this.state.slash_selected = this.state.slash_selected.saturating_sub(1);
                         cx.notify();
+                    } else if crate::chat_views::active_at_token(&cur).is_some() {
+                        this.state.at_ref_selected = this.state.at_ref_selected.saturating_sub(1);
+                        cx.notify();
                     } else if !this.state.prompt_history.is_empty() {
+                        if this.state.history_cursor.is_none() {
+                            this.state.history_draft_backup = Some(cur);
+                        }
                         let idx = match this.state.history_cursor {
                             Some(i) => i.saturating_sub(1),
                             None => this.state.prompt_history.len() - 1,
@@ -218,6 +233,26 @@ impl HermesAppView {
                     if cur.starts_with('/') && !cur.contains(' ') {
                         this.state.slash_selected = this.state.slash_selected.saturating_add(1);
                         cx.notify();
+                    } else if crate::chat_views::active_at_token(&cur).is_some() {
+                        this.state.at_ref_selected = this.state.at_ref_selected.saturating_add(1);
+                        cx.notify();
+                    } else if let Some(idx) = this.state.history_cursor {
+                        if idx + 1 < this.state.prompt_history.len() {
+                            let next = idx + 1;
+                            this.state.history_cursor = Some(next);
+                            let recalled = this.state.prompt_history[next].clone();
+                            this.composer_input
+                                .update(cx, |inp, cx| inp.set_text(recalled, cx));
+                        } else {
+                            this.state.history_cursor = None;
+                            let draft = this
+                                .state
+                                .history_draft_backup
+                                .take()
+                                .unwrap_or_default();
+                            this.composer_input
+                                .update(cx, |inp, cx| inp.set_text(draft, cx));
+                        }
                     }
                 }
                 TextInputAction::Tab => {
@@ -231,6 +266,32 @@ impl HermesAppView {
                                 format!("{} ", this.state.slash_suggestions[ranked[idx].0].name);
                             this.composer_input
                                 .update(cx, |inp, cx| inp.set_text(picked, cx));
+                        }
+                    } else if let Some((at_pos, q)) = crate::chat_views::active_at_token(&cur) {
+                        let mut cands: Vec<String> = this
+                            .state
+                            .fs_entries
+                            .iter()
+                            .take(120)
+                            .map(|e| {
+                                let rel = e
+                                    .path
+                                    .strip_prefix(&this.state.workspace_root)
+                                    .unwrap_or(&e.path)
+                                    .display()
+                                    .to_string()
+                                    .replace('\\', "/");
+                                let prefix = if e.is_dir { "@folder:" } else { "@file:" };
+                                format!("{prefix}{rel}")
+                            })
+                            .collect();
+                        cands.push("@url:https://".to_string());
+                        let ranked = fuzzy_rank(q, &cands, |s| s.as_str());
+                        if !ranked.is_empty() {
+                            let idx = this.state.at_ref_selected.min(ranked.len() - 1);
+                            let replaced = format!("{}{} ", &cur[..at_pos], cands[ranked[idx].0]);
+                            this.composer_input
+                                .update(cx, |inp, cx| inp.set_text(replaced, cx));
                         }
                     }
                 }
@@ -807,6 +868,17 @@ impl HermesAppView {
                 }
                 self.state.cron_data = Some(v);
             }
+            GatewayUiUpdate::CronDeliveryTargets(targets) => {
+                self.state.cron_delivery_targets = targets;
+            }
+            GatewayUiUpdate::CronRuns { job_id, runs } => {
+                self.state.cron_runs_by_job.insert(job_id, runs);
+            }
+            GatewayUiUpdate::ArchivedSessions { profile, sessions } => {
+                self.state
+                    .archived_sessions_by_profile
+                    .insert(profile, sessions);
+            }
             GatewayUiUpdate::SkillsData(v) => self.state.skills_data = Some(v),
             GatewayUiUpdate::SkillsNotice(msg) => self.state.skills_notice = Some(msg),
             GatewayUiUpdate::McpServersData(v) => self.state.mcp_data = Some(v),
@@ -1039,6 +1111,9 @@ impl HermesAppView {
             }
             ActivePage::Routines => {
                 let _ = self.cmd_tx.send(AppCommand::FetchCron);
+                let _ = self.cmd_tx.send(AppCommand::FetchCronDeliveryTargets {
+                    profile: self.state.active_profile.clone(),
+                });
             }
             ActivePage::Skills => match self.state.capabilities_tab {
                 crate::state::CapabilitiesTab::Skills => {
@@ -2042,6 +2117,10 @@ impl HermesAppView {
                 let fh = self.composer_input.read(cx).focus_handle.clone();
                 window.focus(&fh, cx);
                 cx.notify();
+            } else if self.state.active_page == ActivePage::Chat
+                && self.state.active_transcript().is_some_and(|t| t.running)
+            {
+                self.interrupt_active(cx);
             }
         }
     }
@@ -2103,6 +2182,29 @@ impl Render for HermesAppView {
             .text_color(fg)
             .font_family(FONT_BODY)
             .on_key_down(cx.listener(|this, ev, win, cx| this.on_global_key_down(ev, win, cx)))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _win, cx| {
+                let mut added = false;
+                for p in paths.paths() {
+                    if p.is_file() {
+                        let s = p.display().to_string();
+                        if !this
+                            .state
+                            .attached_files
+                            .iter()
+                            .any(|a| matches!(a, crate::bridge::PendingAttachment::FilePath(existing) if existing == &s))
+                        {
+                            this.state
+                                .attached_files
+                                .push(crate::bridge::PendingAttachment::FilePath(s));
+                            added = true;
+                        }
+                    }
+                }
+                if added {
+                    this.state.active_page = ActivePage::Chat;
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, win, cx| {
                 if !this.resizing_right_sidebar {
                     return;

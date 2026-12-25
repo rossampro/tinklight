@@ -1455,6 +1455,82 @@ fn render_routines(
                                         }))
                                         .child("Run now"),
                                 )
+                                .child({
+                                    let edit_id = id_toggle.clone();
+                                    let edit_prof = job_profile_tog.clone();
+                                    let edit_name = job.name.clone();
+                                    let edit_sched = job.schedule.clone();
+                                    let edit_prompt = job.prompt.clone();
+                                    let edit_deliver = job.deliver.clone();
+                                    div()
+                                        .id(SharedString::from(format!("cron-edit-{i}")))
+                                        .cursor_pointer()
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(5.0))
+                                        .bg(to_hsla(p.surface_keycap))
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .on_click(cx.listener(move |this, _, win, cx| {
+                                            this.state.editing_cron =
+                                                Some((edit_id.clone(), edit_prof.clone()));
+                                            this.state.cron_deliver_pick = edit_deliver.clone();
+                                            this.cron_name_input.update(cx, |inp, cx| {
+                                                inp.set_text(edit_name.clone(), cx)
+                                            });
+                                            this.cron_sched_input.update(cx, |inp, cx| {
+                                                inp.set_text(edit_sched.clone(), cx)
+                                            });
+                                            this.cron_prompt_input.update(cx, |inp, cx| {
+                                                inp.set_text(edit_prompt.clone(), cx)
+                                            });
+                                            let fh = this.cron_name_input.read(cx).focus_handle.clone();
+                                            win.focus(&fh, cx);
+                                            cx.notify();
+                                        }))
+                                        .child("Edit")
+                                })
+                                .child({
+                                    let runs_id = id_toggle.clone();
+                                    let runs_prof = job_profile_tog.clone();
+                                    let open_here =
+                                        view.state.cron_runs_open_id.as_deref() == Some(runs_id.as_str());
+                                    div()
+                                        .id(SharedString::from(format!("cron-runs-{i}")))
+                                        .cursor_pointer()
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(5.0))
+                                        .bg(to_hsla(if open_here {
+                                            p.surface_brand_selected
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(if open_here {
+                                            p.text_brand
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            if this.state.cron_runs_open_id.as_deref()
+                                                == Some(runs_id.as_str())
+                                            {
+                                                this.state.cron_runs_open_id = None;
+                                            } else {
+                                                this.state.cron_runs_open_id =
+                                                    Some(runs_id.clone());
+                                                let _ = this.cmd_tx.send(
+                                                    AppCommand::FetchCronRuns {
+                                                        job_id: runs_id.clone(),
+                                                        profile: runs_prof.clone(),
+                                                    },
+                                                );
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child("Runs")
+                                })
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("cron-tog-{i}")))
@@ -1495,6 +1571,87 @@ fn render_routines(
                         )
                     }),
             );
+            if view.state.cron_runs_open_id.as_deref() == Some(job.id.as_str()) {
+                let runs = view
+                    .state
+                    .cron_runs_by_job
+                    .get(&job.id)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut rbox = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .ml(px(14.0))
+                    .p(px(10.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(p.canvas))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline));
+                if runs.is_empty() {
+                    rbox = rbox.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child("No run history recorded yet."),
+                    );
+                } else {
+                    for (ri, r) in runs.iter().take(10).enumerate() {
+                        let rsid = r
+                            .get("id")
+                            .or_else(|| r.get("session_id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let rtitle = r
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&rsid)
+                            .to_string();
+                        let rstatus = r
+                            .get("execution_outcome")
+                            .and_then(|o| o.get("status"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("done")
+                            .to_string();
+                        let rprof = job.profile.clone();
+                        rbox = rbox.child(
+                            div()
+                                .id(SharedString::from(format!("cron-run-hist-{i}-{ri}")))
+                                .cursor_pointer()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .px(px(6.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    if !rsid.is_empty() {
+                                        this.state.active_page = ActivePage::Chat;
+                                        this.resume_session(&rprof, &rsid, cx);
+                                    }
+                                }))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .child(rtitle),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(p.text_tertiary))
+                                        .child(rstatus),
+                                ),
+                        );
+                    }
+                }
+                content = content.child(rbox);
+            }
         }
     }
 
@@ -1592,37 +1749,162 @@ fn render_routines(
                                 }))
                                 .child(view.cron_prompt_input.read(cx).render_box(p, pr_foc)),
                         )
+                        .child({
+                            let is_editing = view.state.editing_cron.is_some();
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("cron-add-btn")
+                                        .cursor_pointer()
+                                        .px(px(12.0))
+                                        .py(px(6.0))
+                                        .rounded(px(5.0))
+                                        .bg(to_hsla(p.surface_brand))
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(p.text_on_brand))
+                                        .on_click(cx.listener(|this, _, _win, cx| {
+                                            let name =
+                                                this.cron_name_input.read(cx).text.trim().to_string();
+                                            let schedule = this
+                                                .cron_sched_input
+                                                .read(cx)
+                                                .text
+                                                .trim()
+                                                .to_string();
+                                            let prompt = this
+                                                .cron_prompt_input
+                                                .read(cx)
+                                                .text
+                                                .trim()
+                                                .to_string();
+                                            if name.is_empty()
+                                                || schedule.is_empty()
+                                                || prompt.is_empty()
+                                            {
+                                                return;
+                                            }
+                                            let deliver = Some(this.state.cron_deliver_pick.clone());
+                                            this.cron_name_input.update(cx, |i, cx| i.clear(cx));
+                                            this.cron_sched_input.update(cx, |i, cx| i.clear(cx));
+                                            this.cron_prompt_input.update(cx, |i, cx| i.clear(cx));
+                                            if let Some((jid, jprof)) =
+                                                this.state.editing_cron.take()
+                                            {
+                                                let _ = this.cmd_tx.send(AppCommand::UpdateCron {
+                                                    job_id: jid,
+                                                    profile: Some(jprof),
+                                                    name,
+                                                    schedule,
+                                                    prompt,
+                                                    deliver,
+                                                });
+                                            } else {
+                                                let _ = this.cmd_tx.send(AppCommand::CreateCron {
+                                                    name,
+                                                    schedule,
+                                                    prompt,
+                                                    profile: Some(
+                                                        this.state.active_profile.clone(),
+                                                    ),
+                                                    deliver,
+                                                });
+                                            }
+                                            this.state.cron_deliver_pick = "local".to_string();
+                                            cx.notify();
+                                        }))
+                                        .child(if is_editing { "Save" } else { "+ Add" }),
+                                )
+                                .when(is_editing, |d| {
+                                    d.child(
+                                        div()
+                                            .id("cron-cancel-edit")
+                                            .cursor_pointer()
+                                            .px(px(10.0))
+                                            .py(px(6.0))
+                                            .rounded(px(5.0))
+                                            .bg(to_hsla(p.surface_keycap))
+                                            .text_size(px(TYPE_META))
+                                            .on_click(cx.listener(|this, _, _win, cx| {
+                                                this.state.editing_cron = None;
+                                                this.state.cron_deliver_pick = "local".to_string();
+                                                this.cron_name_input
+                                                    .update(cx, |i, cx| i.clear(cx));
+                                                this.cron_sched_input
+                                                    .update(cx, |i, cx| i.clear(cx));
+                                                this.cron_prompt_input
+                                                    .update(cx, |i, cx| i.clear(cx));
+                                                cx.notify();
+                                            }))
+                                            .child("Cancel"),
+                                    )
+                                })
+                        }),
+                )
+                .child({
+                    let mut target_opts: Vec<(String, String)> =
+                        vec![("local".to_string(), "Local".to_string())];
+                    for t in &view.state.cron_delivery_targets {
+                        if let Some(id) = t
+                            .get("id")
+                            .or_else(|| t.get("target"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty() && *s != "local")
+                        {
+                            let lbl = t
+                                .get("label")
+                                .or_else(|| t.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or(id);
+                            target_opts.push((id.to_string(), lbl.to_string()));
+                        }
+                    }
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
                         .child(
                             div()
-                                .id("cron-add-btn")
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child("Deliver:"),
+                        )
+                        .children(target_opts.into_iter().enumerate().map(|(ti, (tid, tlbl))| {
+                            let active = view.state.cron_deliver_pick == tid;
+                            div()
+                                .id(SharedString::from(format!("cron-deliv-{ti}")))
                                 .cursor_pointer()
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .rounded(px(5.0))
-                                .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
-                                .text_color(to_hsla(p.text_on_brand))
-                                .on_click(cx.listener(|this, _, _win, cx| {
-                                    let name = this.cron_name_input.read(cx).text.trim().to_string();
-                                    let schedule = this.cron_sched_input.read(cx).text.trim().to_string();
-                                    let prompt = this.cron_prompt_input.read(cx).text.trim().to_string();
-                                    if name.is_empty() || schedule.is_empty() || prompt.is_empty() {
-                                        return;
-                                    }
-                                    this.cron_name_input.update(cx, |i, cx| i.clear(cx));
-                                    this.cron_sched_input.update(cx, |i, cx| i.clear(cx));
-                                    this.cron_prompt_input.update(cx, |i, cx| i.clear(cx));
-                                    let _ = this.cmd_tx.send(AppCommand::CreateCron {
-                                        name,
-                                        schedule,
-                                        prompt,
-                                        profile: Some(this.state.active_profile.clone()),
-                                    });
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(99.0))
+                                .bg(to_hsla(if active {
+                                    p.surface_brand_selected
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .border_1()
+                                .border_color(to_hsla(if active {
+                                    p.stroke_brand
+                                } else {
+                                    p.stroke_hairline
+                                }))
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(if active {
+                                    p.text_brand
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    this.state.cron_deliver_pick = tid.clone();
                                     cx.notify();
                                 }))
-                                .child("+ Add"),
-                        ),
-                ),
+                                .child(tlbl)
+                        }))
+                }),
         )
         .child(
             div()
