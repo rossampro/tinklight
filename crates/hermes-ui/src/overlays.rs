@@ -381,7 +381,11 @@ fn render_model_picker(
                         .child(prov_name.to_ascii_uppercase()),
                 );
             }
-            let active = model == view.state.active_model;
+            let active = if view.state.model_picker_for_bot {
+                model == view.state.bot_model_pick
+            } else {
+                model == view.state.active_model
+            };
             let model_click = model.clone();
             let is_sel = row_i == sel;
             let bg = if is_sel || active {
@@ -478,7 +482,11 @@ fn render_model_picker(
                                 .font_family(FONT_DISPLAY)
                                 .text_size(px(TYPE_DISPLAY_SM))
                                 .text_color(to_hsla(p.text_primary))
-                                .child("SELECT MODEL (SESSION)"),
+                                .child(if view.state.model_picker_for_bot {
+                                    "BOT DEFAULT MODEL"
+                                } else {
+                                    "SELECT MODEL (SESSION)"
+                                }),
                         )
                         .child(
                             div()

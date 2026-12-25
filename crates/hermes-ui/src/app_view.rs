@@ -33,6 +33,8 @@ pub struct HermesAppView {
     pub split_transcript_list: ListState,
     pub palette_scroll: ScrollHandle,
     pub model_scroll: ScrollHandle,
+    pub slash_scroll: ScrollHandle,
+    pub at_ref_scroll: ScrollHandle,
     pub sidebar_scroll: ScrollHandle,
     pub files_scroll: ScrollHandle,
     pub review_scroll: ScrollHandle,
@@ -275,6 +277,8 @@ impl HermesAppView {
                     }
                     this.state.slash_selected = 0;
                     this.state.at_ref_selected = 0;
+                    this.slash_scroll.scroll_to_item(0);
+                    this.at_ref_scroll.scroll_to_item(0);
                     this.state.history_cursor = None;
                     cx.notify();
                 }
@@ -282,9 +286,12 @@ impl HermesAppView {
                     let cur = this.composer_input.read(cx).text.clone();
                     if cur.starts_with('/') && !cur.contains(' ') {
                         this.state.slash_selected = this.state.slash_selected.saturating_sub(1);
+                        this.slash_scroll.scroll_to_item(this.state.slash_selected);
                         cx.notify();
                     } else if crate::chat_views::active_at_token(&cur).is_some() {
                         this.state.at_ref_selected = this.state.at_ref_selected.saturating_sub(1);
+                        this.at_ref_scroll
+                            .scroll_to_item(this.state.at_ref_selected);
                         cx.notify();
                     } else if !this.state.prompt_history.is_empty() {
                         if this.state.history_cursor.is_none() {
@@ -303,10 +310,40 @@ impl HermesAppView {
                 TextInputAction::Down => {
                     let cur = this.composer_input.read(cx).text.clone();
                     if cur.starts_with('/') && !cur.contains(' ') {
-                        this.state.slash_selected = this.state.slash_selected.saturating_add(1);
+                        let q = cur.trim_start_matches('/');
+                        let count = fuzzy_rank(q, &this.state.slash_suggestions, |s| &s.name).len();
+                        if count > 0 {
+                            this.state.slash_selected =
+                                this.state.slash_selected.saturating_add(1).min(count - 1);
+                            this.slash_scroll.scroll_to_item(this.state.slash_selected);
+                        }
                         cx.notify();
-                    } else if crate::chat_views::active_at_token(&cur).is_some() {
-                        this.state.at_ref_selected = this.state.at_ref_selected.saturating_add(1);
+                    } else if let Some((_, q)) = crate::chat_views::active_at_token(&cur) {
+                        let mut cands: Vec<String> = this
+                            .state
+                            .fs_entries
+                            .iter()
+                            .take(120)
+                            .map(|e| {
+                                let rel = e
+                                    .path
+                                    .strip_prefix(&this.state.workspace_root)
+                                    .unwrap_or(&e.path)
+                                    .display()
+                                    .to_string()
+                                    .replace('\\', "/");
+                                let prefix = if e.is_dir { "@folder:" } else { "@file:" };
+                                format!("{prefix}{rel}")
+                            })
+                            .collect();
+                        cands.push("@url:https://".to_string());
+                        let count = fuzzy_rank(q, &cands, |s| s.as_str()).len();
+                        if count > 0 {
+                            this.state.at_ref_selected =
+                                this.state.at_ref_selected.saturating_add(1).min(count - 1);
+                            this.at_ref_scroll
+                                .scroll_to_item(this.state.at_ref_selected);
+                        }
                         cx.notify();
                     } else if let Some(idx) = this.state.history_cursor {
                         if idx + 1 < this.state.prompt_history.len() {
@@ -528,6 +565,8 @@ impl HermesAppView {
             split_transcript_list,
             palette_scroll: ScrollHandle::new(),
             model_scroll: ScrollHandle::new(),
+            slash_scroll: ScrollHandle::new(),
+            at_ref_scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
             files_scroll: ScrollHandle::new(),
             review_scroll: ScrollHandle::new(),
@@ -1117,8 +1156,24 @@ impl HermesAppView {
                     .and_then(|r| r.bot_meta_color())
                     .unwrap_or("#2a4bf0")
                     .to_string();
+                let model = detail
+                    .model
+                    .get("default")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| row.and_then(|r| r.model.as_deref()))
+                    .unwrap_or("")
+                    .to_string();
+                let provider = detail
+                    .model
+                    .get("provider")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| row.and_then(|r| r.provider.as_deref()))
+                    .unwrap_or("")
+                    .to_string();
                 self.state.editing_profile = Some(detail.name.clone());
                 self.state.bot_color_pick = color;
+                self.state.bot_model_pick = model;
+                self.state.bot_provider_pick = provider;
                 self.bot_title_input
                     .update(cx, |i, cx| i.set_text(title, cx));
                 self.bot_desc_input
@@ -2317,6 +2372,12 @@ impl HermesAppView {
         cx.notify();
     }
 
+    pub fn open_bot_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_overlay(ActiveOverlay::ModelPicker, window, cx);
+        self.state.model_picker_for_bot = true;
+        cx.notify();
+    }
+
     pub fn open_overlay(
         &mut self,
         overlay: ActiveOverlay,
@@ -2326,6 +2387,7 @@ impl HermesAppView {
         self.state.overlay = overlay;
         self.state.overlay_selected = 0;
         self.state.reasoning_menu_open = false;
+        self.state.model_picker_for_bot = false;
         let fh = match overlay {
             ActiveOverlay::CommandPalette => {
                 self.palette_input.update(cx, |inp, cx| inp.clear(cx));
@@ -2347,6 +2409,7 @@ impl HermesAppView {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.overlay = ActiveOverlay::None;
+        self.state.model_picker_for_bot = false;
         let fh = self.composer_input.read(cx).focus_handle.clone();
         window.focus(&fh, cx);
         self.sync_preview_webview(window, cx);
@@ -3002,6 +3065,14 @@ impl HermesAppView {
     }
 
     fn apply_model_selection(&mut self, provider: &str, model: &str, cx: &mut Context<Self>) {
+        if self.state.model_picker_for_bot {
+            self.state.bot_provider_pick = provider.to_string();
+            self.state.bot_model_pick = model.to_string();
+            self.state.model_picker_for_bot = false;
+            self.state.overlay = ActiveOverlay::None;
+            cx.notify();
+            return;
+        }
         self.state.active_provider = provider.to_string();
         self.state.active_model = model.to_string();
         // Keep prompt cache sacred: mutate session model via session.mutate, never global config.set.

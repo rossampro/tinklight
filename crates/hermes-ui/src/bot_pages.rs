@@ -122,6 +122,10 @@ pub fn render_agents_page(
                 .on_click(cx.listener(move |this, _, _win, cx| {
                     this.state.editing_profile = Some(pname_edit.clone());
                     this.state.bot_status_msg = None;
+                    if let Some(row) = this.state.profiles.iter().find(|r| r.name == pname_edit) {
+                        this.state.bot_model_pick = row.model.clone().unwrap_or_default();
+                        this.state.bot_provider_pick = row.provider.clone().unwrap_or_default();
+                    }
                     let _ = this.cmd_tx.send(AppCommand::DescribeProfile {
                         name: pname_edit.clone(),
                     });
@@ -455,6 +459,66 @@ pub fn render_agents_page(
                             .child(sum),
                     )
                 })
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child("Default model"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_field))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(FONT_MONO)
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(if view.state.bot_model_pick.is_empty() {
+                                    p.text_tertiary
+                                } else {
+                                    p.text_primary
+                                }))
+                                .child(if view.state.bot_model_pick.is_empty() {
+                                    "Inherited".to_string()
+                                } else if view.state.bot_provider_pick.is_empty() {
+                                    view.state.bot_model_pick.clone()
+                                } else {
+                                    format!(
+                                        "{} / {}",
+                                        view.state.bot_provider_pick, view.state.bot_model_pick
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("bot-pick-model")
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_selected))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_primary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, win, cx| {
+                                    this.open_bot_model_picker(win, cx);
+                                }))
+                                .child("Choose model…"),
+                        ),
+                )
                 .child(div().text_size(px(TYPE_META)).text_color(to_hsla(p.text_secondary)).child("Display title"))
                 .child(input_field("bot-title-inp", &view.bot_title_input, window, p, false, cx))
                 .child(div().text_size(px(TYPE_META)).text_color(to_hsla(p.text_secondary)).child("Badge color"))
@@ -495,14 +559,18 @@ pub fn render_agents_page(
                                         .and_then(|r| r.ui_meta_revisions.as_ref())
                                         .and_then(|m| m.get("hermes-bots"))
                                         .and_then(Value::as_u64);
+                                    let model = (!this.state.bot_model_pick.trim().is_empty())
+                                        .then(|| this.state.bot_model_pick.trim().to_string());
+                                    let provider = (!this.state.bot_provider_pick.trim().is_empty())
+                                        .then(|| this.state.bot_provider_pick.trim().to_string());
                                     let _ = this.cmd_tx.send(AppCommand::ConfigureProfile {
                                         name: save_name.clone(),
                                         title: (!title.is_empty()).then_some(title),
                                         color,
                                         description: Some(desc),
                                         soul: Some(soul),
-                                        model: None,
-                                        provider: None,
+                                        model,
+                                        provider,
                                         expected_revision: exp_rev,
                                     });
                                     this.state.bot_status_msg = Some(format!("Saving {save_name}…"));

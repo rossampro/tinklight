@@ -1323,12 +1323,29 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                         provider,
                     };
                     match cl.call_typed_raw("profiles.configure", &params, 30_000).await {
-                        Ok(_) => {
+                        Ok(val) => {
+                            if val.get("confirm_required").and_then(Value::as_bool) == Some(true) {
+                                let msg = val
+                                    .get("confirm_message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Model selection requires confirmation.");
+                                let _ = tx.send(GatewayUiUpdate::BotStatusNotice(msg.to_string()));
+                                return;
+                            }
                             if let Ok(profs) = cl
                                 .call::<_, ProfilesListResult>("profiles.list", &json!({}))
                                 .await
                             {
                                 let _ = tx.send(GatewayUiUpdate::Profiles(profs.profiles));
+                            }
+                            if let Ok(detail) = cl
+                                .call::<_, ProfilesDescribeResult>(
+                                    "profiles.describe",
+                                    &json!({ "name": name }),
+                                )
+                                .await
+                            {
+                                let _ = tx.send(GatewayUiUpdate::ProfileDescribed(detail));
                             }
                             let _ = tx.send(GatewayUiUpdate::BotStatusNotice(format!(
                                 "Saved '{name}'."

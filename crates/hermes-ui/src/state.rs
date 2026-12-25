@@ -991,6 +991,9 @@ pub struct AppState {
     pub editing_profile: Option<String>,
     pub profile_detail: Option<ProfilesDescribeResult>,
     pub bot_color_pick: String,
+    pub bot_model_pick: String,
+    pub bot_provider_pick: String,
+    pub model_picker_for_bot: bool,
     pub bot_status_msg: Option<String>,
     pub groups_caps: Option<GroupsCapabilitiesResult>,
     pub group_rooms: Vec<GroupRoom>,
@@ -1185,6 +1188,9 @@ impl AppState {
             editing_profile: None,
             profile_detail: None,
             bot_color_pick: "#2a4bf0".to_string(),
+            bot_model_pick: String::new(),
+            bot_provider_pick: String::new(),
+            model_picker_for_bot: false,
             bot_status_msg: None,
             groups_caps: None,
             group_rooms: Vec::new(),
@@ -1297,6 +1303,9 @@ impl AppState {
         self.account_free_tier = None;
         self.account_billing = None;
         self.profile_detail = None;
+        self.bot_model_pick.clear();
+        self.bot_provider_pick.clear();
+        self.model_picker_for_bot = false;
         self.groups_caps = None;
         self.group_rooms.clear();
         self.active_group_id = None;

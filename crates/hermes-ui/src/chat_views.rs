@@ -1443,7 +1443,6 @@ pub fn render_composer(
         let q = comp_text.trim_start_matches('/');
         fuzzy_rank(q, &view.state.slash_suggestions, |s| &s.name)
             .into_iter()
-            .take(8)
             .map(|(i, _)| view.state.slash_suggestions[i].clone())
             .collect::<Vec<_>>()
     } else {
@@ -1473,7 +1472,6 @@ pub fn render_composer(
         cands.push(("@url:https://".to_string(), "url".to_string()));
         fuzzy_rank(q, &cands, |(label, _)| label.as_str())
             .into_iter()
-            .take(8)
             .map(|(i, _)| {
                 let (tok, kind) = &cands[i];
                 let replaced = format!("{}{tok} ", &comp_text[..at_pos]);
@@ -1511,7 +1509,7 @@ pub fn render_composer(
     // Inline slash autocomplete popover above composer.
     if !slash_matches.is_empty() {
         let sel = view.state.slash_selected.min(slash_matches.len() - 1);
-        let mut pop = div()
+        let pop = div()
             .flex()
             .flex_col()
             .w_full()
@@ -1522,17 +1520,27 @@ pub fn render_composer(
             .bg(to_hsla(p.floating))
             .border_1()
             .border_color(to_hsla(p.stroke_floating));
+        let mut list = div()
+            .id("slash-popover-scroll")
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .max_h(px(260.0))
+            .overflow_y_scroll()
+            .track_scroll(&view.slash_scroll);
         for (i, item) in slash_matches.iter().enumerate() {
             let chosen = format!("{} ", item.name);
             let is_sel = i == sel;
-            pop = pop.child(
+            list = list.child(
                 div()
                     .id(SharedString::from(format!("slash-item-{i}")))
                     .cursor_pointer()
+                    .flex_shrink_0()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.0))
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(5.0))
@@ -1550,6 +1558,7 @@ pub fn render_composer(
                     }))
                     .child(
                         div()
+                            .flex_shrink_0()
                             .font_family(FONT_MONO)
                             .text_size(px(TYPE_META))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1562,6 +1571,8 @@ pub fn render_composer(
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(TYPE_META))
                             .text_color(to_hsla(p.text_tertiary))
                             .child(if item.description.is_empty() && item.is_extension {
@@ -1572,10 +1583,10 @@ pub fn render_composer(
                     ),
             );
         }
-        wrapper = wrapper.child(pop);
+        wrapper = wrapper.child(pop.child(list));
     } else if !at_matches.is_empty() {
         let sel = view.state.at_ref_selected.min(at_matches.len() - 1);
-        let mut pop = div()
+        let pop = div()
             .flex()
             .flex_col()
             .w_full()
@@ -1586,13 +1597,22 @@ pub fn render_composer(
             .bg(to_hsla(p.floating))
             .border_1()
             .border_color(to_hsla(p.stroke_floating));
+        let mut list = div()
+            .id("at-popover-scroll")
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .max_h(px(240.0))
+            .overflow_y_scroll()
+            .track_scroll(&view.at_ref_scroll);
         for (i, (replacement, label)) in at_matches.iter().enumerate() {
             let chosen = replacement.clone();
             let is_sel = i == sel;
-            pop = pop.child(
+            list = list.child(
                 div()
                     .id(SharedString::from(format!("at-item-{i}")))
                     .cursor_pointer()
+                    .flex_shrink_0()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1622,7 +1642,7 @@ pub fn render_composer(
                     ),
             );
         }
-        wrapper = wrapper.child(pop);
+        wrapper = wrapper.child(pop.child(list));
     }
 
     // Restored draft notice (goneSessionVerdict -> draft, dismissible, non-hijacking).
