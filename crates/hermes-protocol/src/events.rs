@@ -142,6 +142,18 @@ pub enum GatewayEvent {
     PreviewClose {
         url: Option<String>,
     },
+    ApprovalRequest {
+        raw: Value,
+    },
+    ApprovalSettled {
+        prompt_id: String,
+    },
+    ClarifyRequest {
+        raw: Value,
+    },
+    ClarifySettled {
+        prompt_id: String,
+    },
     Unknown {
         event_type: String,
         raw: Value,
@@ -245,6 +257,18 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
         },
         "preview.close" => GatewayEvent::PreviewClose {
             url: opt_str(&p, "url"),
+        },
+        "approval.request" => GatewayEvent::ApprovalRequest { raw: p },
+        "approval.settled" => GatewayEvent::ApprovalSettled {
+            prompt_id: opt_str(&p, "prompt_id")
+                .or_else(|| opt_str(&p, "request_id"))
+                .unwrap_or_default(),
+        },
+        "clarify.request" => GatewayEvent::ClarifyRequest { raw: p },
+        "clarify.settled" => GatewayEvent::ClarifySettled {
+            prompt_id: opt_str(&p, "prompt_id")
+                .or_else(|| opt_str(&p, "request_id"))
+                .unwrap_or_default(),
         },
         t if t.starts_with("subagent.") => GatewayEvent::Subagent {
             kind: t.to_string(),

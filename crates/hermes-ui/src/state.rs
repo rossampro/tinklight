@@ -567,7 +567,135 @@ pub struct PendingRequest {
     pub method: String,
     pub session_id: Option<String>,
     pub kind: ServerRequestKind,
-    pub handle: std::sync::Arc<hermes_gateway::ServerRequestHandle>,
+    pub handle: Option<std::sync::Arc<hermes_gateway::ServerRequestHandle>>,
+    pub execution_generation: u64,
+    pub choices: Vec<String>,
+    pub why: Option<String>,
+    pub job_indices: Vec<u64>,
+}
+
+pub fn pending_request_from_prompt(
+    session_id: &str,
+    fallback_gen: u64,
+    raw: &Value,
+) -> Option<PendingRequest> {
+    let prompt_id = raw
+        .get("prompt_id")
+        .or_else(|| raw.get("request_id"))
+        .and_then(Value::as_str)?
+        .trim()
+        .to_string();
+    if prompt_id.is_empty() {
+        return None;
+    }
+    let exec_gen = raw
+        .get("execution_generation")
+        .and_then(Value::as_u64)
+        .unwrap_or(fallback_gen);
+    let kind_str = raw
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            if raw.get("question").is_some() {
+                "clarify"
+            } else {
+                "approval"
+            }
+        });
+    let choices: Vec<String> = raw
+        .get("choices")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if kind_str == "clarify" {
+        let question = raw
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or("Clarification needed")
+            .to_string();
+        let multi_select = raw
+            .get("multi_select")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let q = hermes_protocol::ClarifyQuestion {
+            qid: prompt_id.clone(),
+            question,
+            choices: (!choices.is_empty()).then_some(choices),
+            multi_select,
+        };
+        return Some(PendingRequest {
+            id: prompt_id,
+            method: "clarify".to_string(),
+            session_id: Some(session_id.to_string()),
+            kind: ServerRequestKind::Clarify(hermes_protocol::ClarifyParams {
+                session_id: session_id.to_string(),
+                questions: vec![q],
+            }),
+            handle: None,
+            execution_generation: exec_gen,
+            choices: Vec::new(),
+            why: None,
+            job_indices: Vec::new(),
+        });
+    }
+
+    let command = raw
+        .get("command")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let description = raw
+        .get("description")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let approval_kind = raw
+        .get("approval_kind")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let why = raw
+        .get("why")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToString::to_string);
+    let job_indices: Vec<u64> = raw
+        .get("jobs")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|j| j.get("index").and_then(Value::as_u64))
+                .collect()
+        })
+        .unwrap_or_default();
+    let allowed = if choices.is_empty() {
+        vec!["once".to_string(), "session".to_string(), "deny".to_string()]
+    } else {
+        choices
+    };
+    Some(PendingRequest {
+        id: prompt_id,
+        method: "approval".to_string(),
+        session_id: Some(session_id.to_string()),
+        kind: ServerRequestKind::Approval(hermes_protocol::ApprovalParams {
+            session_id: session_id.to_string(),
+            kind: approval_kind,
+            command,
+            description,
+            path: None,
+            access: None,
+            risk: None,
+            extra: serde_json::Map::new(),
+        }),
+        handle: None,
+        execution_generation: exec_gen,
+        choices: allowed,
+        why,
+        job_indices,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -1543,11 +1671,27 @@ impl AppState {
                 tr.title = Some(t.to_string());
             }
         }
+        tr.pending_requests.retain(|r| r.handle.is_some());
+        let mut has_prompts = false;
+        for raw_prompt in &res.prompts {
+            if let Some(pr) =
+                pending_request_from_prompt(&res.session_id, res.execution_generation, raw_prompt)
+            {
+                has_prompts = true;
+                if !tr.pending_requests.iter().any(|r| r.id == pr.id) {
+                    tr.pending_requests.push(pr);
+                }
+            }
+        }
         tr.messages = res
             .messages
             .iter()
             .filter_map(ChatMessage::from_transcript)
             .collect();
+        if has_prompts {
+            self.remote_session_status
+                .insert(res.session_id.clone(), "waiting".to_string());
+        }
     }
 
     pub fn apply_session_resumed(&mut self, profile: &str, res: SessionResumeResult) {
@@ -1597,11 +1741,27 @@ impl AppState {
                 self.active_provider = p.clone();
             }
         }
+        tr.pending_requests.retain(|r| r.handle.is_some());
+        let mut has_prompts = false;
+        for raw_prompt in &res.prompts {
+            if let Some(pr) =
+                pending_request_from_prompt(&res.session_id, res.execution_generation, raw_prompt)
+            {
+                has_prompts = true;
+                if !tr.pending_requests.iter().any(|r| r.id == pr.id) {
+                    tr.pending_requests.push(pr);
+                }
+            }
+        }
         tr.messages = res
             .messages
             .iter()
             .filter_map(ChatMessage::from_transcript)
             .collect();
+        if has_prompts {
+            self.remote_session_status
+                .insert(res.session_id.clone(), "waiting".to_string());
+        }
         self.open_or_focus_tab(key, title);
     }
 
@@ -1887,6 +2047,29 @@ impl AppState {
                     let key = self.find_or_default_key(&sid);
                     let tr = self.transcripts.entry(key).or_default();
                     tr.status_text = text;
+                }
+            }
+            GatewayEvent::ApprovalRequest { raw } | GatewayEvent::ClarifyRequest { raw } => {
+                if let Some(sid) = env
+                    .session_id
+                    .as_deref()
+                    .or_else(|| raw.get("session_id").and_then(Value::as_str))
+                {
+                    let key = self.find_or_default_key(sid);
+                    let fallback_gen = self
+                        .transcripts
+                        .get(&key)
+                        .map(|t| t.execution_generation)
+                        .unwrap_or(0);
+                    if let Some(pr) = pending_request_from_prompt(sid, fallback_gen, &raw) {
+                        self.upsert_canonical_prompt(&key.profile, sid, pr);
+                    }
+                }
+            }
+            GatewayEvent::ApprovalSettled { prompt_id }
+            | GatewayEvent::ClarifySettled { prompt_id } => {
+                if !prompt_id.is_empty() {
+                    self.settle_canonical_prompt(env.session_id.as_deref(), &prompt_id);
                 }
             }
             GatewayEvent::RequestCancel { id, .. } => {
@@ -2200,6 +2383,46 @@ impl AppState {
         }
     }
 
+    pub fn upsert_canonical_prompt(
+        &mut self,
+        profile: &str,
+        session_id: &str,
+        prompt: PendingRequest,
+    ) {
+        let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
+        let tr = self.transcripts.entry(key).or_default();
+        if let Some(existing) = tr.pending_requests.iter_mut().find(|r| r.id == prompt.id) {
+            *existing = prompt;
+        } else {
+            tr.pending_requests.push(prompt);
+        }
+        self.remote_session_status
+            .insert(session_id.to_string(), "waiting".to_string());
+    }
+
+    pub fn settle_canonical_prompt(&mut self, session_id: Option<&str>, prompt_id: &str) {
+        let mut cleared_sids = Vec::new();
+        for (key, tr) in &mut self.transcripts {
+            if session_id.is_some_and(|s| key.session_id != s) {
+                continue;
+            }
+            let before = tr.pending_requests.len();
+            tr.pending_requests.retain(|r| r.id != prompt_id);
+            if tr.pending_requests.len() < before && tr.pending_requests.is_empty() {
+                cleared_sids.push(key.session_id.clone());
+            }
+        }
+        for sid in cleared_sids {
+            if self
+                .remote_session_status
+                .get(&sid)
+                .is_some_and(|s| s == "waiting")
+            {
+                self.clear_remote_status_for_session(&sid);
+            }
+        }
+    }
+
     pub fn push_server_request(&mut self, req: hermes_gateway::InboundServerRequest) {
         let sid = req.kind.session_id().map(ToString::to_string);
         let key = match sid.as_deref() {
@@ -2219,7 +2442,11 @@ impl AppState {
             method: req.method,
             session_id: sid,
             kind: req.kind,
-            handle: req.handle,
+            handle: Some(req.handle),
+            execution_generation: tr.execution_generation,
+            choices: Vec::new(),
+            why: None,
+            job_indices: Vec::new(),
         });
     }
 
@@ -2658,6 +2885,70 @@ mod tests {
         );
         assert!(!st.remote_session_status.contains_key("old-id"));
         assert!(!st.remote_session_status.contains_key("tip-id"));
+    }
+
+    #[test]
+    fn canonical_approval_and_clarify_events_populate_and_settle_pending_requests() {
+        let mut st = AppState::default();
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "approval.request".into(),
+            session_id: Some("s-ap".into()),
+            seq: Some(1),
+            execution_generation: Some(4),
+            timestamp: None,
+            event: GatewayEvent::ApprovalRequest {
+                raw: serde_json::json!({
+                    "kind": "approval",
+                    "prompt_id": "ap-1",
+                    "execution_generation": 4,
+                    "command": "rm -rf /tmp/test",
+                    "description": "Dangerous command",
+                    "choices": ["once", "session", "deny"]
+                }),
+            },
+        });
+        assert_eq!(
+            st.session_attention("default", "s-ap"),
+            AttentionLevel::Approval
+        );
+        let key = SessionKey::new("local", "default", "s-ap");
+        assert_eq!(st.transcripts[&key].pending_requests.len(), 1);
+        assert_eq!(st.transcripts[&key].pending_requests[0].execution_generation, 4);
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "approval.settled".into(),
+            session_id: Some("s-ap".into()),
+            seq: Some(2),
+            execution_generation: Some(4),
+            timestamp: None,
+            event: GatewayEvent::ApprovalSettled {
+                prompt_id: "ap-1".into(),
+            },
+        });
+        assert!(st.transcripts[&key].pending_requests.is_empty());
+        assert_eq!(st.session_attention("default", "s-ap"), AttentionLevel::None);
+    }
+
+    #[test]
+    fn session_resume_hydrates_parked_prompts() {
+        let mut st = AppState::default();
+        st.apply_session_resumed(
+            "default",
+            SessionResumeResult {
+                session_id: "s-park".into(),
+                execution_generation: 9,
+                prompts: vec![serde_json::json!({
+                    "kind": "clarify",
+                    "prompt_id": "cl-9",
+                    "question": "Which branch?",
+                    "choices": ["main", "dev"]
+                })],
+                ..Default::default()
+            },
+        );
+        let key = SessionKey::new("local", "default", "s-park");
+        assert_eq!(st.transcripts[&key].pending_requests.len(), 1);
+        assert_eq!(st.session_attention("default", "s-park"), AttentionLevel::Input);
     }
 
     #[test]

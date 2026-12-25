@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
     SharedString, Window, div, list, prelude::*, px,
 };
-use hermes_protocol::{ApprovalChoice, ServerRequestKind, fuzzy_rank};
+use hermes_protocol::{ServerRequestKind, fuzzy_rank};
 use hermes_theme::{
     FONT_DISPLAY, FONT_MONO, TYPE_BODY, TYPE_COMPOSER, TYPE_DISPLAY_LG, TYPE_META, to_hsla,
 };
@@ -1075,21 +1075,80 @@ fn render_single_request(
                 .or(ap.description.as_deref())
                 .unwrap_or("Action requires approval")
                 .to_string();
-            let h_once = req.handle.clone();
-            let h_sess = req.handle.clone();
-            let h_deny = req.handle.clone();
-            let req_id_once = req.id.clone();
-            let req_id_sess = req.id.clone();
-            let req_id_deny = req.id.clone();
+            let desc = ap
+                .description
+                .as_deref()
+                .filter(|d| !d.trim().is_empty() && *d != cmd)
+                .map(ToString::to_string);
+            let why = req.why.clone();
+            let choices = if req.choices.is_empty() {
+                vec!["once".to_string(), "session".to_string(), "deny".to_string()]
+            } else {
+                req.choices.clone()
+            };
 
-            card.child(
+            let mut buttons = div().flex().flex_row().flex_wrap().gap(px(8.0));
+            for (ci, choice) in choices.into_iter().enumerate() {
+                let label = match choice.as_str() {
+                    "once" => "Allow once",
+                    "session" => "Allow session",
+                    "always" => "Always allow",
+                    "deny" => "Deny",
+                    other => other,
+                };
+                let (btn_bg, btn_fg) = match choice.as_str() {
+                    "once" => (p.surface_brand, p.text_on_brand),
+                    "deny" => (p.danger_fill, p.badge_red_ink),
+                    _ => (p.surface_selected, p.text_primary),
+                };
+                let req_id_click = req.id.clone();
+                let choice_click = choice.clone();
+                buttons = buttons.child(
+                    div()
+                        .id(SharedString::from(format!("ap-{idx}-{ci}")))
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(btn_bg))
+                        .text_size(px(TYPE_META))
+                        .font_weight(if choice == "once" {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(to_hsla(btn_fg))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.answer_approval(&req_id_click, &choice_click, cx);
+                        }))
+                        .child(label.to_string()),
+                );
+            }
+
+            let mut out = card.child(
                 div()
                     .text_size(px(TYPE_META))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(to_hsla(p.status_attention))
                     .child("Approval required"),
-            )
-            .child(
+            );
+            if let Some(d) = desc {
+                out = out.child(
+                    div()
+                        .text_size(px(TYPE_BODY))
+                        .text_color(to_hsla(p.text_primary))
+                        .child(d),
+                );
+            }
+            if let Some(w) = why {
+                out = out.child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(w),
+                );
+            }
+            out.child(
                 div()
                     .p(px(8.0))
                     .rounded(px(5.0))
@@ -1099,64 +1158,7 @@ fn render_single_request(
                     .text_color(to_hsla(p.text_primary))
                     .child(cmd),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("ap-once-{idx}")))
-                            .cursor_pointer()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
-                            .bg(to_hsla(p.surface_brand))
-                            .text_size(px(TYPE_META))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(to_hsla(p.text_on_brand))
-                            .on_click(cx.listener(move |this, _, _win, cx| {
-                                h_once.respond(json!({"choice": ApprovalChoice::Once.as_wire()}));
-                                this.remove_pending_request(&req_id_once);
-                                cx.notify();
-                            }))
-                            .child("Allow once"),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("ap-sess-{idx}")))
-                            .cursor_pointer()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
-                            .bg(to_hsla(p.surface_selected))
-                            .text_size(px(TYPE_META))
-                            .text_color(to_hsla(p.text_primary))
-                            .on_click(cx.listener(move |this, _, _win, cx| {
-                                h_sess.respond(json!({"choice": ApprovalChoice::Session.as_wire()}));
-                                this.remove_pending_request(&req_id_sess);
-                                cx.notify();
-                            }))
-                            .child("Allow session"),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("ap-deny-{idx}")))
-                            .cursor_pointer()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
-                            .bg(to_hsla(p.danger_fill))
-                            .text_size(px(TYPE_META))
-                            .text_color(to_hsla(p.badge_red_ink))
-                            .on_click(cx.listener(move |this, _, _win, cx| {
-                                h_deny.respond(json!({"choice": ApprovalChoice::Deny.as_wire()}));
-                                this.remove_pending_request(&req_id_deny);
-                                cx.notify();
-                            }))
-                            .child("Deny"),
-                    ),
-            )
+            .child(buttons)
         }
         ServerRequestKind::Clarify(cl) => {
             let prompt = cl
@@ -1174,8 +1176,8 @@ fn render_single_request(
                 .first()
                 .and_then(|q| q.choices.clone())
                 .unwrap_or_default();
-            let h_cancel = req.handle.clone();
             let req_id_cancel = req.id.clone();
+            let qid_cancel = qid.clone();
 
             let mut el = card
                 .child(
@@ -1194,7 +1196,6 @@ fn render_single_request(
             if !choices.is_empty() {
                 let mut row = div().flex().flex_row().flex_wrap().gap(px(6.0));
                 for (ci, ch) in choices.into_iter().enumerate() {
-                    let h = req.handle.clone();
                     let rid = req.id.clone();
                     let qk = qid.clone();
                     let val = ch.clone();
@@ -1209,19 +1210,17 @@ fn render_single_request(
                             .text_size(px(TYPE_META))
                             .text_color(to_hsla(p.text_primary))
                             .on_click(cx.listener(move |this, _, _win, cx| {
-                                h.respond(json!({"answers": { qk.clone(): val.clone() }}));
-                                this.remove_pending_request(&rid);
-                                cx.notify();
+                                this.answer_clarify(&rid, &qk, val.clone(), cx);
                             }))
                             .child(ch),
                     );
                 }
                 el = el.child(row);
             }
-            let h_sub = req.handle.clone();
             let rid_sub = req.id.clone();
-            let focused = view.secret_input.read(cx).focus_handle.is_focused(window);
-            let fh = view.secret_input.read(cx).focus_handle.clone();
+            let qid_sub = qid.clone();
+            let focused = view.clarify_input.read(cx).focus_handle.is_focused(window);
+            let fh = view.clarify_input.read(cx).focus_handle.clone();
             el.child(
                 div()
                     .flex()
@@ -1239,14 +1238,14 @@ fn render_single_request(
                             .border_color(to_hsla(p.stroke_field))
                             .track_focus(&fh)
                             .on_key_down(cx.listener(|this, ev, win, cx| {
-                                this.secret_input
+                                this.clarify_input
                                     .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
                             }))
                             .on_click(cx.listener(|this, _, win, cx| {
-                                let fh = this.secret_input.read(cx).focus_handle.clone();
+                                let fh = this.clarify_input.read(cx).focus_handle.clone();
                                 win.focus(&fh, cx);
                             }))
-                            .child(view.secret_input.read(cx).render_box(p, focused)),
+                            .child(view.clarify_input.read(cx).render_box(p, focused)),
                     )
                     .child(
                         div()
@@ -1259,11 +1258,9 @@ fn render_single_request(
                             .text_size(px(TYPE_META))
                             .text_color(to_hsla(p.text_on_brand))
                             .on_click(cx.listener(move |this, _, _win, cx| {
-                                let ans = this.secret_input.read(cx).text.clone();
-                                this.secret_input.update(cx, |inp, cx| inp.clear(cx));
-                                h_sub.respond(json!({"answers": { qid.clone(): ans }}));
-                                this.remove_pending_request(&rid_sub);
-                                cx.notify();
+                                let ans = this.clarify_input.read(cx).text.clone();
+                                this.clarify_input.update(cx, |inp, cx| inp.clear(cx));
+                                this.answer_clarify(&rid_sub, &qid_sub, ans, cx);
                             }))
                             .child("Submit"),
                     )
@@ -1278,11 +1275,9 @@ fn render_single_request(
                             .text_size(px(TYPE_META))
                             .text_color(to_hsla(p.text_secondary))
                             .on_click(cx.listener(move |this, _, _win, cx| {
-                                h_cancel.respond(json!({}));
-                                this.remove_pending_request(&req_id_cancel);
-                                cx.notify();
+                                this.answer_clarify(&req_id_cancel, &qid_cancel, String::new(), cx);
                             }))
-                            .child("Cancel"),
+                            .child("Skip"),
                     ),
             )
         }
@@ -1318,7 +1313,9 @@ fn render_single_request(
                     .text_size(px(TYPE_META))
                     .text_color(to_hsla(p.text_primary))
                     .on_click(cx.listener(move |this, _, _win, cx| {
-                        h.fail(-32601, "unsupported in desktop-rs preview");
+                        if let Some(h) = &h {
+                            h.fail(-32601, "unsupported in desktop-rs preview");
+                        }
                         this.remove_pending_request(&rid);
                         cx.notify();
                     }))
@@ -1400,7 +1397,9 @@ fn render_secret_prompt_card(
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             let val = this.secret_input.read(cx).text.clone();
                             this.secret_input.update(cx, |inp, cx| inp.clear(cx));
-                            h_ok.respond(json!({ result_key: val }));
+                            if let Some(h) = &h_ok {
+                                h.respond(json!({ result_key: val }));
+                            }
                             this.remove_pending_request(&rid_ok);
                             cx.notify();
                         }))
@@ -1417,7 +1416,9 @@ fn render_secret_prompt_card(
                         .text_size(px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .on_click(cx.listener(move |this, _, _win, cx| {
-                            h_cancel.respond(json!({ "cancelled": true }));
+                            if let Some(h) = &h_cancel {
+                                h.respond(json!({ "cancelled": true }));
+                            }
                             this.remove_pending_request(&rid_cancel);
                             cx.notify();
                         }))

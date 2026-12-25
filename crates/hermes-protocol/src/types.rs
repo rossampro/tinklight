@@ -445,6 +445,8 @@ pub struct SessionResumeResult {
     pub replay_epoch: Option<String>,
     #[serde(default)]
     pub last_sequence: u64,
+    #[serde(default)]
+    pub prompts: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

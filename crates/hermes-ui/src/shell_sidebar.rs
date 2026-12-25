@@ -439,7 +439,7 @@ pub fn render_sidebar(
                             .items_center()
                             .gap(px(4.0))
                             .w_full()
-                            .pl(px(TITLE_ALIGN_X - 4.0))
+                            .pl(px(TITLE_ALIGN_X))
                             .pr(px(6.0))
                             .py(px(2.0))
                             .child(
@@ -549,12 +549,12 @@ pub fn render_sidebar(
                                 .w(px(1.0))
                                 .bg(to_hsla(p.indent_guide)),
                         )
-                        // Leading status mark in gutter between indent guide (36px) and title (54px).
+                        // Leading status mark in gutter between indent guide (28px) and title (46px).
                         .when(s_level == AttentionLevel::Running, |d| {
                             d.child(
                                 div()
                                     .absolute()
-                                    .left(px(39.0))
+                                    .left(px(INDENT_GUIDE_X + 3.5))
                                     .top(px(0.0))
                                     .bottom(px(0.0))
                                     .flex()
@@ -569,7 +569,7 @@ pub fn render_sidebar(
                                 d.child(
                                     div()
                                         .absolute()
-                                        .left(px(42.0))
+                                        .left(px(INDENT_GUIDE_X + 6.0))
                                         .top(px(0.0))
                                         .bottom(px(0.0))
                                         .flex()
@@ -584,12 +584,12 @@ pub fn render_sidebar(
                                 )
                             },
                         )
-                        // Titles align with agent names at 54px.
+                        // Titles sit clear of the gutter mark so dots and spinners never touch text.
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .pl(px(TITLE_ALIGN_X))
+                                .pl(px(TITLE_ALIGN_X + 4.0))
                                 .text_size(px(TYPE_BODY))
                                 .text_color(to_hsla(if is_active {
                                     p.text_primary
@@ -657,7 +657,7 @@ pub fn render_sidebar(
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(4.0))
-                                .ml(px(TITLE_ALIGN_X - 4.0))
+                                .ml(px(TITLE_ALIGN_X))
                                 .mr(px(8.0))
                                 .mb(px(3.0))
                                 .px(px(6.0))

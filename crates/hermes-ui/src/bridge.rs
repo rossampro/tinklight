@@ -84,6 +84,21 @@ pub enum AppCommand {
         session_id: String,
         execution_generation: u64,
     },
+    RespondApproval {
+        profile: String,
+        session_id: String,
+        execution_generation: u64,
+        prompt_id: String,
+        choice: String,
+        include: Option<Vec<u64>>,
+    },
+    RespondClarify {
+        profile: String,
+        session_id: String,
+        execution_generation: u64,
+        prompt_id: String,
+        answer: String,
+    },
     MutateModel {
         profile: String,
         session_id: String,

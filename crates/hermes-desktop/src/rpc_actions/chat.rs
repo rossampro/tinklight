@@ -489,6 +489,54 @@ AppCommand::CreateSession {
                     }
                 });
             }
+            AppCommand::RespondApproval {
+                profile,
+                session_id,
+                execution_generation,
+                prompt_id,
+                choice,
+                include,
+            } => {
+                let cl = client.clone();
+                tokio::spawn(async move {
+                    let mut payload = json!({
+                        "profile": profile,
+                        "session_id": session_id,
+                        "execution_generation": execution_generation,
+                        "prompt_id": prompt_id,
+                        "choice": choice,
+                    });
+                    if let Some(inc) = include
+                        && choice != "deny"
+                    {
+                        payload["include"] = json!(inc);
+                    }
+                    if let Err(e) = cl.call_raw("approval.respond", payload, 15_000).await {
+                        log_line("WARN", &format!("approval.respond failed: {e}"));
+                    }
+                });
+            }
+            AppCommand::RespondClarify {
+                profile,
+                session_id,
+                execution_generation,
+                prompt_id,
+                answer,
+            } => {
+                let cl = client.clone();
+                tokio::spawn(async move {
+                    let payload = json!({
+                        "profile": profile,
+                        "session_id": session_id,
+                        "execution_generation": execution_generation,
+                        "prompt_id": prompt_id,
+                        "answer": answer,
+                    });
+                    if let Err(e) = cl.call_raw("clarify.respond", payload, 15_000).await {
+                        log_line("WARN", &format!("clarify.respond failed: {e}"));
+                    }
+                });
+            }
             AppCommand::MutateModel {
                 profile,
                 session_id,

@@ -43,6 +43,7 @@ pub struct HermesAppView {
     pub model_input: Entity<TextInput>,
     pub find_input: Entity<TextInput>,
     pub secret_input: Entity<TextInput>,
+    pub clarify_input: Entity<TextInput>,
     pub commit_input: Entity<TextInput>,
     pub preview_url_input: Entity<TextInput>,
     pub conn_url_input: Entity<TextInput>,
@@ -116,6 +117,7 @@ impl HermesAppView {
         let model_input = cx.new(|cx| TextInput::new(cx, "Filter models…", false, false));
         let find_input = cx.new(|cx| TextInput::new(cx, "Find in transcript…", false, false));
         let secret_input = cx.new(|cx| TextInput::new(cx, "Enter value…", false, true));
+        let clarify_input = cx.new(|cx| TextInput::new(cx, "Type your answer…", false, false));
         let commit_input = cx.new(|cx| TextInput::new(cx, "Commit message…", false, false));
         let preview_url_input =
             cx.new(|cx| TextInput::new(cx, "https:// or http://127.0.0.1:…", false, false));
@@ -536,6 +538,7 @@ impl HermesAppView {
             model_input,
             find_input,
             secret_input,
+            clarify_input,
             commit_input,
             preview_url_input,
             conn_url_input,
@@ -919,6 +922,19 @@ impl HermesAppView {
                         if let Some(wv) = &self.webview {
                             wv.set_visible(false);
                         }
+                    }
+                    GatewayEvent::ApprovalRequest { .. } | GatewayEvent::ClarifyRequest { .. }
+                        if self.state.prefs.notifications_enabled =>
+                    {
+                        let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
+                            title: "Hermes needs input".to_string(),
+                            body: format!(
+                                "Action requested in {}",
+                                env.session_id
+                                    .as_deref()
+                                    .unwrap_or(&self.state.active_profile)
+                            ),
+                        });
                     }
                     _ => {}
                 }
@@ -2909,10 +2925,80 @@ impl HermesAppView {
         }
     }
 
-    pub fn remove_pending_request(&mut self, req_id: &str) {
-        for tr in self.state.transcripts.values_mut() {
-            tr.pending_requests.retain(|r| r.id != req_id);
+    pub fn answer_approval(&mut self, req_id: &str, choice: &str, cx: &mut Context<Self>) {
+        let found = self.state.transcripts.iter().find_map(|(key, tr)| {
+            tr.pending_requests.iter().find(|r| r.id == req_id).map(|r| {
+                (
+                    key.profile.clone(),
+                    r.session_id
+                        .clone()
+                        .unwrap_or_else(|| key.session_id.clone()),
+                    r.handle.clone(),
+                    r.execution_generation,
+                    (!r.job_indices.is_empty()).then(|| r.job_indices.clone()),
+                )
+            })
+        });
+        if let Some((profile, session_id, handle, exec_gen, job_indices)) = found {
+            if let Some(h) = handle {
+                h.respond(serde_json::json!({ "choice": choice }));
+            } else {
+                let _ = self.cmd_tx.send(AppCommand::RespondApproval {
+                    profile,
+                    session_id,
+                    execution_generation: exec_gen,
+                    prompt_id: req_id.to_string(),
+                    choice: choice.to_string(),
+                    include: (choice != "deny").then_some(job_indices).flatten(),
+                });
+            }
         }
+        self.remove_pending_request(req_id);
+        cx.notify();
+    }
+
+    pub fn answer_clarify(
+        &mut self,
+        req_id: &str,
+        qid: &str,
+        answer: String,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.state.transcripts.iter().find_map(|(key, tr)| {
+            tr.pending_requests.iter().find(|r| r.id == req_id).map(|r| {
+                (
+                    key.profile.clone(),
+                    r.session_id
+                        .clone()
+                        .unwrap_or_else(|| key.session_id.clone()),
+                    r.handle.clone(),
+                    r.execution_generation,
+                )
+            })
+        });
+        if let Some((profile, session_id, handle, exec_gen)) = found {
+            if let Some(h) = handle {
+                if answer.trim().is_empty() {
+                    h.respond(serde_json::json!({}));
+                } else {
+                    h.respond(serde_json::json!({ "answers": { qid: answer } }));
+                }
+            } else {
+                let _ = self.cmd_tx.send(AppCommand::RespondClarify {
+                    profile,
+                    session_id,
+                    execution_generation: exec_gen,
+                    prompt_id: req_id.to_string(),
+                    answer,
+                });
+            }
+        }
+        self.remove_pending_request(req_id);
+        cx.notify();
+    }
+
+    pub fn remove_pending_request(&mut self, req_id: &str) {
+        self.state.settle_canonical_prompt(None, req_id);
     }
 
     fn apply_model_selection(&mut self, provider: &str, model: &str, cx: &mut Context<Self>) {
