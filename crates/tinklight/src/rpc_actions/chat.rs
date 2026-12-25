@@ -310,6 +310,7 @@ AppCommand::CreateSession {
                 profile,
                 session_id,
                 through_message_id,
+                title,
                 revision,
                 generation,
             } => {
@@ -319,6 +320,9 @@ AppCommand::CreateSession {
                     let mut payload = serde_json::Map::new();
                     if let Some(mid) = through_message_id {
                         payload.insert("through_message_id".to_string(), json!(mid));
+                    }
+                    if let Some(t) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        payload.insert("title".to_string(), json!(t));
                     }
                     let params = SessionMutateParams {
                         session_id: session_id.clone(),
@@ -403,12 +407,17 @@ AppCommand::CreateSession {
             AppCommand::MutateCompress {
                 profile,
                 session_id,
+                focus,
                 revision,
                 generation,
             } => {
                 let cl = client.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
+                    let payload = match focus.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(f) => json!({ "focus": f }),
+                        None => json!({}),
+                    };
                     let params = SessionMutateParams {
                         session_id: session_id.clone(),
                         profile: Some(profile.clone()),
@@ -416,7 +425,7 @@ AppCommand::CreateSession {
                         expected_revision: revision,
                         expected_generation: Some(generation),
                         operation: "compress".to_string(),
-                        payload: json!({}),
+                        payload,
                     };
                     match call_session_mutate(&cl, params).await {
                         Ok(val) => {
@@ -428,9 +437,20 @@ AppCommand::CreateSession {
                                     .get("execution_generation")
                                     .and_then(Value::as_u64),
                             });
+                            let output = if val.get("status").and_then(Value::as_str) == Some("preview")
+                                && let Some(lines) = val.get("lines").and_then(Value::as_array)
+                            {
+                                lines
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            } else {
+                                "Context compacted.".to_string()
+                            };
                             let _ = tx.send(GatewayUiUpdate::SlashOutput {
                                 session_id,
-                                output: "Context compacted.".to_string(),
+                                output,
                             });
                         }
                         Err(e) => {

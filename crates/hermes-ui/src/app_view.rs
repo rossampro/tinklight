@@ -2859,6 +2859,27 @@ impl HermesAppView {
                 profile: key.profile,
                 session_id: key.session_id,
                 through_message_id,
+                title: None,
+                revision,
+                generation,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn branch_session_with_title(&mut self, title: Option<String>, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let (revision, generation) = self
+                .state
+                .transcripts
+                .get(&key)
+                .map(|t| (t.revision, t.execution_generation))
+                .unwrap_or((0, 0));
+            let _ = self.cmd_tx.send(AppCommand::MutateBranch {
+                profile: key.profile,
+                session_id: key.session_id,
+                through_message_id: None,
+                title,
                 revision,
                 generation,
             });
@@ -2965,6 +2986,14 @@ impl HermesAppView {
     }
 
     pub fn compress_active_session(&mut self, cx: &mut Context<Self>) {
+        self.compress_active_session_with_focus(None, cx);
+    }
+
+    pub fn compress_active_session_with_focus(
+        &mut self,
+        focus: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(key) = self.state.active_key().cloned() {
             let (revision, generation) = self
                 .state
@@ -2975,6 +3004,7 @@ impl HermesAppView {
             let _ = self.cmd_tx.send(AppCommand::MutateCompress {
                 profile: key.profile,
                 session_id: key.session_id,
+                focus,
                 revision,
                 generation,
             });
@@ -3310,6 +3340,45 @@ impl HermesAppView {
         }
 
         if trimmed.starts_with('/') {
+            if let Some(route) = parse_slash_mutation_route(&trimmed) {
+                match route {
+                    SlashMutationRoute::Compress(focus) => {
+                        self.compress_active_session_with_focus(focus, cx);
+                        return;
+                    }
+                    SlashMutationRoute::Branch(title) => {
+                        self.branch_session_with_title(title, cx);
+                        return;
+                    }
+                    SlashMutationRoute::Title(new_title) => {
+                        if let Some(key) = self.state.active_key().cloned() {
+                            let revision = self
+                                .state
+                                .transcripts
+                                .get(&key)
+                                .map(|t| t.revision)
+                                .unwrap_or(0);
+                            let _ = self.cmd_tx.send(AppCommand::MutateRename {
+                                profile: key.profile,
+                                session_id: key.session_id,
+                                title: new_title,
+                                revision,
+                            });
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    SlashMutationRoute::Model { model, provider } => {
+                        let prov = provider.unwrap_or_else(|| self.state.active_provider.clone());
+                        self.apply_model_selection(&prov, &model, cx);
+                        return;
+                    }
+                    SlashMutationRoute::Reasoning(effort) => {
+                        self.set_reasoning_effort(effort, true, cx);
+                        return;
+                    }
+                }
+            }
             let name = canonical_slash_name(&trimmed);
             match lookup_command_surface(&name) {
                 DesktopCommandSurface::Action(DesktopActionId::New) => {
@@ -3782,5 +3851,131 @@ impl Render for HermesAppView {
             )
             .child(render_status_bar(self, window, cx))
             .children(overlay)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SlashMutationRoute {
+    Compress(Option<String>),
+    Branch(Option<String>),
+    Title(String),
+    Model {
+        model: String,
+        provider: Option<String>,
+    },
+    Reasoning(String),
+}
+
+/// Mirror `canonical-protocol.ts::slashMutation`: intercept slash commands that must travel
+/// over `session.mutate` instead of `slash.exec` (which returns `unsupported_command`).
+fn parse_slash_mutation_route(input: &str) -> Option<SlashMutationRoute> {
+    let trimmed = input.trim();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let name = canonical_slash_name(trimmed);
+    let arg = trimmed
+        .split_once(char::is_whitespace)
+        .map(|(_, rest)| rest.trim())
+        .filter(|s| !s.is_empty());
+
+    match name.as_str() {
+        "/compress" | "/compact" => Some(SlashMutationRoute::Compress(arg.map(ToString::to_string))),
+        "/branch" | "/fork" => Some(SlashMutationRoute::Branch(arg.map(ToString::to_string))),
+        "/title" => arg.map(|t| SlashMutationRoute::Title(t.to_string())),
+        "/model" => {
+            let raw = arg?;
+            let tokens: Vec<&str> = raw.split_whitespace().collect();
+            let mut filtered = Vec::with_capacity(tokens.len());
+            for (i, &tok) in tokens.iter().enumerate() {
+                if tok == "--session" && tokens.get(i.wrapping_sub(1)) != Some(&"--provider") {
+                    continue;
+                }
+                filtered.push(tok);
+            }
+            let model = *filtered.first()?;
+            if model.starts_with('-') {
+                return None;
+            }
+            let rest = &filtered[1..];
+            if rest.is_empty() {
+                return Some(SlashMutationRoute::Model {
+                    model: model.to_string(),
+                    provider: None,
+                });
+            }
+            if rest.len() == 2 && rest[0] == "--provider" && !rest[1].starts_with('-') {
+                return Some(SlashMutationRoute::Model {
+                    model: model.to_string(),
+                    provider: Some(rest[1].to_string()),
+                });
+            }
+            None
+        }
+        "/reasoning" => {
+            let eff = arg?.to_ascii_lowercase();
+            let norm = match eff.as_str() {
+                "auto" => "",
+                "off" | "none" | "false" | "disabled" => "none",
+                "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+                | "persistent" => eff.as_str(),
+                _ => return None,
+            };
+            Some(SlashMutationRoute::Reasoning(norm.to_string()))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_slash_mutation_route_matches_canonical_ops() {
+        assert_eq!(
+            parse_slash_mutation_route("/compress"),
+            Some(SlashMutationRoute::Compress(None))
+        );
+        assert_eq!(
+            parse_slash_mutation_route("/compact keep auth"),
+            Some(SlashMutationRoute::Compress(Some("keep auth".into())))
+        );
+        assert_eq!(
+            parse_slash_mutation_route("/branch alt"),
+            Some(SlashMutationRoute::Branch(Some("alt".into())))
+        );
+        assert_eq!(
+            parse_slash_mutation_route("/fork"),
+            Some(SlashMutationRoute::Branch(None))
+        );
+        assert_eq!(
+            parse_slash_mutation_route("/title My chat"),
+            Some(SlashMutationRoute::Title("My chat".into()))
+        );
+        assert_eq!(
+            parse_slash_mutation_route("/model gpt-5 --provider openai"),
+            Some(SlashMutationRoute::Model {
+                model: "gpt-5".into(),
+                provider: Some("openai".into()),
+            })
+        );
+        assert_eq!(
+            parse_slash_mutation_route("/model gpt-5 --global"),
+            None
+        );
+        assert_eq!(
+            parse_slash_mutation_route("/reasoning high"),
+            Some(SlashMutationRoute::Reasoning("high".into()))
+        );
+        assert_eq!(
+            parse_slash_mutation_route("/reasoning auto"),
+            Some(SlashMutationRoute::Reasoning("".into()))
+        );
+        assert_eq!(
+            parse_slash_mutation_route("/reasoning off"),
+            Some(SlashMutationRoute::Reasoning("none".into()))
+        );
+        assert_eq!(parse_slash_mutation_route("/help"), None);
     }
 }

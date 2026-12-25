@@ -210,6 +210,10 @@ pub fn render_status_bar(
                         div()
                             .id("sb-effort")
                             .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
                             .px(px(6.0))
                             .py(px(1.0))
                             .rounded(px(4.0))
@@ -221,7 +225,12 @@ pub fn render_status_bar(
                                 this.state.active_page = ActivePage::Chat;
                                 this.toggle_reasoning_menu(cx);
                             }))
-                            .child(format!("Thinking: {effort_label} ▾")),
+                            .child(format!("Thinking: {effort_label}"))
+                            .child(crate::primitives::render_icon(
+                                crate::primitives::PortalIcon::ChevronDown,
+                                10.0,
+                                p.text_tertiary,
+                            )),
                     )
                 })
                 .child(

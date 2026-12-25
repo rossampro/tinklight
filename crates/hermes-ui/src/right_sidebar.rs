@@ -3,7 +3,7 @@ use hermes_theme::{FONT_MONO, TYPE_COMPACT, TYPE_META, to_hsla};
 
 use serde_json::Value;
 use crate::app_view::HermesAppView;
-use crate::primitives::render_highlighted_code;
+use crate::primitives::{PortalIcon, render_highlighted_code, render_icon};
 use crate::state::RightPaneTab;
 
 pub(crate) fn right_pane_width(tab: RightPaneTab, wide: bool, custom_width: Option<f32>) -> f32 {
@@ -359,11 +359,6 @@ fn render_files_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
         let is_dir = entry.is_dir;
         let expanded = is_dir && view.state.fs_expanded.contains(&path);
         let selected = view.state.preview_file_path.as_ref() == Some(&path);
-        let icon = if is_dir {
-            if expanded { "▾ " } else { "▸ " }
-        } else {
-            "  "
-        };
         tree = tree.child(
             div()
                 .id(SharedString::from(format!("fs-{idx}")))
@@ -402,10 +397,22 @@ fn render_files_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                 }))
                 .child(
                     div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(11.0))
-                        .text_color(to_hsla(p.text_quaternary))
-                        .child(icon),
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(14.0))
+                        .flex_shrink_0()
+                        .when(is_dir, |d| {
+                            d.child(render_icon(
+                                if expanded {
+                                    PortalIcon::ChevronDown
+                                } else {
+                                    PortalIcon::ChevronRight
+                                },
+                                10.0,
+                                p.text_quaternary,
+                            ))
+                        }),
                 )
                 .child(
                     div()

@@ -123,6 +123,7 @@ pub enum AppCommand {
         profile: String,
         session_id: String,
         through_message_id: Option<i64>,
+        title: Option<String>,
         revision: u64,
         generation: u64,
     },
@@ -137,6 +138,7 @@ pub enum AppCommand {
     MutateCompress {
         profile: String,
         session_id: String,
+        focus: Option<String>,
         revision: u64,
         generation: u64,
     },

@@ -580,6 +580,10 @@ fn render_message_row(
                         .border_color(to_hsla(p.stroke_control))
                         .text_size(px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
                         .on_click(move |_, _, cx| {
                             let mid = mid.clone();
                             ve.update(cx, |v, cx| {
@@ -587,10 +591,16 @@ fn render_message_row(
                                 cx.notify();
                             });
                         })
-                        .child(format!(
-                            "{} Thinking: {preview}",
-                            if msg.thinking_expanded { "▾" } else { "▸" }
-                        )),
+                        .child(render_icon(
+                            if msg.thinking_expanded {
+                                PortalIcon::ChevronDown
+                            } else {
+                                PortalIcon::ChevronRight
+                            },
+                            10.0,
+                            p.text_quaternary,
+                        ))
+                        .child(format!("Thinking: {preview}")),
                 );
             }
 
@@ -632,12 +642,15 @@ fn render_message_row(
                             .flex_row()
                             .items_center()
                             .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(to_hsla(p.text_quaternary))
-                                    .child(if tool.expanded { "▾" } else { "▸" }),
-                            )
+                            .child(render_icon(
+                                if tool.expanded {
+                                    PortalIcon::ChevronDown
+                                } else {
+                                    PortalIcon::ChevronRight
+                                },
+                                10.0,
+                                p.text_quaternary,
+                            ))
                             .child(
                                 div()
                                     .px(px(6.0))
@@ -1829,12 +1842,15 @@ pub fn render_composer(
                                 }
                                 cx.notify();
                             }))
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(to_hsla(p.text_quaternary))
-                                    .child(if collapsed { "▸" } else { "▾" }),
-                            )
+                            .child(render_icon(
+                                if collapsed {
+                                    PortalIcon::ChevronRight
+                                } else {
+                                    PortalIcon::ChevronDown
+                                },
+                                10.0,
+                                p.text_quaternary,
+                            ))
                             .child(
                                 div()
                                     .text_size(px(TYPE_META))
@@ -2434,9 +2450,9 @@ pub fn render_composer(
                                 let thinking_on = crate::state::is_thinking_enabled(cur_eff);
                                 let pill_text = crate::state::reasoning_pill_label(cur_eff, cur_wire);
                                 let effort_lbl = if thinking_on {
-                                    format!("Thinking: {pill_text} ▾")
+                                    format!("Thinking: {pill_text}")
                                 } else {
-                                    "Thinking: Off ▾".to_string()
+                                    "Thinking: Off".to_string()
                                 };
                                 let menu_open = view.state.reasoning_menu_open;
                                 let tokens_lbl = tr
@@ -2476,7 +2492,12 @@ pub fn render_composer(
                                                 cx.stop_propagation();
                                                 this.toggle_reasoning_menu(cx);
                                             }))
-                                            .child(effort_lbl),
+                                            .child(effort_lbl)
+                                            .child(render_icon(
+                                                PortalIcon::ChevronDown,
+                                                10.0,
+                                                p.text_tertiary,
+                                            )),
                                     )
                                 })
                                 .child(
