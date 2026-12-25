@@ -92,6 +92,7 @@ pub struct HermesAppView {
     pub resizing_split_pane: bool,
     local_jobs_polling: bool,
     pty_polling: bool,
+    screen_polling: bool,
     composer_dragging: bool,
     last_viewport: Option<(u32, u32, bool)>,
     last_synced_key: Option<SessionKey>,
@@ -580,6 +581,7 @@ impl HermesAppView {
             resizing_split_pane: false,
             local_jobs_polling: false,
             pty_polling: false,
+            screen_polling: false,
             composer_dragging: false,
             last_viewport: None,
             last_synced_key: None,
@@ -1197,6 +1199,54 @@ impl HermesAppView {
             GatewayUiUpdate::VoiceSpeaking(speaking) => {
                 self.state.voice_speaking = speaking;
             }
+            GatewayUiUpdate::ScreenStatusData {
+                profile,
+                status,
+                unavailable,
+                error,
+            } => {
+                if unavailable {
+                    self.state.screen_unavailable.insert(profile.clone());
+                } else {
+                    self.state.screen_unavailable.remove(&profile);
+                }
+                if let Some(st) = status {
+                    self.state.screen_status_by_profile.insert(profile, st);
+                }
+                self.state.screen_error = error;
+            }
+            GatewayUiUpdate::ScreenThumbnailBytes {
+                profile,
+                bytes,
+                suppressed,
+            } => {
+                self.state.screen_suppressed = suppressed;
+                if let Some(b) = bytes {
+                    let fmt = if b.starts_with(b"\x89PNG") {
+                        gpui::ImageFormat::Png
+                    } else {
+                        gpui::ImageFormat::Jpeg
+                    };
+                    let img = std::sync::Arc::new(gpui::Image::from_bytes(fmt, b));
+                    self.state
+                        .screen_thumbnails
+                        .insert(profile, gpui::ImageSource::Image(img));
+                }
+            }
+            GatewayUiUpdate::ScreenLeaseViewer {
+                profile,
+                viewer_id,
+                notice,
+            } => {
+                if let Some(vid) = viewer_id {
+                    self.state.screen_viewer_id_by_profile.insert(profile, vid);
+                } else {
+                    self.state.screen_viewer_id_by_profile.remove(&profile);
+                }
+                if let Some(n) = notice {
+                    self.state.screen_notice = Some(n);
+                }
+            }
             GatewayUiUpdate::GroupsCaps(caps) => {
                 self.state.groups_caps = Some(caps);
             }
@@ -1441,7 +1491,8 @@ impl HermesAppView {
                     .clone()
                     .unwrap_or_else(|| self.state.active_profile.clone());
                 self.state.editing_profile = Some(name.clone());
-                let _ = self.cmd_tx.send(AppCommand::DescribeProfile { name });
+                let _ = self.cmd_tx.send(AppCommand::DescribeProfile { name: name.clone() });
+                let _ = self.cmd_tx.send(AppCommand::FetchScreenStatus { profile: name });
             }
             ActivePage::Groups => {
                 let _ = self.cmd_tx.send(AppCommand::FetchGroups);
@@ -1557,6 +1608,12 @@ impl HermesAppView {
             RightPaneTab::Preview => {
                 self.sync_preview_webview(window, cx);
             }
+            RightPaneTab::Screen => {
+                let _ = self.cmd_tx.send(AppCommand::FetchScreenStatus {
+                    profile: self.state.active_profile.clone(),
+                });
+                self.start_screen_poll(cx);
+            }
         }
     }
 
@@ -1572,6 +1629,48 @@ impl HermesAppView {
         let cols = (usable_w / 7.3).floor().clamp(24.0, 240.0) as u16;
         let rows = (usable_h / 17.0).floor().clamp(6.0, 120.0) as u16;
         self.pty.resize(cols, rows);
+    }
+
+    fn start_screen_poll(&mut self, cx: &mut Context<Self>) {
+        if self.screen_polling {
+            return;
+        }
+        self.screen_polling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(2500))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, _cx| {
+                        let on_screen =
+                            view.state.right_open && view.state.right_tab == RightPaneTab::Screen;
+                        if !on_screen {
+                            return false;
+                        }
+                        let prof = view.state.active_profile.clone();
+                        let running = view
+                            .state
+                            .screen_status_by_profile
+                            .get(&prof)
+                            .and_then(|v| v.get("running"))
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true);
+                        if running {
+                            let _ = view
+                                .cmd_tx
+                                .send(AppCommand::FetchScreenThumbnail { profile: prof });
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    let _ = this.update(cx, |view, _| view.screen_polling = false);
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn start_local_jobs_poll(&mut self, cx: &mut Context<Self>) {

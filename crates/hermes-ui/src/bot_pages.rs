@@ -251,6 +251,88 @@ pub fn render_agents_page(
             )
         })
         .child(profile_pills)
+        .when(
+            view.state
+                .screen_status_by_profile
+                .get(&selected)
+                .and_then(|v| v.get("running"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true),
+            |d| {
+                let thumb = view.state.screen_thumbnails.get(&selected).cloned();
+                let open_prof = selected.clone();
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .p(px(12.0))
+                        .rounded(px(8.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_brand))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .when_some(thumb, |d, src| {
+                                    d.child(
+                                        div()
+                                            .w(px(96.0))
+                                            .h(px(54.0))
+                                            .rounded(px(4.0))
+                                            .overflow_hidden()
+                                            .child(gpui::img(src).w_full().h_full()),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(TYPE_BODY))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("Live bot screen active"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(to_hsla(p.text_tertiary))
+                                                .child("Open the Screen tab to view or take over."),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("bot-open-screen")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_brand))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_on_brand))
+                                .on_click(cx.listener(move |this, _, win, cx| {
+                                    this.state.active_profile = open_prof.clone();
+                                    this.state.active_page = ActivePage::Chat;
+                                    this.state.right_open = true;
+                                    this.select_right_tab(
+                                        crate::state::RightPaneTab::Screen,
+                                        win,
+                                        cx,
+                                    );
+                                }))
+                                .child("Open Screen"),
+                        ),
+                )
+            },
+        )
         .child(
             div()
                 .flex()

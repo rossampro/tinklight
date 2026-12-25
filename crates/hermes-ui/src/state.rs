@@ -110,6 +110,7 @@ pub enum RightPaneTab {
     Files,
     Review,
     Preview,
+    Screen,
 }
 
 impl RightPaneTab {
@@ -119,6 +120,7 @@ impl RightPaneTab {
         Self::Files,
         Self::Review,
         Self::Preview,
+        Self::Screen,
     ];
 
     pub fn label(self) -> &'static str {
@@ -128,6 +130,7 @@ impl RightPaneTab {
             Self::Files => "Files",
             Self::Review => "Review",
             Self::Preview => "Preview",
+            Self::Screen => "Screen",
         }
     }
 }
@@ -842,6 +845,13 @@ pub struct AppState {
     pub voice_auto_speak: bool,
     pub voice_hands_free: bool,
     pub voice_notice: Option<String>,
+    pub screen_status_by_profile: HashMap<String, Value>,
+    pub screen_unavailable: HashSet<String>,
+    pub screen_error: Option<String>,
+    pub screen_thumbnails: HashMap<String, gpui::ImageSource>,
+    pub screen_suppressed: Option<String>,
+    pub screen_viewer_id_by_profile: HashMap<String, String>,
+    pub screen_notice: Option<String>,
     pub provider_slug_pick: String,
     pub account_free_tier: Option<Value>,
     pub account_billing: Option<Value>,
@@ -1030,6 +1040,13 @@ impl AppState {
             voice_auto_speak: false,
             voice_hands_free: false,
             voice_notice: None,
+            screen_status_by_profile: HashMap::new(),
+            screen_unavailable: HashSet::new(),
+            screen_error: None,
+            screen_thumbnails: HashMap::new(),
+            screen_suppressed: None,
+            screen_viewer_id_by_profile: HashMap::new(),
+            screen_notice: None,
             provider_slug_pick: "openrouter".to_string(),
             account_free_tier: None,
             account_billing: None,
@@ -1160,6 +1177,13 @@ impl AppState {
         self.cc_analytics = None;
         self.cc_empty_count = None;
         self.cc_logs.clear();
+        self.screen_status_by_profile.clear();
+        self.screen_unavailable.clear();
+        self.screen_thumbnails.clear();
+        self.screen_viewer_id_by_profile.clear();
+        self.screen_suppressed = None;
+        self.screen_error = None;
+        self.screen_notice = None;
     }
 
     pub fn rebuild_fs_entries(&mut self) {
@@ -1982,6 +2006,26 @@ impl AppState {
                             }
                         }
                         _ => {}
+                    }
+                }
+            }
+            GatewayEvent::Unknown { event_type, raw } => {
+                if event_type == "display.status"
+                    && let Some(prof) = raw.get("profile").and_then(Value::as_str)
+                {
+                    self.screen_status_by_profile
+                        .insert(prof.to_string(), raw);
+                } else if event_type == "display.lease"
+                    && let Some(lease) = raw.get("lease")
+                {
+                    let prof = raw
+                        .get("profile")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&self.active_profile);
+                    if let Some(entry) = self.screen_status_by_profile.get_mut(prof)
+                        && let Some(obj) = entry.as_object_mut()
+                    {
+                        obj.insert("lease".to_string(), lease.clone());
                     }
                 }
             }

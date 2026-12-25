@@ -422,6 +422,27 @@ pub enum AppCommand {
         text: String,
     },
     StopAudioPlayback,
+    // Bot Mode Live Screen
+    FetchScreenStatus {
+        profile: String,
+    },
+    FetchScreenThumbnail {
+        profile: String,
+    },
+    StartBotScreen {
+        profile: String,
+    },
+    StopBotScreen {
+        profile: String,
+        force: bool,
+    },
+    AcquireScreenLease {
+        profile: String,
+    },
+    ReleaseScreenLease {
+        profile: String,
+        viewer_id: String,
+    },
     FetchMessaging {
         profile: String,
     },
@@ -695,6 +716,22 @@ pub enum GatewayUiUpdate {
     },
     VoiceNotice(String),
     VoiceSpeaking(bool),
+    ScreenStatusData {
+        profile: String,
+        status: Option<Value>,
+        unavailable: bool,
+        error: Option<String>,
+    },
+    ScreenThumbnailBytes {
+        profile: String,
+        bytes: Option<Vec<u8>>,
+        suppressed: Option<String>,
+    },
+    ScreenLeaseViewer {
+        profile: String,
+        viewer_id: Option<String>,
+        notice: Option<String>,
+    },
     ErrorNotice {
         session_id: Option<String>,
         message: String,

@@ -1,6 +1,7 @@
 use gpui::{Context, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px, rgb};
 use hermes_theme::{FONT_MONO, TYPE_COMPACT, TYPE_META, to_hsla};
 
+use serde_json::Value;
 use crate::app_view::HermesAppView;
 use crate::primitives::render_highlighted_code;
 use crate::state::RightPaneTab;
@@ -136,6 +137,7 @@ pub fn render_right_sidebar(
         RightPaneTab::Files => render_files_tab(view, cx),
         RightPaneTab::Review => render_review_tab(view, window, cx),
         RightPaneTab::Preview => render_preview_tab(view, window, cx),
+        RightPaneTab::Screen => render_screen_tab(view, cx),
     };
 
     div()
@@ -977,4 +979,308 @@ fn render_preview_tab(
                         .child("Sandboxed WebView2 preview area (hidden while modal overlays open)."),
                 ),
         )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenStatusSummary {
+    pub running: bool,
+    pub lease_holder: String,
+    pub status_label: String,
+}
+
+pub fn parse_screen_status_summary(
+    status: Option<&Value>,
+    unavailable: bool,
+) -> ScreenStatusSummary {
+    if unavailable {
+        return ScreenStatusSummary {
+            running: false,
+            lease_holder: "none".to_string(),
+            status_label: "Unavailable".to_string(),
+        };
+    }
+    let Some(v) = status else {
+        return ScreenStatusSummary {
+            running: false,
+            lease_holder: "none".to_string(),
+            status_label: "Unknown".to_string(),
+        };
+    };
+    let running = v.get("running").and_then(Value::as_bool).unwrap_or(false);
+    let lease_holder = v
+        .get("lease")
+        .and_then(|l| l.get("holder"))
+        .and_then(Value::as_str)
+        .unwrap_or("agent")
+        .to_string();
+    let status_label = if !running {
+        "Stopped".to_string()
+    } else if lease_holder == "human" {
+        "Live (You control)".to_string()
+    } else {
+        "Live (Bot control)".to_string()
+    };
+    ScreenStatusSummary {
+        running,
+        lease_holder,
+        status_label,
+    }
+}
+
+fn render_screen_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gpui::Div {
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let profile = view.state.active_profile.clone();
+    let unavailable = view.state.screen_unavailable.contains(&profile);
+    let status_val = view.state.screen_status_by_profile.get(&profile);
+    let summary = parse_screen_status_summary(status_val, unavailable);
+    let viewer_id = view.state.screen_viewer_id_by_profile.get(&profile).cloned();
+    let thumb = view.state.screen_thumbnails.get(&profile).cloned();
+
+    let prof_ref = profile.clone();
+    let prof_start = profile.clone();
+    let prof_stop = profile.clone();
+    let prof_take = profile.clone();
+    let prof_rel = profile.clone();
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .border_b_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .w(px(7.0))
+                                .h(px(7.0))
+                                .rounded_full()
+                                .bg(to_hsla(if summary.running {
+                                    p.status_online
+                                } else if unavailable {
+                                    p.text_quaternary
+                                } else {
+                                    p.status_pending
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(TYPE_META))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(to_hsla(p.text_primary))
+                                .child(summary.status_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("scr-refresh")
+                        .cursor_pointer()
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _win, _cx| {
+                            let _ = this.cmd_tx.send(crate::bridge::AppCommand::FetchScreenStatus {
+                                profile: prof_ref.clone(),
+                            });
+                        }))
+                        .child("Refresh"),
+                ),
+        )
+        .when(!unavailable, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .border_b_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .when(!summary.running, |d| {
+                        d.child(
+                            div()
+                                .id("scr-start")
+                                .cursor_pointer()
+                                .px(px(9.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_brand))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_on_brand))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(
+                                        crate::bridge::AppCommand::StartBotScreen {
+                                            profile: prof_start.clone(),
+                                        },
+                                    );
+                                }))
+                                .child("Start"),
+                        )
+                    })
+                    .when(summary.running, |d| {
+                        d.child(
+                            div()
+                                .id("scr-stop")
+                                .cursor_pointer()
+                                .px(px(9.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.danger_tint))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_danger))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(
+                                        crate::bridge::AppCommand::StopBotScreen {
+                                            profile: prof_stop.clone(),
+                                            force: false,
+                                        },
+                                    );
+                                }))
+                                .child("Stop"),
+                        )
+                        .when(summary.lease_holder != "human", |d| {
+                            d.child(
+                                div()
+                                    .id("scr-take")
+                                    .cursor_pointer()
+                                    .px(px(9.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_selected))
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_primary))
+                                    .on_click(cx.listener(move |this, _, _win, _cx| {
+                                        let _ = this.cmd_tx.send(
+                                            crate::bridge::AppCommand::AcquireScreenLease {
+                                                profile: prof_take.clone(),
+                                            },
+                                        );
+                                    }))
+                                    .child("Take over"),
+                            )
+                        })
+                        .when_some(viewer_id, |d, vid| {
+                            d.child(
+                                div()
+                                    .id("scr-release")
+                                    .cursor_pointer()
+                                    .px(px(9.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(cx.listener(move |this, _, _win, _cx| {
+                                        let _ = this.cmd_tx.send(
+                                            crate::bridge::AppCommand::ReleaseScreenLease {
+                                                profile: prof_rel.clone(),
+                                                viewer_id: vid.clone(),
+                                            },
+                                        );
+                                    }))
+                                    .child("Hand back"),
+                            )
+                        })
+                    }),
+            )
+        })
+        .when_some(view.state.screen_notice.clone(), |d, note| {
+            d.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .bg(to_hsla(p.surface_brand_selected))
+                    .text_size(px(11.0))
+                    .text_color(to_hsla(p.text_brand))
+                    .child(note),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .p(px(12.0))
+                .child(if let Some(src) = thumb {
+                    div()
+                        .w_full()
+                        .rounded(px(6.0))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .child(gpui::img(src).w_full())
+                } else if unavailable {
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child("Bot Desktop (Xvnc/Xfce) is not installed or enabled on this host.")
+                } else if view.state.screen_suppressed.is_some() {
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child("Human holds control — thumbnail paused for privacy.")
+                } else if summary.running {
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child("Waiting for screen frame…")
+                } else {
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child("Screen is stopped. Click Start to launch the bot desktop.")
+                }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_screen_status_summary_handles_states() {
+        let u = parse_screen_status_summary(None, true);
+        assert!(!u.running);
+        assert_eq!(u.status_label, "Unavailable");
+
+        let stopped = json!({ "running": false });
+        assert_eq!(parse_screen_status_summary(Some(&stopped), false).status_label, "Stopped");
+
+        let bot_live = json!({ "running": true, "lease": { "holder": "agent" } });
+        assert_eq!(
+            parse_screen_status_summary(Some(&bot_live), false).status_label,
+            "Live (Bot control)"
+        );
+
+        let human_live = json!({ "running": true, "lease": { "holder": "human" } });
+        assert_eq!(
+            parse_screen_status_summary(Some(&human_live), false).status_label,
+            "Live (You control)"
+        );
+    }
 }

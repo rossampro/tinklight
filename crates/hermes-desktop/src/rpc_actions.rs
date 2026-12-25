@@ -3385,8 +3385,187 @@ AppCommand::MutateReasoning {
                 hermes_host::stop_audio_playback();
                 let _ = ui_tx.send(GatewayUiUpdate::VoiceSpeaking(false));
             }
+            AppCommand::FetchScreenStatus { profile } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_screen_status(&cl, &profile, &tx).await;
+                });
+            }
+            AppCommand::FetchScreenThumbnail { profile } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_screen_thumbnail(&cl, &profile, &tx).await;
+                });
+            }
+            AppCommand::StartBotScreen { profile } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    match cl
+                        .call_raw("display.start", json!({ "profile": profile }), 30_000)
+                        .await
+                    {
+                        Ok(_) => fetch_screen_status(&cl, &profile, &tx).await,
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::ScreenStatusData {
+                                profile,
+                                status: None,
+                                unavailable: false,
+                                error: Some(format!("Failed starting screen: {e}")),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::StopBotScreen { profile, force } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = cl
+                        .call_raw(
+                            "display.stop",
+                            json!({ "profile": profile, "force": force }),
+                            20_000,
+                        )
+                        .await
+                    {
+                        let _ = tx.send(GatewayUiUpdate::ScreenLeaseViewer {
+                            profile: profile.clone(),
+                            viewer_id: None,
+                            notice: Some(format!("Could not stop screen: {e}")),
+                        });
+                    }
+                    fetch_screen_status(&cl, &profile, &tx).await;
+                });
+            }
+            AppCommand::AcquireScreenLease { profile } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    match cl
+                        .call_raw("display.observe", json!({ "profile": profile }), 15_000)
+                        .await
+                    {
+                        Ok(obs) => {
+                            let vid = obs
+                                .get("viewer_id")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                            if let Some(ref v) = vid {
+                                let _ = cl
+                                    .call_raw(
+                                        "display.lease.acquire",
+                                        json!({ "profile": profile, "viewer_id": v }),
+                                        15_000,
+                                    )
+                                    .await;
+                            }
+                            let _ = tx.send(GatewayUiUpdate::ScreenLeaseViewer {
+                                profile: profile.clone(),
+                                viewer_id: vid,
+                                notice: Some("Control lease acquired.".to_string()),
+                            });
+                            fetch_screen_status(&cl, &profile, &tx).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::ScreenLeaseViewer {
+                                profile,
+                                viewer_id: None,
+                                notice: Some(format!("Take over failed: {e}")),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::ReleaseScreenLease { profile, viewer_id } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let _ = cl
+                        .call_raw(
+                            "display.lease.release",
+                            json!({ "profile": profile, "viewer_id": viewer_id }),
+                            15_000,
+                        )
+                        .await;
+                    let _ = tx.send(GatewayUiUpdate::ScreenLeaseViewer {
+                        profile: profile.clone(),
+                        viewer_id: None,
+                        notice: Some("Control handed back to bot.".to_string()),
+                    });
+                    fetch_screen_status(&cl, &profile, &tx).await;
+                });
+            }
         }
     }
+
+async fn fetch_screen_status(
+    client: &GatewayWsClient,
+    profile: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    match client
+        .call_raw("display.status", json!({ "profile": profile }), 15_000)
+        .await
+    {
+        Ok(val) => {
+            let running = val.get("running").and_then(Value::as_bool).unwrap_or(false);
+            let _ = ui_tx.send(GatewayUiUpdate::ScreenStatusData {
+                profile: profile.to_string(),
+                status: Some(val),
+                unavailable: false,
+                error: None,
+            });
+            if running {
+                fetch_screen_thumbnail(client, profile, ui_tx).await;
+            }
+        }
+        Err(GatewayWsError::Rpc(ref err)) if err.code == Some(-32601) => {
+            let _ = ui_tx.send(GatewayUiUpdate::ScreenStatusData {
+                profile: profile.to_string(),
+                status: None,
+                unavailable: true,
+                error: None,
+            });
+        }
+        Err(e) => {
+            let _ = ui_tx.send(GatewayUiUpdate::ScreenStatusData {
+                profile: profile.to_string(),
+                status: None,
+                unavailable: false,
+                error: Some(format!("Screen status error: {e}")),
+            });
+        }
+    }
+}
+
+async fn fetch_screen_thumbnail(
+    client: &GatewayWsClient,
+    profile: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    if let Ok(val) = client
+        .call_raw("display.thumbnail", json!({ "profile": profile }), 15_000)
+        .await
+    {
+        let suppressed = val
+            .get("suppressed")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let bytes = val
+            .get("data_url")
+            .and_then(Value::as_str)
+            .and_then(|u| u.split_once(";base64,"))
+            .and_then(|(_, b64)| hermes_protocol::decode_base64(b64));
+        let _ = ui_tx.send(GatewayUiUpdate::ScreenThumbnailBytes {
+            profile: profile.to_string(),
+            bytes,
+            suppressed,
+        });
+    }
+}
 
 async fn fetch_inbox(
     client: &GatewayWsClient,
