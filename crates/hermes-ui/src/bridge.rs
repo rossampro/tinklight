@@ -570,6 +570,7 @@ pub enum GatewayUiUpdate {
         profile: String,
         sessions: Vec<SessionListRow>,
     },
+    ActiveSessions(std::collections::HashMap<String, String>),
     SessionCreated {
         profile: String,
         result: SessionCreateResult,

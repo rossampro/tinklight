@@ -5,8 +5,8 @@ use gpui::{
 use hermes_theme::{FONT_MONO, TITLEBAR_HEIGHT, TYPE_KEYCAP, TYPE_META, to_hsla};
 
 use crate::app_view::HermesAppView;
-use crate::primitives::{PortalIcon, render_icon};
-use crate::state::{ActiveOverlay, ActivePage, ConnectionBanner};
+use crate::primitives::{PortalIcon, render_icon, render_spinner};
+use crate::state::{ActiveOverlay, ActivePage, AttentionLevel, ConnectionBanner};
 
 pub fn render_titlebar(
     view: &HermesAppView,
@@ -55,6 +55,16 @@ pub fn render_titlebar(
         for (idx, tab) in view.state.tabs.iter().enumerate() {
             let active = view.state.active_tab == Some(idx);
             let title = tab.title.clone();
+            let tab_attn = view
+                .state
+                .session_attention(&tab.key.profile, &tab.key.session_id);
+            let tab_dot = match tab_attn {
+                AttentionLevel::Approval => Some(p.status_attention),
+                AttentionLevel::Input => Some(p.status_pending),
+                AttentionLevel::Failure => Some(p.status_error),
+                AttentionLevel::Unread => Some(p.status_online),
+                AttentionLevel::Running | AttentionLevel::None => None,
+            };
             tabs_zone = tabs_zone.child(
                 div()
                     .id(SharedString::from(format!("tab-{idx}")))
@@ -89,6 +99,19 @@ pub fn render_titlebar(
                     .on_click(cx.listener(move |this, _, _win, cx| {
                         this.select_tab(idx, cx);
                     }))
+                    .when(tab_attn == AttentionLevel::Running, |d| {
+                        d.child(render_spinner(view.spinner_frame, 11.0, p.text_brand))
+                    })
+                    .when_some(tab_dot, |d, color| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(to_hsla(color)),
+                        )
+                    })
                     .child(
                         div()
                             .max_w(px(190.0))

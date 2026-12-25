@@ -242,6 +242,21 @@ pub struct SessionListResult {
     pub sessions: Vec<SessionListRow>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct ActiveSessionItem {
+    pub id: String,
+    #[serde(default)]
+    pub session_key: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct ActiveSessionsResult {
+    #[serde(default)]
+    pub sessions: Vec<ActiveSessionItem>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionCreateParams {
     #[serde(skip_serializing_if = "Option::is_none")]

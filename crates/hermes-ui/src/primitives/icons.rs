@@ -112,6 +112,38 @@ pub fn render_icon(icon: PortalIcon, size_px: f32, color: gpui::Rgba) -> Svg {
         .text_color(to_hsla(color))
 }
 
+pub const SPINNER_FRAME_COUNT: usize = 12;
+
+// 12 pre-rotated 16x16 circular arc spinner frames (30 deg steps, full 1200ms rev at 100ms/tick).
+// Uses opaque white stroke for GPUI's single-color SVG alpha-mask renderer.
+const SPINNER_FRAMES: [&[u8]; SPINNER_FRAME_COUNT] = [
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(0 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(30 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(60 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(90 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(120 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(150 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(180 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(210 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(240 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(270 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(300 8 8)"/></svg>"##,
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/><path d="M 8 2.5 A 5.5 5.5 0 0 1 13.5 8" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="2" transform="rotate(330 8 8)"/></svg>"##,
+];
+
+pub fn spinner_svg_bytes(frame: usize) -> &'static [u8] {
+    SPINNER_FRAMES[frame % SPINNER_FRAME_COUNT]
+}
+
+/// Render a circular arc spinner tinted via GPUI's single-color SVG alpha mask.
+pub fn render_spinner(frame: usize, size_px: f32, color: gpui::Rgba) -> Svg {
+    svg()
+        .data(spinner_svg_bytes(frame))
+        .size(px(size_px))
+        .flex_shrink_0()
+        .text_color(to_hsla(color))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +165,19 @@ mod tests {
                 "{icon:?} must not use currentColor with GPUI alpha mask"
             );
         }
+    }
+
+    #[test]
+    fn spinner_frames_are_valid_and_wrap() {
+        for i in 0..SPINNER_FRAME_COUNT {
+            let text = std::str::from_utf8(spinner_svg_bytes(i)).expect("spinner UTF-8");
+            assert!(text.starts_with("<svg"), "frame {i} missing <svg");
+            assert!(text.ends_with("</svg>"), "frame {i} missing </svg>");
+            assert!(
+                text.contains(r##"stroke="#ffffff""##),
+                "frame {i} missing white stroke"
+            );
+        }
+        assert_eq!(spinner_svg_bytes(SPINNER_FRAME_COUNT), spinner_svg_bytes(0));
     }
 }

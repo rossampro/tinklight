@@ -2,7 +2,7 @@ pub mod icons;
 pub mod markdown;
 pub mod text_input;
 
-pub use icons::{PortalIcon, render_icon};
+pub use icons::{PortalIcon, SPINNER_FRAME_COUNT, render_icon, render_spinner, spinner_svg_bytes};
 pub use markdown::{
     MarkdownItems, extract_markdown_items, extract_remote_image_urls, render_highlighted_code,
     render_image_card, render_markdown, resolve_image_source,

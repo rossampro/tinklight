@@ -9,8 +9,8 @@ use hermes_gateway::{
 };
 use hermes_host::{Win32TrayHost, hermes_home, log_line};
 use hermes_protocol::{
-    CommandsCatalogResult, GatewayEndpoint, ModelOptionsResult, ProfilesListResult,
-    SessionResumeParams, SessionResumeResult, decode_base64,
+    ActiveSessionsResult, CommandsCatalogResult, GatewayEndpoint, ModelOptionsResult,
+    ProfilesListResult, SessionResumeParams, SessionResumeResult, decode_base64,
 };
 use hermes_ui::{AppCommand, GatewayUiUpdate};
 use serde_json::{Value, json};
@@ -211,20 +211,24 @@ pub(crate) async fn run_gateway_supervisor(
         }
     }
 
-    // Background roster refresh so bots added/renamed in CLI/Electron appear automatically.
+    // Background roster & live session status poll so bots and active spinners stay fresh.
     let cl_poll = client.clone();
     let tx_poll = ui_tx.clone();
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_secs(10));
+        let mut ticker = tokio::time::interval(Duration::from_secs(4));
         ticker.tick().await;
+        let mut tick_count: u64 = 0;
         loop {
             ticker.tick().await;
             if !cl_poll.is_connected() {
                 continue;
             }
-            if let Ok(profs) = cl_poll
-                .call::<_, ProfilesListResult>("profiles.list", &json!({}))
-                .await
+            tick_count = tick_count.wrapping_add(1);
+            fetch_active_sessions(&cl_poll, &tx_poll).await;
+            if tick_count.is_multiple_of(3)
+                && let Ok(profs) = cl_poll
+                    .call::<_, ProfilesListResult>("profiles.list", &json!({}))
+                    .await
                 && !profs.profiles.is_empty()
             {
                 let _ = tx_poll.send(GatewayUiUpdate::Profiles(profs.profiles));
@@ -378,6 +382,36 @@ async fn ensure_ssh_tunnel(
     Ok(Some(ws))
 }
 
+async fn fetch_active_sessions(
+    client: &GatewayWsClient,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    if let Ok(res) = client
+        .call::<_, ActiveSessionsResult>("session.active_list", &json!({}))
+        .await
+    {
+        let mut map = std::collections::HashMap::new();
+        for item in res.sessions {
+            let status = item
+                .status
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("idle")
+                .to_string();
+            if !item.id.trim().is_empty() {
+                map.insert(item.id, status.clone());
+            }
+            if let Some(key) = item.session_key
+                && !key.trim().is_empty()
+            {
+                map.insert(key, status);
+            }
+        }
+        let _ = ui_tx.send(GatewayUiUpdate::ActiveSessions(map));
+    }
+}
+
 pub(crate) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
@@ -472,6 +506,8 @@ async fn hydrate_initial(
         });
     }
     while joins.join_next().await.is_some() {}
+
+    fetch_active_sessions(client, ui_tx).await;
 
     match client
         .call::<_, ModelOptionsResult>("model.options", &json!({ "profile": profile }))

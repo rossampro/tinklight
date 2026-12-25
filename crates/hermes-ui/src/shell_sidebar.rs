@@ -5,7 +5,7 @@ use hermes_theme::{
 };
 
 use crate::app_view::HermesAppView;
-use crate::primitives::{PortalIcon, render_icon};
+use crate::primitives::{PortalIcon, render_icon, render_spinner};
 use crate::state::{AttentionLevel, ConnectionBanner};
 
 fn attention_dot_color(level: AttentionLevel, p: &hermes_theme::PortalPalette) -> Option<gpui::Rgba> {
@@ -200,7 +200,8 @@ pub fn render_sidebar(
                     .filter(|s| s.display_title().to_ascii_lowercase().contains(&query))
                     .collect()
             };
-            let agent_attn = attention_dot_color(view.state.agent_attention(&pname), p);
+            let agent_level = view.state.agent_attention(&pname);
+            let agent_attn = attention_dot_color(agent_level, p);
             let tile_color = prof
                 .bot_meta_color()
                 .and_then(parse_hex_color)
@@ -296,7 +297,16 @@ pub fn render_sidebar(
                         ),
                 );
 
-            if let Some(dot) = agent_attn {
+            if agent_level == AttentionLevel::Running {
+                agent_row = agent_row.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .mr(px(6.0))
+                        .child(render_spinner(view.spinner_frame, 12.0, p.text_brand)),
+                );
+            } else if let Some(dot) = agent_attn {
                 agent_row = agent_row.child(
                     div()
                         .w(px(6.0))
@@ -396,7 +406,8 @@ pub fn render_sidebar(
                     let p_menu_arch = pname.clone();
                     let p_menu_del = pname.clone();
                     let is_active = active_sid.as_deref() == Some(sid.as_str());
-                    let s_attn = attention_dot_color(view.state.session_attention(&pname, &sid), p);
+                    let s_level = view.state.session_row_attention(&pname, &row);
+                    let s_attn = attention_dot_color(s_level, p);
                     let live_subs = view.state.active_subagent_count(&pname, &sid);
                     let raw_title = row.display_title().to_string();
                     let title = if is_branch {
@@ -538,6 +549,41 @@ pub fn render_sidebar(
                                 .w(px(1.0))
                                 .bg(to_hsla(p.indent_guide)),
                         )
+                        // Leading status mark in gutter between indent guide (36px) and title (54px).
+                        .when(s_level == AttentionLevel::Running, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(px(39.0))
+                                    .top(px(0.0))
+                                    .bottom(px(0.0))
+                                    .flex()
+                                    .items_center()
+                                    .child(render_spinner(view.spinner_frame, 11.0, p.text_brand)),
+                            )
+                        })
+                        .when(
+                            s_level != AttentionLevel::Running && s_attn.is_some(),
+                            |d| {
+                                let dot = s_attn.unwrap_or(p.text_brand);
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(42.0))
+                                        .top(px(0.0))
+                                        .bottom(px(0.0))
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .w(px(6.0))
+                                                .h(px(6.0))
+                                                .rounded_full()
+                                                .bg(to_hsla(dot)),
+                                        ),
+                                )
+                            },
+                        )
                         // Titles align with agent names at 54px.
                         .child(
                             div()
@@ -572,16 +618,14 @@ pub fn render_sidebar(
                                 .text_color(to_hsla(p.text_brand))
                                 .child(format!("⚡{live_subs}")),
                         );
-                    }
-                    if let Some(dot) = s_attn {
+                    } else if s_level == AttentionLevel::Running {
                         srow = srow.child(
                             div()
                                 .flex_shrink_0()
-                                .w(px(6.0))
-                                .h(px(6.0))
                                 .mr(px(4.0))
-                                .rounded_full()
-                                .bg(to_hsla(dot)),
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .child("Working"),
                         );
                     }
                     srow = srow

@@ -90,6 +90,8 @@ pub struct HermesAppView {
     pub main_hwnd: isize,
     pub resizing_right_sidebar: bool,
     pub resizing_split_pane: bool,
+    pub spinner_frame: usize,
+    spinner_running: bool,
     local_jobs_polling: bool,
     pty_polling: bool,
     screen_polling: bool,
@@ -579,6 +581,8 @@ impl HermesAppView {
             main_hwnd: 0,
             resizing_right_sidebar: false,
             resizing_split_pane: false,
+            spinner_frame: 0,
+            spinner_running: false,
             local_jobs_polling: false,
             pty_polling: false,
             screen_polling: false,
@@ -1306,8 +1310,42 @@ impl HermesAppView {
                     self.state.connection = ConnectionBanner::Degraded(message);
                 }
             }
+            GatewayUiUpdate::ActiveSessions(map) => {
+                self.state.remote_session_status = map;
+            }
         }
+        self.ensure_spinner_running(cx);
         cx.notify();
+    }
+
+    pub fn ensure_spinner_running(&mut self, cx: &mut Context<Self>) {
+        if self.spinner_running || !self.state.has_any_running_session() {
+            return;
+        }
+        self.spinner_running = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        if !view.state.has_any_running_session() {
+                            view.spinner_running = false;
+                            cx.notify();
+                            return false;
+                        }
+                        view.spinner_frame = view.spinner_frame.wrapping_add(1);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn sync_transcript_list_len(&mut self) {
@@ -1427,6 +1465,7 @@ impl HermesAppView {
         let tr = self.state.transcripts.entry(key.clone()).or_default();
         tr.messages.push(ChatMessage::user(trimmed.clone()));
         tr.running = true;
+        self.ensure_spinner_running(cx);
         self.sync_split_transcript_list_len();
         let _ = self.cmd_tx.send(AppCommand::SubmitPrompt {
             profile: key.profile,
@@ -2879,6 +2918,7 @@ impl HermesAppView {
             tr.messages.push(ChatMessage::user(display_text));
             tr.running = true;
             tr.failed = false;
+            self.ensure_spinner_running(cx);
             self.sync_transcript_list_len();
             self.transcript_list.scroll_to_end();
         }

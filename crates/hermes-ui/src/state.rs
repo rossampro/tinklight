@@ -669,7 +669,8 @@ impl TranscriptState {
             .iter()
             .any(|r| matches!(r.kind, ServerRequestKind::Approval(_)));
         let has_input = !self.pending_requests.is_empty();
-        compute_attention(has_approval, has_input, self.failed, self.running, self.unread)
+        let running = self.running || self.subagents.iter().any(SubagentItem::is_live);
+        compute_attention(has_approval, has_input, self.failed, running, self.unread)
     }
 
     pub fn ensure_streaming_assistant(&mut self) -> &mut ChatMessage {
@@ -716,6 +717,7 @@ pub struct AppState {
     pub conn_has_saved_token: HashMap<String, bool>,
     pub active_profile: String,
     pub sessions_by_profile: HashMap<String, Vec<SessionListRow>>,
+    pub remote_session_status: HashMap<String, String>,
     pub transcripts: HashMap<SessionKey, TranscriptState>,
     pub transcript_lru: VecDeque<SessionKey>,
     pub tabs: Vec<SessionTab>,
@@ -915,6 +917,7 @@ impl AppState {
             conn_has_saved_token: HashMap::new(),
             active_profile,
             sessions_by_profile: HashMap::new(),
+            remote_session_status: HashMap::new(),
             transcripts: HashMap::new(),
             transcript_lru: VecDeque::new(),
             tabs: Vec::new(),
@@ -1131,6 +1134,7 @@ impl AppState {
         self.machine_label = machine_label;
         self.connection = ConnectionBanner::Connecting;
         self.sessions_by_profile.clear();
+        self.remote_session_status.clear();
         self.transcripts.clear();
         self.transcript_lru.clear();
         self.tabs.clear();
@@ -1421,6 +1425,12 @@ impl AppState {
             .unwrap_or_else(|| "New chat".to_string());
         let tr = self.transcripts.entry(key.clone()).or_default();
         tr.running = res.running;
+        if res.running {
+            self.remote_session_status
+                .insert(res.session_id.clone(), "working".to_string());
+        } else {
+            self.remote_session_status.remove(&res.session_id);
+        }
         tr.revision = res.revision;
         tr.execution_generation = res.execution_generation;
         if res.replay_epoch.is_some() {
@@ -1547,6 +1557,12 @@ impl AppState {
             });
         let tr = self.transcripts.entry(key.clone()).or_default();
         tr.running = res.running;
+        if res.running {
+            self.remote_session_status
+                .insert(res.session_id.clone(), "working".to_string());
+        } else {
+            self.remote_session_status.remove(&res.session_id);
+        }
         tr.revision = res.revision;
         tr.execution_generation = res.execution_generation;
         if res.replay_epoch.is_some() {
@@ -1630,6 +1646,8 @@ impl AppState {
             GatewayEvent::MessageStart { .. } => {
                 if let Some(sid) = env.session_id {
                     let key = self.find_or_default_key(&sid);
+                    self.remote_session_status
+                        .insert(sid, "working".to_string());
                     let tr = self.transcripts.entry(key).or_default();
                     tr.running = true;
                     tr.failed = false;
@@ -1639,6 +1657,8 @@ impl AppState {
             GatewayEvent::MessageDelta { text, .. } => {
                 if let Some(sid) = env.session_id {
                     let key = self.find_or_default_key(&sid);
+                    self.remote_session_status
+                        .insert(sid, "working".to_string());
                     let tr = self.transcripts.entry(key).or_default();
                     tr.running = true;
                     let msg = tr.ensure_streaming_assistant();
@@ -1655,6 +1675,8 @@ impl AppState {
             GatewayEvent::ThinkingDelta { text } => {
                 if let Some(sid) = env.session_id {
                     let key = self.find_or_default_key(&sid);
+                    self.remote_session_status
+                        .insert(sid, "working".to_string());
                     let tr = self.transcripts.entry(key).or_default();
                     tr.running = true;
                     let msg = tr.ensure_streaming_assistant();
@@ -1669,6 +1691,8 @@ impl AppState {
             } => {
                 if let Some(sid) = env.session_id {
                     let key = self.find_or_default_key(&sid);
+                    self.remote_session_status
+                        .insert(sid, "working".to_string());
                     let tr = self.transcripts.entry(key).or_default();
                     tr.running = true;
                     let msg = tr.ensure_streaming_assistant();
@@ -1742,6 +1766,7 @@ impl AppState {
                     let is_active = self.active_session_id() == Some(sid.as_str());
                     let key = self.find_or_default_key(&sid);
                     let prof = key.profile.clone();
+                    self.remote_session_status.remove(&sid);
                     let tr = self.transcripts.entry(key).or_default();
                     tr.running = false;
                     tr.status_text = None;
@@ -2260,23 +2285,50 @@ impl AppState {
 
     pub fn session_attention(&self, profile: &str, session_id: &str) -> AttentionLevel {
         let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
-        self.transcripts
+        let local = self
+            .transcripts
             .get(&key)
             .map(TranscriptState::attention)
-            .unwrap_or(AttentionLevel::None)
+            .unwrap_or(AttentionLevel::None);
+        let remote = match self.remote_session_status.get(session_id).map(String::as_str) {
+            Some("waiting") => AttentionLevel::Input,
+            Some("working" | "starting") => AttentionLevel::Running,
+            _ => AttentionLevel::None,
+        };
+        local.max(remote)
+    }
+
+    pub fn session_row_attention(&self, profile: &str, row: &SessionListRow) -> AttentionLevel {
+        let mut level = self.session_attention(profile, &row.id);
+        if let Some(rid) = row.resolved_id.as_deref()
+            && rid != row.id
+        {
+            level = level.max(self.session_attention(profile, rid));
+        }
+        level
     }
 
     pub fn agent_attention(&self, profile: &str) -> AttentionLevel {
         let mut max_level = AttentionLevel::None;
         if let Some(rows) = self.sessions_by_profile.get(profile) {
             for r in rows {
-                let lvl = self.session_attention(profile, &r.id);
+                let lvl = self.session_row_attention(profile, r);
                 if lvl > max_level {
                     max_level = lvl;
                 }
             }
         }
         max_level
+    }
+
+    pub fn has_any_running_session(&self) -> bool {
+        self.transcripts
+            .values()
+            .any(|tr| tr.running || tr.subagents.iter().any(SubagentItem::is_live))
+            || self
+                .remote_session_status
+                .values()
+                .any(|s| matches!(s.as_str(), "working" | "starting"))
     }
 
     pub fn recompute_find_matches(&mut self) {
@@ -2443,6 +2495,79 @@ mod tests {
         assert!(st.cron_data.is_none());
         // UI preferences survive soft re-home.
         assert_eq!(st.prefs.accent, PortalAccent::Violet);
+    }
+
+    #[test]
+    fn delegating_subagent_marks_session_running() {
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s-del");
+        let tr = st.transcripts.entry(key).or_default();
+        tr.running = false;
+        tr.subagents.push(SubagentItem {
+            id: "sub-1".into(),
+            goal: "Inspect repo".into(),
+            status: "running".into(),
+            model: None,
+            child_session_id: None,
+            current_tool: None,
+            tool_count: 0,
+            duration_s: None,
+            summary: None,
+            recent_activity: Vec::new(),
+            expanded: false,
+        });
+        assert_eq!(
+            st.session_attention("default", "s-del"),
+            AttentionLevel::Running
+        );
+        assert!(st.has_any_running_session());
+    }
+
+    #[test]
+    fn remote_active_status_drives_session_and_agent_attention() {
+        let mut st = AppState::default();
+        st.sessions_by_profile.insert(
+            "default".into(),
+            vec![SessionListRow {
+                id: "s-ext".into(),
+                ..Default::default()
+            }],
+        );
+        st.remote_session_status
+            .insert("s-ext".into(), "working".into());
+        assert_eq!(
+            st.session_attention("default", "s-ext"),
+            AttentionLevel::Running
+        );
+        assert_eq!(st.agent_attention("default"), AttentionLevel::Running);
+        assert!(st.has_any_running_session());
+
+        st.remote_session_status
+            .insert("s-ext".into(), "waiting".into());
+        assert_eq!(
+            st.session_attention("default", "s-ext"),
+            AttentionLevel::Input
+        );
+
+        st.remote_session_status
+            .insert("s-ext".into(), "working".into());
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.complete".into(),
+            session_id: Some("s-ext".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageComplete {
+                text: Some("done".into()),
+                reasoning: None,
+                status: None,
+                error: None,
+                usage: None,
+                raw: Value::Null,
+            },
+        });
+        assert!(!st.remote_session_status.contains_key("s-ext"));
+        assert!(!st.has_any_running_session());
     }
 
     #[test]
