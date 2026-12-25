@@ -186,6 +186,21 @@ fn default_true() -> bool {
     true
 }
 
+pub const CHAT_FONT_SIZE_DEFAULT: f32 = hermes_theme::TYPE_BODY;
+pub const CHAT_FONT_SIZE_MIN: f32 = 11.0;
+pub const CHAT_FONT_SIZE_MAX: f32 = 24.0;
+
+fn default_chat_font_size() -> f32 {
+    CHAT_FONT_SIZE_DEFAULT
+}
+
+pub fn clamp_chat_font_size(size: f32) -> f32 {
+    if !size.is_finite() {
+        return CHAT_FONT_SIZE_DEFAULT;
+    }
+    size.round().clamp(CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_MAX)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiPreferences {
     #[serde(default)]
@@ -194,6 +209,8 @@ pub struct UiPreferences {
     pub accent: PortalAccent,
     #[serde(default)]
     pub sidebar_style: SidebarStyle,
+    #[serde(default = "default_chat_font_size")]
+    pub chat_font_size: f32,
     #[serde(default)]
     pub show_timestamps: bool,
     #[serde(default)]
@@ -224,6 +241,7 @@ impl Default for UiPreferences {
             mode: ThemeMode::Dark,
             accent: PortalAccent::Blue,
             sidebar_style: SidebarStyle::Cards,
+            chat_font_size: CHAT_FONT_SIZE_DEFAULT,
             show_timestamps: false,
             nav_collapsed: false,
             notifications_enabled: true,
@@ -243,8 +261,9 @@ impl UiPreferences {
     pub fn load() -> Self {
         let path = hermes_host::preferences_path();
         if let Ok(raw) = fs::read_to_string(path)
-            && let Ok(prefs) = serde_json::from_str::<Self>(&raw)
+            && let Ok(mut prefs) = serde_json::from_str::<Self>(&raw)
         {
+            prefs.chat_font_size = clamp_chat_font_size(prefs.chat_font_size);
             return prefs;
         }
         Self::default()
@@ -327,6 +346,7 @@ pub struct ChatMessage {
     pub error: Option<String>,
     pub timestamp: Option<String>,
     pub usage_summary: Option<String>,
+    pub reactions: Vec<String>,
 }
 
 impl ChatMessage {
@@ -346,6 +366,7 @@ impl ChatMessage {
             error: None,
             timestamp: Some(now_hm()),
             usage_summary: None,
+            reactions: Vec::new(),
         }
     }
 
@@ -365,6 +386,7 @@ impl ChatMessage {
             error: None,
             timestamp: Some(now_hm()),
             usage_summary: None,
+            reactions: Vec::new(),
         }
     }
 
@@ -384,6 +406,7 @@ impl ChatMessage {
             error: None,
             timestamp: Some(now_hm()),
             usage_summary: None,
+            reactions: Vec::new(),
         }
     }
 
@@ -484,6 +507,20 @@ impl ChatMessage {
                 .as_ref()
                 .and_then(|v| v.as_str().map(ToString::to_string)),
             usage_summary: None,
+            reactions: meta
+                .as_ref()
+                .and_then(|m| m.get("reactions"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            v.as_str()
+                                .or_else(|| v.get("emoji").and_then(Value::as_str))
+                                .map(ToString::to_string)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }
@@ -698,10 +735,269 @@ pub fn pending_request_from_prompt(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoItem {
+    pub id: String,
+    pub content: String,
+    pub status: String,
+}
+
+pub fn parse_todo_items(val: &Value) -> Vec<TodoItem> {
+    let arr = if let Some(a) = val.as_array() {
+        a
+    } else if let Some(a) = val
+        .get("todos")
+        .or_else(|| val.get("items"))
+        .and_then(Value::as_array)
+    {
+        a
+    } else {
+        return Vec::new();
+    };
+    arr.iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let content = item
+                .get("content")
+                .or_else(|| item.get("text"))
+                .or_else(|| item.get("title"))
+                .and_then(Value::as_str)?
+                .trim()
+                .to_string();
+            if content.is_empty() {
+                return None;
+            }
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("todo-{i}"));
+            let status = item
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending")
+                .to_ascii_lowercase();
+            Some(TodoItem { id, content, status })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SessionControlState {
+    pub goal: Option<Value>,
+    pub loop_state: Option<Value>,
+    pub heartbeat: Option<Value>,
+}
+
+impl SessionControlState {
+    pub fn is_empty(&self) -> bool {
+        self.goal.is_none() && self.loop_state.is_none() && self.heartbeat.is_none()
+    }
+
+    pub fn from_value(v: &Value) -> Self {
+        let root = v.get("control").unwrap_or(v);
+        Self {
+            goal: root.get("goal").filter(|x| x.is_object()).cloned(),
+            loop_state: root.get("loop").filter(|x| x.is_object()).cloned(),
+            heartbeat: root.get("heartbeat").filter(|x| x.is_object()).cloned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ContextBreakdownState {
+    pub context_used: u64,
+    pub context_max: u64,
+    pub context_percent: f32,
+    pub compressions: u64,
+    pub prompt_cache: Option<String>,
+    pub categories: Vec<(String, u64)>,
+    pub loading: bool,
+}
+
+impl ContextBreakdownState {
+    pub fn from_value(v: &Value) -> Self {
+        let context_used = v.get("context_used").and_then(Value::as_u64).unwrap_or(0);
+        let context_max = v.get("context_max").and_then(Value::as_u64).unwrap_or(0);
+        let context_percent = v
+            .get("context_percent")
+            .and_then(Value::as_f64)
+            .map(|f| f as f32)
+            .unwrap_or_else(|| {
+                if context_max > 0 {
+                    (context_used as f32 / context_max as f32) * 100.0
+                } else {
+                    0.0
+                }
+            });
+        let compressions = v.get("compressions").and_then(Value::as_u64).unwrap_or(0);
+        let prompt_cache = v
+            .get("prompt_cache")
+            .and_then(|pc| {
+                pc.get("hit_rate")
+                    .and_then(Value::as_f64)
+                    .map(|r| format!("{}% cache", (r * 100.0).round()))
+                    .or_else(|| pc.as_str().map(ToString::to_string))
+            });
+        let categories = v
+            .get("categories")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|c| {
+                        let label = c
+                            .get("label")
+                            .or_else(|| c.get("id"))
+                            .and_then(Value::as_str)?
+                            .to_string();
+                        let tokens = c.get("tokens").and_then(Value::as_u64).unwrap_or(0);
+                        Some((label, tokens))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            context_used,
+            context_max,
+            context_percent,
+            compressions,
+            prompt_cache,
+            categories,
+            loading: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BusyInputMode {
+    #[default]
+    Queue,
+    Steer,
+    Redirect,
+}
+
+impl BusyInputMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Queue => Self::Steer,
+            Self::Steer => Self::Redirect,
+            Self::Redirect => Self::Queue,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Queue => "Queue",
+            Self::Steer => "Steer",
+            Self::Redirect => "Redirect",
+        }
+    }
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Steer => "steer",
+            Self::Redirect => "interrupt",
+        }
+    }
+
+    pub fn from_wire(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "steer" => Self::Steer,
+            "interrupt" | "redirect" => Self::Redirect,
+            _ => Self::Queue,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
+pub struct BillingBlockBanner {
+    pub provider: String,
+    pub message: String,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BgProcessItem {
+    pub id: String,
+    pub command: String,
+    pub status: String,
+}
+
+pub fn unknown_admission_from_pending(pending: &[Value]) -> Option<(String, u64)> {
+    pending.iter().find_map(|item| {
+        if item.get("status").and_then(Value::as_str) != Some("unknown") {
+            return None;
+        }
+        let adm = item
+            .get("admission_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let exec_gen = item
+            .get("execution_generation")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        Some((adm, exec_gen))
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedPrompt {
     pub admission_id: String,
     pub text: String,
+    pub can_steer: bool,
+    pub can_replace: bool,
+}
+
+pub fn queued_prompts_from_pending(
+    pending: &[Value],
+    existing: &[QueuedPrompt],
+) -> Vec<QueuedPrompt> {
+    pending
+        .iter()
+        .filter_map(|item| {
+            if item.get("status").and_then(Value::as_str) != Some("queued") {
+                return None;
+            }
+            if item.get("steering").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            if item.get("display_kind").and_then(Value::as_str) == Some("hidden") {
+                return None;
+            }
+            let admission_id = item
+                .get("admission_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let raw_text = item.get("text").and_then(Value::as_str).unwrap_or("");
+            let text = if raw_text.trim().is_empty() {
+                existing
+                    .iter()
+                    .find(|q| q.admission_id == admission_id)
+                    .map(|q| q.text.clone())
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| "[Attachment]".to_string())
+            } else {
+                raw_text.to_string()
+            };
+            let can_steer = item
+                .get("controls")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("steer")));
+            let can_replace = item
+                .get("controls")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("replace")));
+            Some(QueuedPrompt {
+                admission_id,
+                text,
+                can_steer,
+                can_replace,
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -765,6 +1061,17 @@ pub struct TranscriptState {
     pub total_tokens: Option<(u64, u64)>,
     pub title: Option<String>,
     pub pending_requests: Vec<PendingRequest>,
+    pub todos: Vec<TodoItem>,
+    pub control: SessionControlState,
+    pub prompt_suggestion: Option<String>,
+    pub billing_block: Option<BillingBlockBanner>,
+    pub queue_held: bool,
+    pub unknown_admission: Option<(String, u64)>,
+    pub busy_mode: BusyInputMode,
+    pub yolo_enabled: bool,
+    pub cwd: Option<String>,
+    pub context_breakdown: Option<ContextBreakdownState>,
+    pub bg_processes: Vec<BgProcessItem>,
 }
 
 /// Pure priority ordering helper matching DESIGN.md.
@@ -864,6 +1171,8 @@ pub struct AppState {
     pub overlay: ActiveOverlay,
     pub overlay_selected: usize,
     pub reasoning_menu_open: bool,
+    pub editing_queued_admission: Option<String>,
+    pub context_popover_open: bool,
     pub sidebar_filter: String,
     pub sidebar_open: bool,
     pub sidebar_search_open: bool,
@@ -1069,6 +1378,8 @@ impl AppState {
             overlay: ActiveOverlay::None,
             overlay_selected: 0,
             reasoning_menu_open: false,
+            editing_queued_admission: None,
+            context_popover_open: false,
             sidebar_filter: String::new(),
             sidebar_open,
             sidebar_search_open: false,
@@ -1480,6 +1791,16 @@ impl AppState {
         self.prefs.save();
     }
 
+    pub fn set_chat_font_size(&mut self, size: f32) -> bool {
+        let clamped = clamp_chat_font_size(size);
+        if (self.prefs.chat_font_size - clamped).abs() < f32::EPSILON {
+            return false;
+        }
+        self.prefs.chat_font_size = clamped;
+        self.prefs.save();
+        true
+    }
+
     pub fn toggle_agent_hidden(&mut self, profile: &str) {
         if self.hidden_set.contains(profile) {
             self.hidden_set.remove(profile);
@@ -1703,6 +2024,11 @@ impl AppState {
             .iter()
             .filter_map(ChatMessage::from_transcript)
             .collect();
+        tr.queued_prompts = queued_prompts_from_pending(&res.pending, &tr.queued_prompts);
+        tr.unknown_admission = unknown_admission_from_pending(&res.pending);
+        if let Some(ts) = &res.todo_state {
+            tr.todos = parse_todo_items(ts);
+        }
         if has_prompts {
             self.remote_session_status
                 .insert(res.session_id.clone(), "waiting".to_string());
@@ -1773,6 +2099,11 @@ impl AppState {
             .iter()
             .filter_map(ChatMessage::from_transcript)
             .collect();
+        tr.queued_prompts = queued_prompts_from_pending(&res.pending, &tr.queued_prompts);
+        tr.unknown_admission = unknown_admission_from_pending(&res.pending);
+        if let Some(ts) = &res.todo_state {
+            tr.todos = parse_todo_items(ts);
+        }
         if has_prompts {
             self.remote_session_status
                 .insert(res.session_id.clone(), "waiting".to_string());
@@ -1835,6 +2166,8 @@ impl AppState {
                     let tr = self.transcripts.entry(key).or_default();
                     tr.running = true;
                     tr.failed = false;
+                    tr.prompt_suggestion = None;
+                    tr.billing_block = None;
                     tr.ensure_streaming_assistant();
                 }
             }
@@ -1856,7 +2189,7 @@ impl AppState {
                     tr.status_text = Some(text);
                 }
             }
-            GatewayEvent::ThinkingDelta { text } => {
+            GatewayEvent::ThinkingDelta { text } | GatewayEvent::ReasoningDelta { text } => {
                 if let Some(sid) = env.session_id {
                     let key = self.find_or_default_key(&sid);
                     self.remote_session_status
@@ -1865,6 +2198,57 @@ impl AppState {
                     tr.running = true;
                     let msg = tr.ensure_streaming_assistant();
                     msg.thinking.push_str(&text);
+                }
+            }
+            GatewayEvent::MoaProgress {
+                kind,
+                label,
+                index,
+                count,
+                text,
+            } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    if kind == "moa.reference" {
+                        let lbl = label.unwrap_or_else(|| "reference".to_string());
+                        let header = match (index, count) {
+                            (Some(i), Some(n)) => format!("◇ Reference {i}/{n} — {lbl}"),
+                            _ => format!("◇ Reference — {lbl}"),
+                        };
+                        let body = text.unwrap_or_default();
+                        let msg = tr.ensure_streaming_assistant();
+                        msg.thinking.push_str(&format!("{header}\n{body}\n\n"));
+                    } else if kind == "moa.aggregating" || kind == "moa.phase" {
+                        tr.status_text = Some("MoA: aggregating…".to_string());
+                    } else if let (Some(i), Some(n)) = (index, count) {
+                        tr.status_text = Some(format!("MoA: {i}/{n} references"));
+                    }
+                }
+            }
+            GatewayEvent::TodoUpdated { todos, .. } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.todos = parse_todo_items(&Value::Array(todos));
+                }
+            }
+            GatewayEvent::SessionControlUpdate { control } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.control = SessionControlState::from_value(&control);
+                }
+            }
+            GatewayEvent::PromptSuggestion { text, clear } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.prompt_suggestion = if clear {
+                        None
+                    } else {
+                        text.filter(|s| !s.trim().is_empty())
+                    };
                 }
             }
             GatewayEvent::ToolStart {
@@ -1944,6 +2328,7 @@ impl AppState {
                 reasoning,
                 error,
                 usage,
+                raw,
                 ..
             } => {
                 if let Some(sid) = env.session_id {
@@ -1980,6 +2365,29 @@ impl AppState {
                             msg.usage_summary = Some(format!("{i} in / {o} out"));
                             tr.total_tokens = Some((i, o));
                         }
+                    }
+                    if let Some(bb) = raw.get("billing_block").filter(|v| v.is_object()) {
+                        let provider = bb
+                            .get("provider_label")
+                            .or_else(|| bb.get("provider"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Provider")
+                            .to_string();
+                        let message = bb
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Credits exhausted or billing required.")
+                            .to_string();
+                        let url = bb
+                            .get("billing_url")
+                            .or_else(|| bb.get("url"))
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string);
+                        tr.billing_block = Some(BillingBlockBanner {
+                            provider,
+                            message,
+                            url,
+                        });
                     }
                     if !tr.queued_prompts.is_empty() {
                         let next = tr.queued_prompts.remove(0);
@@ -2054,6 +2462,27 @@ impl AppState {
                         if is_active {
                             self.active_provider = p.to_string();
                         }
+                    }
+                    if let Some(rev) = raw.get("revision").and_then(Value::as_u64) {
+                        tr.revision = tr.revision.max(rev);
+                    }
+                    if let Some(eg) = raw.get("execution_generation").and_then(Value::as_u64) {
+                        tr.execution_generation = tr.execution_generation.max(eg);
+                    }
+                    if let Some(pending) = raw.get("pending").and_then(Value::as_array) {
+                        tr.queued_prompts =
+                            queued_prompts_from_pending(pending, &tr.queued_prompts);
+                        tr.unknown_admission = unknown_admission_from_pending(pending);
+                    }
+                    if let Some(held) = raw.get("queue_held").and_then(Value::as_bool) {
+                        tr.queue_held = held;
+                    }
+                    if let Some(cwd) = raw
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        tr.cwd = Some(cwd.to_string());
                     }
                 }
             }
@@ -3225,6 +3654,8 @@ mod tests {
             tr.queued_prompts.push(QueuedPrompt {
                 admission_id: "adm-2".into(),
                 text: "follow up".into(),
+                can_steer: true,
+                can_replace: true,
             });
         }
         st.apply_gateway_event(GatewayEventEnvelope {
@@ -3339,5 +3770,200 @@ mod tests {
         st.close_split_pane();
         assert!(st.split_session.is_none());
         assert!(!st.split_focused);
+    }
+
+    #[test]
+    fn chat_font_size_clamps_defaults_and_updates() {
+        assert_eq!(clamp_chat_font_size(8.0), CHAT_FONT_SIZE_MIN);
+        assert_eq!(clamp_chat_font_size(40.0), CHAT_FONT_SIZE_MAX);
+        assert_eq!(clamp_chat_font_size(15.6), 16.0);
+        assert_eq!(clamp_chat_font_size(f32::NAN), CHAT_FONT_SIZE_DEFAULT);
+        assert_eq!(clamp_chat_font_size(f32::INFINITY), CHAT_FONT_SIZE_DEFAULT);
+
+        let prefs: UiPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.chat_font_size, CHAT_FONT_SIZE_DEFAULT);
+
+        let mut st = AppState::default();
+        assert!(st.set_chat_font_size(18.0));
+        assert_eq!(st.prefs.chat_font_size, 18.0);
+        assert!(!st.set_chat_font_size(18.0));
+        assert!(st.set_chat_font_size(99.0));
+        assert_eq!(st.prefs.chat_font_size, CHAT_FONT_SIZE_MAX);
+    }
+
+    #[test]
+    fn queued_prompts_from_pending_respects_controls_and_filters_non_queued() {
+        use serde_json::json;
+        let existing = vec![QueuedPrompt {
+            admission_id: "adm-att".into(),
+            text: "[2 attachments]".into(),
+            can_steer: true,
+            can_replace: false,
+        }];
+        let pending = vec![
+            json!({
+                "admission_id": "adm-plain",
+                "status": "queued",
+                "text": "follow up",
+                "controls": ["steer", "replace"]
+            }),
+            json!({
+                "admission_id": "adm-att",
+                "status": "queued",
+                "text": "",
+                "controls": []
+            }),
+            json!({
+                "admission_id": "adm-quote",
+                "status": "queued",
+                "text": "/compact",
+                "controls": ["replace"]
+            }),
+            json!({
+                "admission_id": "adm-started",
+                "status": "started",
+                "text": "running",
+                "controls": ["steer", "replace"]
+            }),
+            json!({
+                "admission_id": "adm-steering",
+                "status": "queued",
+                "steering": true,
+                "text": "transferring",
+                "controls": ["steer"]
+            }),
+            json!({
+                "admission_id": "adm-hidden",
+                "status": "queued",
+                "display_kind": "hidden",
+                "text": "internal",
+                "controls": ["steer"]
+            }),
+        ];
+        let parsed = queued_prompts_from_pending(&pending, &existing);
+        assert_eq!(
+            parsed,
+            vec![
+                QueuedPrompt {
+                    admission_id: "adm-plain".into(),
+                    text: "follow up".into(),
+                    can_steer: true,
+                    can_replace: true,
+                },
+                QueuedPrompt {
+                    admission_id: "adm-att".into(),
+                    text: "[2 attachments]".into(),
+                    can_steer: false,
+                    can_replace: false,
+                },
+                QueuedPrompt {
+                    admission_id: "adm-quote".into(),
+                    text: "/compact".into(),
+                    can_steer: false,
+                    can_replace: true,
+                },
+            ]
+        );
+
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s1");
+        st.open_or_focus_tab(key.clone(), "Test".into());
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "session.info".into(),
+            session_id: Some("s1".into()),
+            seq: Some(10),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::SessionInfo {
+                raw: json!({
+                    "session_id": "s1",
+                    "revision": 7,
+                    "execution_generation": 3,
+                    "pending": pending,
+                }),
+            },
+        });
+        let tr = st.transcripts.get(&key).unwrap();
+        assert_eq!(tr.revision, 7);
+        assert_eq!(tr.execution_generation, 3);
+        assert_eq!(tr.queued_prompts.len(), 3);
+        assert!(tr.queued_prompts[0].can_steer);
+        assert!(!tr.queued_prompts[1].can_steer);
+        assert_eq!(tr.queued_prompts[1].text, "[Attachment]");
+        assert!(!tr.queued_prompts[2].can_steer);
+        assert!(tr.queued_prompts[2].can_replace);
+    }
+
+    #[test]
+    fn wave1_events_update_reasoning_todos_control_suggestion_and_moa() {
+        use serde_json::json;
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s1");
+        st.open_or_focus_tab(key.clone(), "Test".into());
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "reasoning.delta".into(),
+            session_id: Some("s1".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ReasoningDelta {
+                text: "think step".into(),
+            },
+        });
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "moa.reference".into(),
+            session_id: Some("s1".into()),
+            seq: Some(2),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MoaProgress {
+                kind: "moa.reference".into(),
+                label: Some("model-a".into()),
+                index: Some(1),
+                count: Some(2),
+                text: Some("idea".into()),
+            },
+        });
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "todo.updated".into(),
+            session_id: Some("s1".into()),
+            seq: Some(3),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::TodoUpdated {
+                todos: vec![json!({"id":"t1","content":"Ship Wave 1","status":"in_progress"})],
+                revision: Some(1),
+            },
+        });
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "session.control.update".into(),
+            session_id: Some("s1".into()),
+            seq: Some(4),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::SessionControlUpdate {
+                control: json!({"goal":{"title":"Finish parity","status":"active","turns_used":2}}),
+            },
+        });
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "prompt.suggestion".into(),
+            session_id: Some("s1".into()),
+            seq: Some(5),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::PromptSuggestion {
+                text: Some("Run tests next".into()),
+                clear: false,
+            },
+        });
+
+        let tr = st.transcripts.get(&key).unwrap();
+        assert!(tr.messages.last().unwrap().thinking.contains("think step"));
+        assert!(tr.messages.last().unwrap().thinking.contains("Reference 1/2"));
+        assert_eq!(tr.todos.len(), 1);
+        assert_eq!(tr.todos[0].content, "Ship Wave 1");
+        assert!(!tr.control.is_empty());
+        assert_eq!(tr.prompt_suggestion.as_deref(), Some("Run tests next"));
     }
 }

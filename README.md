@@ -111,6 +111,7 @@ To connect Arch Linux to your main Windows 11 Hermes machine over SSH:
 - `Ctrl+Tab` / `Ctrl+Shift+Tab` — Cycle tabs
 - `Ctrl+1..9` — Jump to tab
 - `Ctrl+F` — Find in transcript
+- `Ctrl+=` / `Ctrl+-` / `Ctrl+0` — Increase, decrease, or reset chat text size
 - `Ctrl+\` — Toggle right Tools pane
 - `Alt+Shift+H` — Global quick-entry hotkey
 - `Esc` — Close overlay or exit message Select mode

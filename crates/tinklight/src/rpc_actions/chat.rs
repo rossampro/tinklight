@@ -1,12 +1,16 @@
 use hermes_gateway::{GatewayWsClient, GatewayWsError};
 use hermes_host::log_line;
 use hermes_protocol::{
-    AttachBytesParams, AttachBytesResult, CommandDispatchParams, CommandDispatchResult,
-    PromptAttachmentRef, PromptCancelParams, PromptSteerQueuedParams, PromptSubmitParams,
-    SessionCreateParams, SessionCreateResult, SessionInterruptParams, SessionListParams,
+    ApprovalSaveRuleParams, AttachBytesParams, AttachBytesResult, CommandDispatchParams,
+    CommandDispatchResult, MessageReactParams, ProcessListParams, PromptAttachmentRef,
+    PromptCancelParams, PromptHistoryAddParams, PromptReplaceQueuedParams,
+    PromptResolveUnknownParams, PromptResumeQueueParams, PromptSteerQueuedParams,
+    PromptSubmitParams, SessionContextBreakdownParams, SessionControlParams, SessionCreateParams,
+    SessionCreateResult, SessionEventsSinceParams, SessionInterruptParams, SessionListParams,
     SessionListResult, SessionMutateParams, SessionResumeParams, SessionResumeResult,
-    SlashExecParams, SlashExecResult, SubagentIdParams, SubagentListParams, SubagentListResult,
-    SubagentSteerParams, encode_base64, is_gone_session_error,
+    SessionSteerParams, SessionWorkspaceMoveParams, SideAgentParams, SlashExecParams,
+    SlashExecResult, SubagentIdParams, SubagentListParams, SubagentListResult, SubagentSteerParams,
+    encode_base64, is_gone_session_error,
 };
 use hermes_ui::{AppCommand, GatewayUiUpdate, PendingAttachment};
 use serde_json::{Value, json};
@@ -98,6 +102,7 @@ AppCommand::CreateSession {
                                 result,
                             });
                             fetch_subagents(&cl, &profile, &session_id, &tx).await;
+                            fetch_session_controls(&cl, &profile, &session_id, &tx).await;
                         }
                         Err(GatewayWsError::Rpc(ref err))
                             if is_gone_session_error(err.code, &err.message) =>
@@ -215,11 +220,58 @@ AppCommand::CreateSession {
                             });
                         }
                         Err(e) => {
-                            log_line("WARN", &format!("prompt.steer_queued failed: {e}"));
-                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
-                                session_id: Some(session_id),
-                                message: format!("Could not steer queued message: {e}"),
-                            });
+                            let reason = match &e {
+                                GatewayWsError::Rpc(err) => {
+                                    err.reason().unwrap_or(err.message.as_str())
+                                }
+                                _ => "",
+                            };
+                            match reason {
+                                "unsupported_control" => {
+                                    log_line(
+                                        "INFO",
+                                        &format!(
+                                            "prompt.steer_queued unsupported_control session={session_id} admission={admission_id}"
+                                        ),
+                                    );
+                                    let _ = tx.send(GatewayUiUpdate::PromptSteerDisabled {
+                                        profile,
+                                        session_id: session_id.clone(),
+                                        admission_id,
+                                    });
+                                    let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                        session_id: Some(session_id),
+                                        message: "This queued message can't be steered (attachments, quotes, and slash commands run as their own turn) — it will run next in queue.".to_string(),
+                                    });
+                                }
+                                "steer_unavailable" => {
+                                    let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                        session_id: Some(session_id),
+                                        message: "The running turn isn't ready to take a steer yet — your message is still queued.".to_string(),
+                                    });
+                                }
+                                "session_idle" => {
+                                    let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                        session_id: Some(session_id),
+                                        message: "No active turn is running to steer — your queued message will run next.".to_string(),
+                                    });
+                                }
+                                "admission_started" => {
+                                    let _ = tx.send(GatewayUiUpdate::PromptQueueRemoved {
+                                        profile,
+                                        session_id,
+                                        admission_id,
+                                        promoted: false,
+                                    });
+                                }
+                                _ => {
+                                    log_line("WARN", &format!("prompt.steer_queued failed: {e}"));
+                                    let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                        session_id: Some(session_id),
+                                        message: format!("Could not steer queued message: {e}"),
+                                    });
+                                }
+                            }
                         }
                     }
                 });
@@ -248,6 +300,528 @@ AppCommand::CreateSession {
                             promoted: false,
                         });
                     }
+                });
+            }
+            AppCommand::ReplaceQueued {
+                profile,
+                session_id,
+                admission_id,
+                text,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = PromptReplaceQueuedParams {
+                        session_id: session_id.clone(),
+                        profile: Some(profile.clone()),
+                        admission_id,
+                        submission_id: uuid_like_id(),
+                        text,
+                    };
+                    if let Err(e) = cl
+                        .call_typed_raw("prompt.replace_queued", &params, 15_000)
+                        .await
+                    {
+                        log_line("WARN", &format!("prompt.replace_queued failed: {e}"));
+                        let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                            session_id: Some(session_id),
+                            message: format!("Could not edit queued message: {e}"),
+                        });
+                    }
+                });
+            }
+            AppCommand::LiveSteerOrRedirect {
+                profile,
+                session_id,
+                execution_generation,
+                mut text,
+                attachments,
+                redirect,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let staged_refs = if attachments.is_empty() {
+                        Vec::new()
+                    } else {
+                        let (refs, fallback_notes) =
+                            stage_attachments(&cl, &profile, &session_id, attachments).await;
+                        if !fallback_notes.is_empty() {
+                            let joined = fallback_notes.join("\n");
+                            text = if text.is_empty() {
+                                joined
+                            } else {
+                                format!("{text}\n\n{joined}")
+                            };
+                        }
+                        refs
+                    };
+                    let method = if redirect {
+                        "session.redirect"
+                    } else {
+                        "session.steer"
+                    };
+                    let params = SessionSteerParams {
+                        session_id: session_id.clone(),
+                        profile: Some(profile.clone()),
+                        execution_generation,
+                        text: text.clone(),
+                        attachments: (!redirect && !staged_refs.is_empty())
+                            .then_some(staged_refs.clone()),
+                    };
+                    match cl.call_typed_raw(method, &params, 20_000).await {
+                        Ok(val) => {
+                            let rejected =
+                                val.get("status").and_then(Value::as_str) == Some("rejected");
+                            let undelivered =
+                                val.get("delivered").and_then(Value::as_bool) == Some(false);
+                            if rejected && undelivered {
+                                submit_prompt(
+                                    &cl,
+                                    &tx,
+                                    &profile,
+                                    &session_id,
+                                    text,
+                                    Vec::new(),
+                                    true,
+                                    None,
+                                )
+                                .await;
+                            }
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("{method} failed: {e}"));
+                            submit_prompt(
+                                &cl,
+                                &tx,
+                                &profile,
+                                &session_id,
+                                text,
+                                Vec::new(),
+                                true,
+                                None,
+                            )
+                            .await;
+                        }
+                    }
+                });
+            }
+            AppCommand::SetBusyMode {
+                profile,
+                session_id,
+                mode,
+            } => {
+                let cl = client.clone();
+                tokio::spawn(async move {
+                    let params = json!({
+                        "session_id": session_id,
+                        "profile": profile,
+                        "key": "busy",
+                        "value": mode,
+                    });
+                    if let Err(e) = cl.call_typed_raw("config.set", &params, 15_000).await {
+                        log_line("WARN", &format!("config.set busy failed: {e}"));
+                    }
+                });
+            }
+            AppCommand::SetYoloMode {
+                profile,
+                session_id,
+                enabled,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = json!({
+                        "session_id": session_id,
+                        "profile": profile,
+                        "key": "yolo",
+                        "value": if enabled { "on" } else { "off" },
+                    });
+                    match cl.call_typed_raw("config.set", &params, 15_000).await {
+                        Ok(val) => {
+                            let is_on = val
+                                .get("value")
+                                .and_then(Value::as_str)
+                                .map(|s| s == "1" || s == "on" || s == "true")
+                                .unwrap_or(enabled);
+                            let _ = tx.send(GatewayUiUpdate::SessionFlagsLoaded {
+                                profile,
+                                session_id,
+                                busy_mode: None,
+                                yolo: Some(is_on),
+                                processes: None,
+                            });
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("config.set yolo failed: {e}"));
+                        }
+                    }
+                });
+            }
+            AppCommand::ResolveUnknown {
+                profile,
+                session_id,
+                admission_id,
+                execution_generation,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = PromptResolveUnknownParams {
+                        session_id: session_id.clone(),
+                        admission_id,
+                        execution_generation,
+                    };
+                    match cl
+                        .call_typed_raw("prompt.resolve_unknown", &params, 20_000)
+                        .await
+                    {
+                        Ok(_) => {
+                            let rp = SessionResumeParams {
+                                session_id: session_id.clone(),
+                                profile: Some(profile.clone()),
+                            };
+                            if let Ok(result) = cl
+                                .call::<_, SessionResumeResult>("session.resume", &rp)
+                                .await
+                            {
+                                let _ = tx.send(GatewayUiUpdate::SessionResumed {
+                                    profile,
+                                    result,
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("prompt.resolve_unknown failed: {e}"));
+                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                session_id: Some(session_id),
+                                message: format!("Could not clear stuck turn: {e}"),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::ResumeQueue {
+                profile,
+                session_id,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = PromptResumeQueueParams {
+                        session_id: session_id.clone(),
+                        profile: Some(profile),
+                    };
+                    if let Err(e) = cl
+                        .call_typed_raw("prompt.resume_queue", &params, 15_000)
+                        .await
+                    {
+                        log_line("WARN", &format!("prompt.resume_queue failed: {e}"));
+                        let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                            session_id: Some(session_id),
+                            message: format!("Could not resume queue: {e}"),
+                        });
+                    }
+                });
+            }
+            AppCommand::SessionControlAction {
+                profile,
+                session_id,
+                action,
+                args,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = SessionControlParams {
+                        session_id: session_id.clone(),
+                        profile: Some(profile.clone()),
+                        action,
+                        args,
+                    };
+                    match cl
+                        .call_typed_raw("session.control", &params, 20_000)
+                        .await
+                    {
+                        Ok(val) => {
+                            let control = val.get("control").cloned().unwrap_or(val);
+                            let _ = tx.send(GatewayUiUpdate::SessionControlLoaded {
+                                profile,
+                                session_id,
+                                control,
+                            });
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("session.control failed: {e}"));
+                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                session_id: Some(session_id),
+                                message: format!("Session control failed: {e}"),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::FetchContextBreakdown {
+                profile,
+                session_id,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = SessionContextBreakdownParams {
+                        session_id: session_id.clone(),
+                        profile: Some(profile.clone()),
+                    };
+                    match cl
+                        .call_typed_raw("session.context_breakdown", &params, 20_000)
+                        .await
+                    {
+                        Ok(val) => {
+                            let _ = tx.send(GatewayUiUpdate::ContextBreakdownLoaded {
+                                profile,
+                                session_id,
+                                breakdown: val,
+                            });
+                        }
+                        Err(e) => {
+                            log_line(
+                                "WARN",
+                                &format!("session.context_breakdown failed: {e}"),
+                            );
+                        }
+                    }
+                });
+            }
+            AppCommand::MoveWorkspace {
+                profile,
+                session_id,
+                cwd,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = SessionWorkspaceMoveParams {
+                        profile: Some(profile.clone()),
+                        session_key: session_id.clone(),
+                        cwd: cwd.clone(),
+                    };
+                    match cl
+                        .call_typed_raw("session.workspace.move", &params, 15_000)
+                        .await
+                    {
+                        Ok(val) => {
+                            let next_cwd = val
+                                .get("cwd")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&cwd)
+                                .to_string();
+                            let branch = val
+                                .get("branch")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                            let _ = tx.send(GatewayUiUpdate::WorkspaceMoved {
+                                profile,
+                                session_id,
+                                cwd: next_cwd,
+                                branch,
+                            });
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("session.workspace.move failed: {e}"));
+                        }
+                    }
+                });
+            }
+            AppCommand::ReactMessage {
+                profile,
+                session_id,
+                row_id,
+                emoji,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = MessageReactParams {
+                        session_id: session_id.clone(),
+                        profile: Some(profile.clone()),
+                        row_id: Some(row_id),
+                        emoji: Some(emoji),
+                    };
+                    if let Ok(val) = cl.call_typed_raw("message.react", &params, 15_000).await {
+                        let reactions = val
+                            .get("reactions")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| {
+                                        v.as_str()
+                                            .or_else(|| v.get("emoji").and_then(Value::as_str))
+                                            .map(ToString::to_string)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let _ = tx.send(GatewayUiUpdate::MessageReactionsUpdated {
+                            profile,
+                            session_id,
+                            row_id,
+                            reactions,
+                        });
+                    }
+                });
+            }
+            AppCommand::SubmitSideAgent {
+                profile,
+                session_id,
+                text,
+                attachments,
+                background,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let staged_refs = if attachments.is_empty() {
+                        Vec::new()
+                    } else {
+                        stage_attachments(&cl, &profile, &session_id, attachments)
+                            .await
+                            .0
+                    };
+                    let method = if background {
+                        "prompt.background"
+                    } else {
+                        "prompt.btw"
+                    };
+                    let params = SideAgentParams {
+                        session_id: session_id.clone(),
+                        profile: Some(profile),
+                        text,
+                        attachments: (!staged_refs.is_empty()).then_some(staged_refs),
+                    };
+                    match cl.call_typed_raw(method, &params, 30_000).await {
+                        Ok(val) => {
+                            let tid = val
+                                .get("task_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("started");
+                            let kind = if background {
+                                "Background task"
+                            } else {
+                                "Side question (/btw)"
+                            };
+                            let _ = tx.send(GatewayUiUpdate::SlashOutput {
+                                session_id,
+                                output: format!("{kind} started ({tid})."),
+                            });
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("{method} failed: {e}"));
+                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                session_id: Some(session_id),
+                                message: format!("Could not run {method}: {e}"),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::SaveApprovalRule {
+                profile,
+                session_id,
+                request_id,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = ApprovalSaveRuleParams {
+                        session_id: session_id.clone(),
+                        profile: Some(profile),
+                        request_id,
+                    };
+                    match cl
+                        .call_typed_raw("approval.save_rule", &params, 15_000)
+                        .await
+                    {
+                        Ok(_) => {
+                            let _ = tx.send(GatewayUiUpdate::SlashOutput {
+                                session_id,
+                                output: "Saved persistent approval rule.".to_string(),
+                            });
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("approval.save_rule failed: {e}"));
+                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                session_id: Some(session_id),
+                                message: format!("Could not save approval rule: {e}"),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::ReplayEventsSince {
+                profile,
+                session_id,
+                last_sequence,
+                replay_epoch,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = SessionEventsSinceParams {
+                        session_id: session_id.clone(),
+                        profile: Some(profile.clone()),
+                        last_sequence,
+                        replay_epoch,
+                    };
+                    match cl
+                        .call_typed_raw("session.events.since", &params, 20_000)
+                        .await
+                    {
+                        Ok(val) => {
+                            let events = val
+                                .get("events")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            let latest_seq = val
+                                .get("latest_seq")
+                                .or_else(|| val.get("last_sequence"))
+                                .and_then(Value::as_u64)
+                                .unwrap_or(last_sequence);
+                            let snapshot_required = val
+                                .get("snapshot_required")
+                                .or_else(|| val.get("truncated"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let _ = tx.send(GatewayUiUpdate::EventsReplayed {
+                                profile,
+                                session_id,
+                                events,
+                                latest_seq,
+                                snapshot_required,
+                            });
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("session.events.since failed: {e}"));
+                            let _ = tx.send(GatewayUiUpdate::EventsReplayed {
+                                profile,
+                                session_id,
+                                events: Vec::new(),
+                                latest_seq: last_sequence,
+                                snapshot_required: true,
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::FetchSessionControls {
+                profile,
+                session_id,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_session_controls(&cl, &profile, &session_id, &tx).await;
                 });
             }
             AppCommand::MutateReasoning {
@@ -1048,17 +1622,47 @@ async fn submit_prompt(
     };
 
     let queued_text = text.clone();
+    let attachment_count = staged_refs.len();
+    let has_attachments = attachment_count > 0;
+    let has_reply_to = reply_to.is_some();
+    let queued_display = if queued_text.trim().is_empty() && has_attachments {
+        if attachment_count == 1 {
+            "[Attachment]".to_string()
+        } else {
+            format!("[{attachment_count} attachments]")
+        }
+    } else {
+        queued_text.clone()
+    };
+    let trimmed_queued = queued_text.trim();
+    let can_steer =
+        !has_attachments && !has_reply_to && !trimmed_queued.is_empty() && !trimmed_queued.starts_with('/');
+    let can_replace = !has_attachments && !trimmed_queued.is_empty();
+    let history_text = trimmed_queued.to_string();
     let params = PromptSubmitParams {
         session_id: session_id.to_string(),
         text,
         profile: Some(profile.to_string()),
         submission_id: uuid_like_id(),
         queued: queued.then_some(true),
-        attachments: (!staged_refs.is_empty()).then_some(staged_refs),
+        attachments: has_attachments.then_some(staged_refs),
         reply_to,
     };
     match client.call_typed_raw("prompt.submit", &params, 120_000).await {
         Ok(val) => {
+            if !history_text.is_empty() {
+                let cl_hist = client.clone();
+                let prof_hist = profile.to_string();
+                tokio::spawn(async move {
+                    let hp = PromptHistoryAddParams {
+                        profile: Some(prof_hist),
+                        text: history_text,
+                    };
+                    let _ = cl_hist
+                        .call_typed_raw("prompt.history.add", &hp, 5_000)
+                        .await;
+                });
+            }
             if let Some(exec_gen) = val.get("execution_generation").and_then(Value::as_u64) {
                 let _ = ui_tx.send(GatewayUiUpdate::SessionSyncMeta {
                     profile: profile.to_string(),
@@ -1079,7 +1683,9 @@ async fn submit_prompt(
                     profile: profile.to_string(),
                     session_id: session_id.to_string(),
                     admission_id: adm_id.to_string(),
-                    text: queued_text,
+                    text: queued_display,
+                    can_steer,
+                    can_replace,
                 });
             }
         }
@@ -1093,6 +1699,58 @@ async fn submit_prompt(
                 message: format!("Prompt failed: {e}"),
             });
         }
+    }
+}
+
+async fn fetch_session_controls(
+    client: &GatewayWsClient,
+    profile: &str,
+    session_id: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    let ctrl_params = json!({ "session_id": session_id, "profile": profile });
+    let busy_params = json!({ "session_id": session_id, "profile": profile, "key": "busy" });
+    let yolo_params = json!({ "session_id": session_id, "profile": profile, "key": "yolo" });
+    let proc_params = ProcessListParams {
+        session_id: session_id.to_string(),
+        profile: Some(profile.to_string()),
+    };
+    let (ctrl_res, busy_res, yolo_res, proc_res) = tokio::join!(
+        client.call_typed_raw("session.control.read", &ctrl_params, 8_000),
+        client.call_typed_raw("config.get", &busy_params, 8_000),
+        client.call_typed_raw("config.get", &yolo_params, 8_000),
+        client.call_typed_raw("process.list", &proc_params, 8_000),
+    );
+    if let Ok(val) = ctrl_res {
+        let control = val.get("control").cloned().unwrap_or(val);
+        let _ = ui_tx.send(GatewayUiUpdate::SessionControlLoaded {
+            profile: profile.to_string(),
+            session_id: session_id.to_string(),
+            control,
+        });
+    }
+    let busy_mode = busy_res
+        .ok()
+        .and_then(|v| v.get("value").and_then(Value::as_str).map(ToString::to_string));
+    let yolo = yolo_res.ok().and_then(|v| {
+        v.get("value")
+            .and_then(Value::as_str)
+            .map(|s| s == "1" || s == "on" || s == "true")
+    });
+    let processes = proc_res.ok().and_then(|v| {
+        v.get("processes")
+            .or_else(|| v.as_array().map(|_| &v))
+            .and_then(Value::as_array)
+            .cloned()
+    });
+    if busy_mode.is_some() || yolo.is_some() || processes.is_some() {
+        let _ = ui_tx.send(GatewayUiUpdate::SessionFlagsLoaded {
+            profile: profile.to_string(),
+            session_id: session_id.to_string(),
+            busy_mode,
+            yolo,
+            processes,
+        });
     }
 }
 

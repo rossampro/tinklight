@@ -138,9 +138,17 @@ pub fn render_status_bar(
                 )
                 .child(
                     div()
+                        .id("sb-workspace")
+                        .cursor_pointer()
                         .max_w(px(180.0))
                         .truncate()
+                        .px(px(4.0))
+                        .rounded(px(4.0))
                         .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.prompt_workspace_folder(cx);
+                        }))
                         .child(workspace_name),
                 )
                 .when_some(git_branch, |d, branch| {
@@ -198,6 +206,27 @@ pub fn render_status_bar(
                             .child(format!("⚡{live_subagents}")),
                     )
                 })
+                .when(
+                    view.state
+                        .active_transcript()
+                        .is_some_and(|t| !t.bg_processes.is_empty()),
+                    |d| {
+                        let bg_n = view
+                            .state
+                            .active_transcript()
+                            .map(|t| t.bg_processes.len())
+                            .unwrap_or(0);
+                        d.child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_color(to_hsla(p.text_secondary))
+                                .child(format!("{bg_n} bg")),
+                        )
+                    },
+                )
                 .when_some(tokens, |d, (inp, out)| {
                     d.child(
                         div()

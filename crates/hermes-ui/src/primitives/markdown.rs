@@ -9,9 +9,7 @@ use gpui::{
     UnderlineStyle, div, img, prelude::*, px, rgb,
 };
 use hermes_protocol::decode_base64;
-use hermes_theme::{
-    FONT_MONO, PortalPalette, TYPE_BODY, TYPE_COMPACT, TYPE_META, ThemeMode, to_hsla,
-};
+use hermes_theme::{FONT_MONO, PortalPalette, TYPE_COMPACT, TYPE_META, ThemeMode, to_hsla};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -881,14 +879,23 @@ pub fn render_image_card(
 
 /// Lightweight per-line syntax colorizer for fenced code blocks & file previews.
 pub fn render_highlighted_code(code: &str, palette: &PortalPalette) -> gpui::Div {
+    render_highlighted_code_sized(code, palette, TYPE_COMPACT)
+}
+
+/// Lightweight per-line syntax colorizer with explicit font size.
+pub fn render_highlighted_code_sized(
+    code: &str,
+    palette: &PortalPalette,
+    font_size: f32,
+) -> gpui::Div {
     let (kw_col, str_col, cmt_col, num_col) = syntax_colors(palette.mode);
     let mut lines_col = div()
         .flex()
         .flex_col()
         .w_full()
         .font_family(FONT_MONO)
-        .text_size(px(TYPE_COMPACT))
-        .line_height(px(19.0));
+        .text_size(px(font_size))
+        .line_height(px((font_size * 1.45).round()));
 
     for line in code.lines() {
         let trimmed = line.trim_start();
@@ -966,24 +973,29 @@ fn push_code_token(
 /// Render markdown content into flat, token-styled GPUI elements.
 pub type CopyCallback = std::rc::Rc<dyn Fn(String, &mut App)>;
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_markdown(
     text: &str,
     palette: &PortalPalette,
+    body_size: f32,
     msg_id: &str,
     remote_images: &HashMap<String, ImageSource>,
     copied_feedback: Option<&str>,
     on_copy: Option<CopyCallback>,
 ) -> AnyElement {
     let blocks = parse_blocks(text);
+    let line_h = (body_size * 1.5).round();
+    let table_size = (body_size - 2.0).max(10.0);
+    let code_size = (body_size - 1.0).max(10.0);
     let mut container = div().flex().flex_col().gap(px(8.0)).w_full();
 
     for (idx, block) in blocks.into_iter().enumerate() {
         let el = match block {
             Block::Heading(level, content) => {
                 let size = match level {
-                    1 => 20.0,
-                    2 => 17.0,
-                    _ => 15.0,
+                    1 => body_size + 6.0,
+                    2 => body_size + 3.0,
+                    _ => body_size + 1.0,
                 };
                 div()
                     .text_size(px(size))
@@ -998,8 +1010,8 @@ pub fn render_markdown(
                     .into_any_element()
             }
             Block::Paragraph(content) => div()
-                .text_size(px(TYPE_BODY))
-                .line_height(px(21.0))
+                .text_size(px(body_size))
+                .line_height(px(line_h))
                 .text_color(to_hsla(palette.text_primary))
                 .child(render_rich_text(
                     content,
@@ -1012,8 +1024,8 @@ pub fn render_markdown(
                 .flex_row()
                 .gap(px(8.0))
                 .pl(px(6.0))
-                .text_size(px(TYPE_BODY))
-                .line_height(px(21.0))
+                .text_size(px(body_size))
+                .line_height(px(line_h))
                 .text_color(to_hsla(palette.text_primary))
                 .child(
                     div()
@@ -1030,7 +1042,8 @@ pub fn render_markdown(
                 .pl(px(12.0))
                 .border_l_2()
                 .border_color(to_hsla(palette.stroke_brand))
-                .text_size(px(TYPE_BODY))
+                .text_size(px(body_size))
+                .line_height(px(line_h))
                 .text_color(to_hsla(palette.text_secondary))
                 .child(render_rich_text(
                     content,
@@ -1063,7 +1076,7 @@ pub fn render_markdown(
                                 .min_w_0()
                                 .px(px(10.0))
                                 .py(px(6.0))
-                                .text_size(px(TYPE_META))
+                                .text_size(px(table_size))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(to_hsla(palette.text_primary))
                                 .when(ci > 0, |d| {
@@ -1094,7 +1107,7 @@ pub fn render_markdown(
                                 .min_w_0()
                                 .px(px(10.0))
                                 .py(px(6.0))
-                                .text_size(px(TYPE_META))
+                                .text_size(px(table_size))
                                 .text_color(to_hsla(palette.text_secondary))
                                 .when(ci > 0, |d| {
                                     d.border_l_1().border_color(to_hsla(palette.stroke_hairline))
@@ -1264,7 +1277,9 @@ pub fn render_markdown(
                                     .child(if is_copied { "Copied ✓" } else { "Copy" }),
                             ),
                     )
-                    .child(div().p(px(10.0)).child(render_highlighted_code(&code, palette)))
+                    .child(div().p(px(10.0)).child(render_highlighted_code_sized(
+                        &code, palette, code_size,
+                    )))
                     .into_any_element()
             }
         };

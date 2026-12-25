@@ -81,6 +81,27 @@ pub enum GatewayEvent {
     ThinkingDelta {
         text: String,
     },
+    ReasoningDelta {
+        text: String,
+    },
+    MoaProgress {
+        kind: String,
+        label: Option<String>,
+        index: Option<u64>,
+        count: Option<u64>,
+        text: Option<String>,
+    },
+    TodoUpdated {
+        todos: Vec<Value>,
+        revision: Option<u64>,
+    },
+    SessionControlUpdate {
+        control: Value,
+    },
+    PromptSuggestion {
+        text: Option<String>,
+        clear: bool,
+    },
     ToolStart {
         tool_id: String,
         name: String,
@@ -194,6 +215,42 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
                 .or_else(|| opt_str(&p, "delta"))
                 .unwrap_or_default(),
         },
+        "reasoning.delta" | "reasoning.available" => GatewayEvent::ReasoningDelta {
+            text: opt_str(&p, "text")
+                .or_else(|| opt_str(&p, "delta"))
+                .unwrap_or_default(),
+        },
+        "moa.reference" | "moa.progress" | "moa.phase" | "moa.aggregating" => {
+            GatewayEvent::MoaProgress {
+                kind: event_type.to_string(),
+                label: opt_str(&p, "label").or_else(|| opt_str(&p, "phase")),
+                index: p.get("index").and_then(Value::as_u64),
+                count: p.get("count").and_then(Value::as_u64),
+                text: opt_str(&p, "text"),
+            }
+        }
+        "todo.updated" => {
+            let todos = p
+                .get("todos")
+                .or_else(|| p.get("items"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let revision = p.get("revision").and_then(Value::as_u64);
+            GatewayEvent::TodoUpdated { todos, revision }
+        }
+        "session.control.update" => {
+            let control = p.get("control").cloned().unwrap_or(p);
+            GatewayEvent::SessionControlUpdate { control }
+        }
+        "prompt.suggestion" => {
+            let clear = p.get("clear").and_then(Value::as_bool).unwrap_or(false);
+            let text = opt_str(&p, "text")
+                .or_else(|| opt_str(&p, "suggestion"))
+                .filter(|s| !s.trim().is_empty());
+            let clear = clear || text.is_none();
+            GatewayEvent::PromptSuggestion { text, clear }
+        }
         "tool.start" => GatewayEvent::ToolStart {
             tool_id: opt_str(&p, "tool_id").unwrap_or_default(),
             name: opt_str(&p, "name").unwrap_or_default(),

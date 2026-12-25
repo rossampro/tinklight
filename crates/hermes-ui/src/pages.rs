@@ -195,6 +195,129 @@ fn render_settings(
                 .child(st.label())
         }));
 
+    let cur_chat_fs = view.state.prefs.chat_font_size;
+    let chat_font_row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .children(
+            [
+                ("Small", 12.0_f32),
+                ("Default", 14.0_f32),
+                ("Large", 16.0_f32),
+                ("XL", 18.0_f32),
+            ]
+            .into_iter()
+            .map(|(lbl, sz)| {
+                let active = (cur_chat_fs - sz).abs() < 0.1;
+                div()
+                    .id(SharedString::from(format!("set-chat-fs-{lbl}")))
+                    .cursor_pointer()
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(if active {
+                        p.surface_brand_selected
+                    } else {
+                        p.surface_machine
+                    }))
+                    .border_1()
+                    .border_color(to_hsla(if active {
+                        p.stroke_brand
+                    } else {
+                        p.stroke_hairline
+                    }))
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_primary))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        this.set_chat_font_size(sz, cx);
+                    }))
+                    .child(lbl)
+            }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .ml(px(6.0))
+                .child(
+                    div()
+                        .id("set-chat-fs-dec")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_primary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.step_chat_font_size(-1.0, cx);
+                        }))
+                        .child("−"),
+                )
+                .child(
+                    div()
+                        .min_w(px(46.0))
+                        .flex()
+                        .justify_center()
+                        .font_family(FONT_MONO)
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_primary))
+                        .child(format!("{} px", cur_chat_fs.round() as u32)),
+                )
+                .child(
+                    div()
+                        .id("set-chat-fs-inc")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_primary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.step_chat_font_size(1.0, cx);
+                        }))
+                        .child("+"),
+                )
+                .when(
+                    (cur_chat_fs - crate::state::CHAT_FONT_SIZE_DEFAULT).abs() >= 0.1,
+                    |d| {
+                        d.child(
+                            div()
+                                .id("set-chat-fs-reset")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .border_1()
+                                .border_color(to_hsla(p.stroke_hairline))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_secondary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.set_chat_font_size(
+                                        crate::state::CHAT_FONT_SIZE_DEFAULT,
+                                        cx,
+                                    );
+                                }))
+                                .child("Reset"),
+                        )
+                    },
+                ),
+        );
+
     let logs = hermes_host::recent_logs();
     let tail_logs = logs.iter().rev().take(12).cloned().collect::<Vec<_>>();
 
@@ -367,6 +490,25 @@ fn render_settings(
                         .child("Sidebar view"),
                 )
                 .child(density_row),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(TYPE_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Chat text size"),
+                )
+                .child(chat_font_row)
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child("Scales chat messages, code blocks, and composer. Shortcuts: Ctrl+= / Ctrl+- / Ctrl+0"),
+                ),
         )
         .child(
             div()

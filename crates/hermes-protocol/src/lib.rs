@@ -306,6 +306,67 @@ mod tests {
                 profile: None,
                 execution_generation: 2,
                 text: "steer here".into(),
+                attachments: None,
+            })
+            .unwrap(),
+        );
+
+        assert_schema(
+            "CanonicalReplaceQueuedParams",
+            serde_json::to_value(PromptReplaceQueuedParams {
+                session_id: "s1".into(),
+                profile: None,
+                admission_id: "adm-1".into(),
+                submission_id: "sub-2".into(),
+                text: "edited".into(),
+            })
+            .unwrap(),
+        );
+
+        assert_schema(
+            "PromptResolveUnknownParams",
+            serde_json::to_value(PromptResolveUnknownParams {
+                session_id: "s1".into(),
+                admission_id: "adm-1".into(),
+                execution_generation: 2,
+            })
+            .unwrap(),
+        );
+
+        assert_schema(
+            "PromptHistoryAddParams",
+            serde_json::to_value(PromptHistoryAddParams {
+                profile: None,
+                text: "hello".into(),
+            })
+            .unwrap(),
+        );
+
+        assert_schema(
+            "SessionWorkspaceMoveParams",
+            serde_json::to_value(SessionWorkspaceMoveParams {
+                profile: None,
+                session_key: "s1".into(),
+                cwd: "/tmp".into(),
+            })
+            .unwrap(),
+        );
+
+        assert_schema(
+            "SessionContextBreakdownParams",
+            serde_json::to_value(SessionContextBreakdownParams {
+                session_id: "s1".into(),
+                profile: None,
+            })
+            .unwrap(),
+        );
+
+        assert_schema(
+            "ApprovalSaveRuleParams",
+            serde_json::to_value(ApprovalSaveRuleParams {
+                session_id: "s1".into(),
+                profile: None,
+                request_id: "req-1".into(),
             })
             .unwrap(),
         );

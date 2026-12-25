@@ -3,9 +3,7 @@ use gpui::{
     prelude::*, px,
 };
 use hermes_protocol::{ServerRequestKind, fuzzy_rank};
-use hermes_theme::{
-    FONT_DISPLAY, FONT_MONO, TYPE_BODY, TYPE_COMPOSER, TYPE_DISPLAY_LG, TYPE_META, to_hsla,
-};
+use hermes_theme::{FONT_DISPLAY, FONT_MONO, TYPE_BODY, TYPE_DISPLAY_LG, TYPE_META, to_hsla};
 use serde_json::json;
 
 use crate::app_view::HermesAppView;
@@ -82,6 +80,7 @@ pub fn render_transcript(
     let msg_count = tr.messages.len();
     let show_ts = view.state.prefs.show_timestamps;
     let show_thinking = view.state.prefs.show_thinking;
+    let chat_font_size = view.state.prefs.chat_font_size;
     let remote_images = std::rc::Rc::clone(&view.state.remote_images);
     let selecting_id = view.state.selecting_message_id.clone();
     let select_input = view.select_msg_input.clone();
@@ -117,6 +116,7 @@ pub fn render_transcript(
                 &p,
                 show_ts,
                 show_thinking,
+                chat_font_size,
                 is_match,
                 is_selecting,
                 copied_feedback.as_deref(),
@@ -303,6 +303,7 @@ fn render_message_row(
     p: &hermes_theme::PortalPalette,
     show_ts: bool,
     show_thinking: bool,
+    chat_font_size: f32,
     is_find_match: bool,
     is_selecting: bool,
     copied_feedback: Option<&str>,
@@ -359,8 +360,8 @@ fn render_message_row(
                     .bg(to_hsla(p.user_bubble))
                     .border_1()
                     .border_color(to_hsla(p.stroke_hairline))
-                    .text_size(px(TYPE_BODY))
-                    .line_height(px(21.0))
+                    .text_size(px(chat_font_size))
+                    .line_height(px((chat_font_size * 1.5).round()))
                     .text_color(to_hsla(p.text_primary))
                     .child(msg.text.clone())
                     .into_any_element()
@@ -403,7 +404,7 @@ fn render_message_row(
                 .border_1()
                 .border_color(to_hsla(p.stroke_hairline))
                 .font_family(FONT_MONO)
-                .text_size(px(TYPE_META))
+                .text_size(px((chat_font_size - 2.0).max(10.0)))
                 .text_color(to_hsla(p.text_secondary))
                 .child(msg.text.clone()),
         ),
@@ -546,6 +547,7 @@ fn render_message_row(
                         .child(render_markdown(
                             &msg.text,
                             p,
+                            chat_font_size,
                             &msg.id,
                             remote_images,
                             copied_feedback,
@@ -578,7 +580,7 @@ fn render_message_row(
                         .bg(to_hsla(p.surface_machine))
                         .border_l_2()
                         .border_color(to_hsla(p.stroke_control))
-                        .text_size(px(TYPE_META))
+                        .text_size(px((chat_font_size - 2.0).max(10.0)))
                         .text_color(to_hsla(p.text_tertiary))
                         .flex()
                         .flex_row()
@@ -722,7 +724,7 @@ fn render_message_row(
                         card = card.child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(px((chat_font_size - 3.0).max(10.0)))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child(args.clone()),
                         );
@@ -731,7 +733,7 @@ fn render_message_row(
                         card = card.child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(px((chat_font_size - 3.0).max(10.0)))
                                 .text_color(to_hsla(p.text_secondary))
                                 .child(res.clone()),
                         );
@@ -753,6 +755,7 @@ fn render_message_row(
                 body = body.child(render_markdown(
                     &msg.text,
                     p,
+                    chat_font_size,
                     &msg.id,
                     remote_images,
                     copied_feedback,
@@ -952,7 +955,7 @@ fn render_message_actions(
     let ve_rewind = view_entity.clone();
     let ve_speak = view_entity.clone();
     let speak_text = msg.text.clone();
-    let ve_html = view_entity;
+    let ve_html = view_entity.clone();
 
     let mut bar = div()
         .flex()
@@ -1094,6 +1097,43 @@ fn render_message_actions(
         );
     }
 
+    if !is_user && let Some(rid) = msg.row_id {
+        for (ri, emoji) in ["👍", "👎"].into_iter().enumerate() {
+            let active = msg.reactions.iter().any(|r| r == emoji);
+            let ve_r = view_entity.clone();
+            let emo = emoji.to_string();
+            bar = bar.child(
+                div()
+                    .id(SharedString::from(format!("msg-react-{mid}-{ri}")))
+                    .cursor_pointer()
+                    .px(px(4.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .bg(to_hsla(if active {
+                        p.surface_brand_selected
+                    } else {
+                        p.stage
+                    }))
+                    .text_size(px(11.0))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(move |_, _, cx| {
+                        let e = emo.clone();
+                        ve_r.update(cx, |v, _cx| {
+                            if let Some(key) = v.state.active_key().cloned() {
+                                let _ = v.cmd_tx.send(crate::bridge::AppCommand::ReactMessage {
+                                    profile: key.profile,
+                                    session_id: key.session_id,
+                                    row_id: rid,
+                                    emoji: e,
+                                });
+                            }
+                        });
+                    })
+                    .child(emoji),
+            );
+        }
+    }
+
     bar
 }
 
@@ -1191,6 +1231,31 @@ fn render_single_request(
                         .child(label.to_string()),
                 );
             }
+            let save_req_id = req.id.clone();
+            buttons = buttons.child(
+                div()
+                    .id(SharedString::from(format!("ap-save-rule-{idx}")))
+                    .cursor_pointer()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.surface_keycap))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_secondary))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        if let Some(key) = this.state.active_key().cloned() {
+                            let _ = this.cmd_tx.send(crate::bridge::AppCommand::SaveApprovalRule {
+                                profile: key.profile,
+                                session_id: key.session_id,
+                                request_id: save_req_id.clone(),
+                            });
+                            cx.notify();
+                        }
+                    }))
+                    .child("Save rule"),
+            );
 
             let mut out = card.child(
                 div()
@@ -2209,6 +2274,452 @@ pub fn render_composer(
     }
 
     // Queued prompts strip (while a turn is running).
+    // Billing block banner.
+    if let Some(bb) = view.state.active_transcript().and_then(|t| t.billing_block.clone()) {
+        let bb_url = bb.url.clone();
+        wrapper = wrapper.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .max_w(px(780.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .mb(px(6.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.danger_tint))
+                .border_1()
+                .border_color(to_hsla(p.text_danger))
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(p.text_danger))
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("{}: {}", bb.provider, bb.message)),
+                )
+                .child(
+                    div()
+                        .id("billing-block-cta")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .bg(to_hsla(p.surface_brand))
+                        .text_color(to_hsla(p.text_on_brand))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            if let Some(url) = &bb_url {
+                                let _ = hermes_host::open_external_url(url);
+                            } else {
+                                this.state.active_page = crate::state::ActivePage::Settings;
+                                cx.notify();
+                            }
+                        }))
+                        .child(if bb.url.is_some() {
+                            "Billing"
+                        } else {
+                            "Settings"
+                        }),
+                ),
+        );
+    }
+
+    // Queue held / unknown turn recovery strip.
+    if let Some(tr) = view.state.active_transcript()
+        && (tr.queue_held || tr.unknown_admission.is_some())
+    {
+        let unk = tr.unknown_admission.clone();
+        let held = tr.queue_held;
+        wrapper = wrapper.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .max_w(px(780.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .mb(px(6.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.badge_amber_fill))
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(p.badge_amber_ink))
+                .gap(px(8.0))
+                .child(
+                    div().flex_1().min_w_0().truncate().child(
+                        if unk.is_some() {
+                            "Previous turn status is unknown — acknowledge to resume queue."
+                        } else {
+                            "Queue is paused."
+                        },
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .gap(px(6.0))
+                        .when_some(unk, |d, (adm_id, exec_gen)| {
+                            d.child(
+                                div()
+                                    .id("resolve-unknown-btn")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_brand))
+                                    .text_color(to_hsla(p.text_on_brand))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        if let Some(key) = this.state.active_key().cloned() {
+                                            let _ = this.cmd_tx.send(
+                                                crate::bridge::AppCommand::ResolveUnknown {
+                                                    profile: key.profile,
+                                                    session_id: key.session_id,
+                                                    admission_id: adm_id.clone(),
+                                                    execution_generation: exec_gen,
+                                                },
+                                            );
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("Acknowledge"),
+                            )
+                        })
+                        .when(held, |d| {
+                            d.child(
+                                div()
+                                    .id("resume-queue-btn")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_color(to_hsla(p.text_primary))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        if let Some(key) = this.state.active_key().cloned() {
+                                            let _ = this.cmd_tx.send(
+                                                crate::bridge::AppCommand::ResumeQueue {
+                                                    profile: key.profile,
+                                                    session_id: key.session_id,
+                                                },
+                                            );
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("Resume queue"),
+                            )
+                        }),
+                ),
+        );
+    }
+
+    // Active Goal / Loop / Heartbeat control strip.
+    if let Some(tr) = view.state.active_transcript()
+        && !tr.control.is_empty()
+    {
+        let mut ctrl_strip = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(780.0))
+            .gap(px(4.0))
+            .mb(px(6.0));
+        if let Some(goal) = &tr.control.goal {
+            let title = goal
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Active goal")
+                .to_string();
+            let status = goal
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("active");
+            let turns = goal
+                .get("turns_used")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let is_paused = status == "paused";
+            let toggle_act = if is_paused {
+                "goal.resume"
+            } else {
+                "goal.pause"
+            };
+            ctrl_strip = ctrl_strip.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .text_size(px(TYPE_META))
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(to_hsla(p.text_primary))
+                            .child(format!("Goal ({status} · {turns} turns): {title}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_shrink_0()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("ctrl-goal-toggle")
+                                    .cursor_pointer()
+                                    .text_color(to_hsla(p.text_brand))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        if let Some(key) = this.state.active_key().cloned() {
+                                            let _ = this.cmd_tx.send(
+                                                crate::bridge::AppCommand::SessionControlAction {
+                                                    profile: key.profile,
+                                                    session_id: key.session_id,
+                                                    action: toggle_act.to_string(),
+                                                    args: None,
+                                                },
+                                            );
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(if is_paused { "Resume" } else { "Pause" }),
+                            )
+                            .child(
+                                div()
+                                    .id("ctrl-goal-clear")
+                                    .cursor_pointer()
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        if let Some(key) = this.state.active_key().cloned() {
+                                            let _ = this.cmd_tx.send(
+                                                crate::bridge::AppCommand::SessionControlAction {
+                                                    profile: key.profile,
+                                                    session_id: key.session_id,
+                                                    action: "goal.clear".to_string(),
+                                                    args: None,
+                                                },
+                                            );
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("Clear"),
+                            ),
+                    ),
+            );
+        }
+        if let Some(lp) = tr
+            .control
+            .loop_state
+            .as_ref()
+            .or(tr.control.heartbeat.as_ref())
+        {
+            let is_hb = tr.control.loop_state.is_none();
+            let prompt = lp
+                .get("prompt")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Scheduled loop")
+                .to_string();
+            let status = lp
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("active");
+            let ticks = lp
+                .get("ticks_fired")
+                .or_else(|| lp.get("fire_count"))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let is_paused = status == "paused";
+            let toggle_act = match (is_hb, is_paused) {
+                (true, true) => "heartbeat.resume",
+                (true, false) => "heartbeat.pause",
+                (false, true) => "loop.resume",
+                (false, false) => "loop.pause",
+            };
+            let stop_act = if is_hb {
+                "heartbeat.clear"
+            } else {
+                "loop.stop"
+            };
+            ctrl_strip = ctrl_strip.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .text_size(px(TYPE_META))
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(to_hsla(p.text_primary))
+                            .child(format!(
+                                "{} ({status} · {ticks} runs): {prompt}",
+                                if is_hb { "Heartbeat" } else { "Loop" }
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_shrink_0()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("ctrl-loop-toggle")
+                                    .cursor_pointer()
+                                    .text_color(to_hsla(p.text_brand))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        if let Some(key) = this.state.active_key().cloned() {
+                                            let _ = this.cmd_tx.send(
+                                                crate::bridge::AppCommand::SessionControlAction {
+                                                    profile: key.profile,
+                                                    session_id: key.session_id,
+                                                    action: toggle_act.to_string(),
+                                                    args: None,
+                                                },
+                                            );
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(if is_paused { "Resume" } else { "Pause" }),
+                            )
+                            .child(
+                                div()
+                                    .id("ctrl-loop-stop")
+                                    .cursor_pointer()
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        if let Some(key) = this.state.active_key().cloned() {
+                                            let _ = this.cmd_tx.send(
+                                                crate::bridge::AppCommand::SessionControlAction {
+                                                    profile: key.profile,
+                                                    session_id: key.session_id,
+                                                    action: stop_act.to_string(),
+                                                    args: None,
+                                                },
+                                            );
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("Stop"),
+                            ),
+                    ),
+            );
+        }
+        wrapper = wrapper.child(ctrl_strip);
+    }
+
+    // Live Todo checklist strip.
+    if let Some(tr) = view.state.active_transcript()
+        && !tr.todos.is_empty()
+    {
+        let total = tr.todos.iter().filter(|t| t.status != "cancelled").count();
+        let done = tr.todos.iter().filter(|t| t.status == "completed").count();
+        let mut todo_box = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(780.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .mb(px(6.0))
+            .gap(px(2.0))
+            .rounded(px(6.0))
+            .bg(to_hsla(p.surface_machine))
+            .border_1()
+            .border_color(to_hsla(p.stroke_hairline))
+            .child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.0))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .child(format!("Tasks {done}/{total}")),
+            );
+        for item in tr.todos.iter().take(8) {
+            let mark = match item.status.as_str() {
+                "completed" | "done" => "✓",
+                "in_progress" => "◐",
+                "cancelled" => "×",
+                _ => "○",
+            };
+            todo_box = todo_box.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(if item.status == "completed" {
+                        p.text_tertiary
+                    } else {
+                        p.text_primary
+                    }))
+                    .child(div().font_family(FONT_MONO).child(mark))
+                    .child(div().flex_1().min_w_0().truncate().child(item.content.clone())),
+            );
+        }
+        wrapper = wrapper.child(todo_box);
+    }
+
+    // Prompt suggestion chip.
+    if let Some(sug) = view
+        .state
+        .active_transcript()
+        .and_then(|t| t.prompt_suggestion.clone())
+    {
+        let sug_fill = sug.clone();
+        wrapper = wrapper.child(
+            div()
+                .id("prompt-suggestion-chip")
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .max_w(px(780.0))
+                .px(px(10.0))
+                .py(px(4.0))
+                .mb(px(6.0))
+                .rounded(px(99.0))
+                .bg(to_hsla(p.surface_keycap))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(p.text_secondary))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, _win, cx| {
+                    if let Some(tr) = this.state.active_transcript_mut() {
+                        tr.prompt_suggestion = None;
+                    }
+                    this.composer_input
+                        .update(cx, |inp, cx| inp.set_text(sug_fill.clone(), cx));
+                    cx.notify();
+                }))
+                .child(format!("Suggestion: {sug} (Tab)")),
+        );
+    }
+
     if let Some(tr) = view.state.active_transcript()
         && !tr.queued_prompts.is_empty()
     {
@@ -2221,10 +2732,85 @@ pub fn render_composer(
             .overflow_hidden()
             .gap(px(4.0))
             .mb(px(6.0));
+        let editing_id = view.state.editing_queued_admission.clone();
         for qp in &tr.queued_prompts {
-            let adm_steer = qp.admission_id.clone();
             let adm_cancel = qp.admission_id.clone();
             let qtext: String = qp.text.chars().take(90).collect();
+            let can_steer = qp.can_steer;
+            let can_replace = qp.can_replace;
+            if editing_id.as_deref() == Some(qp.admission_id.as_str()) {
+                let adm_save = qp.admission_id.clone();
+                let efh = view.queued_edit_input.read(cx).focus_handle.clone();
+                let efocus = efh.is_focused(window);
+                qstrip = qstrip.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_brand))
+                        .child(
+                            div()
+                                .id("q-edit-box")
+                                .flex_1()
+                                .min_w_0()
+                                .track_focus(&efh)
+                                .on_key_down(cx.listener(|this, ev, win, cx| {
+                                    this.queued_edit_input
+                                        .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                                }))
+                                .child(crate::primitives::TextInput::interactive_box(
+                                    &view.queued_edit_input,
+                                    p,
+                                    efocus,
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("q-edit-save")
+                                .cursor_pointer()
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_brand))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    let txt = this.queued_edit_input.read(cx).text.trim().to_string();
+                                    this.state.editing_queued_admission = None;
+                                    if !txt.is_empty()
+                                        && let Some(key) = this.state.active_key().cloned()
+                                    {
+                                        let _ = this.cmd_tx.send(
+                                            crate::bridge::AppCommand::ReplaceQueued {
+                                                profile: key.profile,
+                                                session_id: key.session_id,
+                                                admission_id: adm_save.clone(),
+                                                text: txt,
+                                            },
+                                        );
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("Save"),
+                        )
+                        .child(
+                            div()
+                                .id("q-edit-cancel")
+                                .cursor_pointer()
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.editing_queued_admission = None;
+                                    cx.notify();
+                                }))
+                                .child("Cancel"),
+                        ),
+                );
+                continue;
+            }
             qstrip = qstrip.child(
                 div()
                     .flex()
@@ -2254,16 +2840,48 @@ pub fn render_composer(
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(6.0))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("q-steer-{}", qp.admission_id)))
-                                    .cursor_pointer()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .on_click(cx.listener(move |this, _, _win, cx| {
-                                        this.steer_queued_prompt(adm_steer.clone(), cx);
-                                    }))
-                                    .child("Steer"),
-                            )
+                            .when(can_steer, |d| {
+                                let adm_steer = qp.admission_id.clone();
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "q-steer-{}",
+                                            qp.admission_id
+                                        )))
+                                        .cursor_pointer()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.steer_queued_prompt(adm_steer.clone(), cx);
+                                        }))
+                                        .child("Steer"),
+                                )
+                            })
+                            .when(can_replace, |d| {
+                                let adm_edit = qp.admission_id.clone();
+                                let cur_text = qp.text.clone();
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "q-edit-{}",
+                                            qp.admission_id
+                                        )))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, win, cx| {
+                                            this.state.editing_queued_admission =
+                                                Some(adm_edit.clone());
+                                            this.queued_edit_input
+                                                .update(cx, |i, cx| i.set_text(cur_text.clone(), cx));
+                                            let h = this
+                                                .queued_edit_input
+                                                .read(cx)
+                                                .focus_handle
+                                                .clone();
+                                            win.focus(&h, cx);
+                                            cx.notify();
+                                        }))
+                                        .child("Edit"),
+                                )
+                            })
                             .child(
                                 div()
                                     .id(SharedString::from(format!("q-cancel-{}", qp.admission_id)))
@@ -2277,6 +2895,156 @@ pub fn render_composer(
             );
         }
         wrapper = wrapper.child(qstrip);
+    }
+
+    // Context breakdown popover above composer.
+    if view.state.context_popover_open
+        && let Some(tr) = view.state.active_transcript()
+    {
+        let cb = tr.context_breakdown.clone();
+        let cfh = view.compact_focus_input.read(cx).focus_handle.clone();
+        let cfocus = cfh.is_focused(window);
+        let mut pop = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(780.0))
+            .p(px(10.0))
+            .mb(px(6.0))
+            .gap(px(6.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(p.floating))
+            .border_1()
+            .border_color(to_hsla(p.stroke_floating))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(TYPE_META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(to_hsla(p.text_primary))
+                            .child("Context usage"),
+                    )
+                    .child(
+                        div()
+                            .id("ctx-pop-close")
+                            .cursor_pointer()
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                this.state.context_popover_open = false;
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    ),
+            );
+        if let Some(b) = cb {
+            let pct = b.context_percent.clamp(0.0, 100.0);
+            pop = pop
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(format!(
+                            "{} / {} tok ({:.0}%){}",
+                            b.context_used,
+                            b.context_max,
+                            pct,
+                            b.prompt_cache
+                                .as_deref()
+                                .map(|c| format!(" · {c}"))
+                                .unwrap_or_default()
+                        )),
+                )
+                .child(
+                    div().w_full().h(px(5.0)).rounded_full().bg(to_hsla(p.surface_keycap)).child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative((pct / 100.0).max(0.02)))
+                            .rounded_full()
+                            .bg(to_hsla(if pct > 85.0 {
+                                p.text_danger
+                            } else {
+                                p.surface_brand
+                            })),
+                    ),
+                );
+            for (lbl, toks) in b.categories.iter().take(6) {
+                pop = pop.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child(lbl.clone())
+                        .child(div().font_family(FONT_MONO).child(format!("~{toks}"))),
+                );
+            }
+        } else {
+            pop = pop.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .child("Loading context breakdown…"),
+            );
+        }
+        pop = pop.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .pt(px(4.0))
+                .child(
+                    div()
+                        .id("compact-focus-box")
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .track_focus(&cfh)
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.compact_focus_input
+                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                        }))
+                        .child(crate::primitives::TextInput::interactive_box(
+                            &view.compact_focus_input,
+                            p,
+                            cfocus,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("compact-run-btn")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_brand))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_on_brand))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            let focus = this.compact_focus_input.read(cx).text.trim().to_string();
+                            let opt = (!focus.is_empty()).then_some(focus);
+                            this.compact_focus_input.update(cx, |i, cx| i.clear(cx));
+                            this.state.context_popover_open = false;
+                            this.compress_active_session_with_focus(opt, cx);
+                        }))
+                        .child("Compact"),
+                ),
+        );
+        wrapper = wrapper.child(pop);
     }
 
     // Attached files / pasted images strip.
@@ -2356,15 +3124,12 @@ pub fn render_composer(
                         this.composer_input
                             .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
                     }))
-                    .child(
-                        crate::primitives::TextInput::interactive_box(
-                            &view.composer_input,
-                            p,
-                            comp_focused,
-                            cx,
-                        )
-                        .text_size(px(TYPE_COMPOSER)),
-                    ),
+                    .child(crate::primitives::TextInput::interactive_box(
+                        &view.composer_input,
+                        p,
+                        comp_focused,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -2500,6 +3265,119 @@ pub fn render_composer(
                                             )),
                                     )
                                 })
+                                .child({
+                                    let ws_lbl = view
+                                        .state
+                                        .workspace_root
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("Folder")
+                                        .to_string();
+                                    div()
+                                        .id("composer-ws")
+                                        .cursor_pointer()
+                                        .max_w(px(120.0))
+                                        .truncate()
+                                        .px(px(7.0))
+                                        .py(px(4.0))
+                                        .rounded(px(5.0))
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(p.text_tertiary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(|this, _, _win, cx| {
+                                            this.prompt_workspace_folder(cx);
+                                        }))
+                                        .child(ws_lbl)
+                                })
+                                .child({
+                                    let yolo_on = view
+                                        .state
+                                        .active_transcript()
+                                        .is_some_and(|t| t.yolo_enabled);
+                                    div()
+                                        .id("composer-yolo")
+                                        .cursor_pointer()
+                                        .px(px(7.0))
+                                        .py(px(4.0))
+                                        .rounded(px(5.0))
+                                        .bg(to_hsla(if yolo_on {
+                                            p.badge_amber_fill
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .border_1()
+                                        .border_color(to_hsla(if yolo_on {
+                                            p.status_attention
+                                        } else {
+                                            p.stroke_hairline
+                                        }))
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(if yolo_on {
+                                            p.badge_amber_ink
+                                        } else {
+                                            p.text_tertiary
+                                        }))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            if let Some(key) = this.state.active_key().cloned() {
+                                                if let Some(tr) =
+                                                    this.state.transcripts.get_mut(&key)
+                                                {
+                                                    tr.yolo_enabled = !yolo_on;
+                                                }
+                                                let _ = this.cmd_tx.send(
+                                                    crate::bridge::AppCommand::SetYoloMode {
+                                                        profile: key.profile,
+                                                        session_id: key.session_id,
+                                                        enabled: !yolo_on,
+                                                    },
+                                                );
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(if yolo_on { "YOLO" } else { "Safe" })
+                                })
+                                .when(is_streaming, |d| {
+                                    let bm = view
+                                        .state
+                                        .active_transcript()
+                                        .map(|t| t.busy_mode)
+                                        .unwrap_or_default();
+                                    let next_bm = bm.next();
+                                    d.child(
+                                        div()
+                                            .id("composer-busy-mode")
+                                            .cursor_pointer()
+                                            .px(px(7.0))
+                                            .py(px(4.0))
+                                            .rounded(px(5.0))
+                                            .bg(to_hsla(p.surface_keycap))
+                                            .border_1()
+                                            .border_color(to_hsla(p.stroke_hairline))
+                                            .text_size(px(TYPE_META))
+                                            .text_color(to_hsla(p.text_secondary))
+                                            .hover(move |s| s.bg(hover))
+                                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                                if let Some(key) = this.state.active_key().cloned()
+                                                {
+                                                    if let Some(tr) =
+                                                        this.state.transcripts.get_mut(&key)
+                                                    {
+                                                        tr.busy_mode = next_bm;
+                                                    }
+                                                    let _ = this.cmd_tx.send(
+                                                        crate::bridge::AppCommand::SetBusyMode {
+                                                            profile: key.profile,
+                                                            session_id: key.session_id,
+                                                            mode: next_bm.wire().to_string(),
+                                                        },
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(format!("Busy: {}", bm.label())),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id("composer-compact")
@@ -2511,9 +3389,21 @@ pub fn render_composer(
                                         .text_color(to_hsla(p.text_tertiary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(|this, _, _win, cx| {
-                                            this.compress_active_session(cx);
+                                            this.state.context_popover_open =
+                                                !this.state.context_popover_open;
+                                            if this.state.context_popover_open
+                                                && let Some(key) = this.state.active_key().cloned()
+                                            {
+                                                let _ = this.cmd_tx.send(
+                                                    crate::bridge::AppCommand::FetchContextBreakdown {
+                                                        profile: key.profile,
+                                                        session_id: key.session_id,
+                                                    },
+                                                );
+                                            }
+                                            cx.notify();
                                         }))
-                                        .child("Compact"),
+                                        .child("Context"),
                                 )
                                 .when_some(tokens_lbl, |d, lbl| {
                                     d.child(
@@ -2826,6 +3716,7 @@ pub fn render_split_pane(
 
     let show_ts = view.state.prefs.show_timestamps;
     let show_thinking = view.state.prefs.show_thinking;
+    let chat_font_size = view.state.prefs.chat_font_size;
     let remote_images = std::rc::Rc::clone(&view.state.remote_images);
     let select_input = view.select_msg_input.clone();
     let list_state = view.split_transcript_list.clone();
@@ -2856,6 +3747,7 @@ pub fn render_split_pane(
                 &p,
                 show_ts,
                 show_thinking,
+                chat_font_size,
                 is_match,
                 false,
                 copied_feedback.as_deref(),

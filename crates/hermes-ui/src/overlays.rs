@@ -174,6 +174,9 @@ pub enum PaletteCmd {
     Reconnect,
     OpenLogs,
     ToggleTimestamps,
+    ChatFontLarger,
+    ChatFontSmaller,
+    ChatFontReset,
     PopOutWindow,
     FindInPage,
 }
@@ -199,6 +202,18 @@ pub fn palette_items() -> Vec<(String, PaletteCmd)> {
             PaletteCmd::FindInPage,
         ),
         ("Toggle timestamps".to_string(), PaletteCmd::ToggleTimestamps),
+        (
+            "Increase chat text size (Ctrl+=)".to_string(),
+            PaletteCmd::ChatFontLarger,
+        ),
+        (
+            "Decrease chat text size (Ctrl+-)".to_string(),
+            PaletteCmd::ChatFontSmaller,
+        ),
+        (
+            "Reset chat text size (Ctrl+0)".to_string(),
+            PaletteCmd::ChatFontReset,
+        ),
         (
             "Pop out active chat window".to_string(),
             PaletteCmd::PopOutWindow,

@@ -90,6 +90,8 @@ pub struct HermesAppView {
     pub wh_events_input: Entity<TextInput>,
     pub wh_prompt_input: Entity<TextInput>,
     pub wh_deliver_input: Entity<TextInput>,
+    pub queued_edit_input: Entity<TextInput>,
+    pub compact_focus_input: Entity<TextInput>,
     pub terminal_focus: FocusHandle,
     pub pty: NativePtyManager,
     pub audio_recorder: Option<hermes_host::NativeAudioRecorder>,
@@ -117,8 +119,10 @@ impl HermesAppView {
         state: AppState,
         cmd_tx: UnboundedSender<AppCommand>,
     ) -> Self {
+        let init_chat_fs = crate::state::clamp_chat_font_size(state.prefs.chat_font_size);
         let composer_input = cx.new(|cx| {
             TextInput::new(cx, "Message Hermes, or type / for commands…", true, false)
+                .with_font_size(init_chat_fs + 1.0)
                 .with_intercept_arrows(true)
         });
         let search_input = cx.new(|cx| TextInput::new(cx, "Filter chats…", false, false));
@@ -183,8 +187,9 @@ impl HermesAppView {
             cx.new(|cx| TextInput::new(cx, "http://127.0.0.1:8000/v1", false, false));
         let ep_model_input = cx.new(|cx| TextInput::new(cx, "Model ID", false, false));
         let ep_key_input = cx.new(|cx| TextInput::new(cx, "API key (optional)", false, true));
-        let split_composer_input =
-            cx.new(|cx| TextInput::new(cx, "Message split chat…", true, false));
+        let split_composer_input = cx.new(|cx| {
+            TextInput::new(cx, "Message split chat…", true, false).with_font_size(init_chat_fs)
+        });
         let library_search_input =
             cx.new(|cx| TextInput::new(cx, "Filter library…", false, false));
         let wh_name_input = cx.new(|cx| TextInput::new(cx, "Hook slug (e.g. gh-pr)", false, false));
@@ -193,6 +198,10 @@ impl HermesAppView {
         let wh_prompt_input =
             cx.new(|cx| TextInput::new(cx, "Prompt template…", false, false));
         let wh_deliver_input = cx.new(|cx| TextInput::new(cx, "log / discord / …", false, false));
+        let queued_edit_input =
+            cx.new(|cx| TextInput::new(cx, "Edit queued message…", false, false));
+        let compact_focus_input =
+            cx.new(|cx| TextInput::new(cx, "Optional compaction focus…", false, false));
         cx.subscribe(&library_search_input, |this, _, action: &TextInputAction, cx| {
             if let TextInputAction::Changed(q) = action {
                 this.state.library_search = q.clone();
@@ -209,7 +218,9 @@ impl HermesAppView {
         })
         .detach();
         let select_msg_input = cx.new(|cx| {
-            let mut inp = TextInput::new(cx, "", true, false).with_max_height(None);
+            let mut inp = TextInput::new(cx, "", true, false)
+                .with_font_size(init_chat_fs)
+                .with_max_height(None);
             inp.read_only = true;
             inp
         });
@@ -451,6 +462,15 @@ impl HermesAppView {
                             this.composer_input
                                 .update(cx, |inp, cx| inp.set_text(replaced, cx));
                         }
+                    } else if cur.trim().is_empty()
+                        && let Some(sug) = this
+                            .state
+                            .active_transcript_mut()
+                            .and_then(|t| t.prompt_suggestion.take())
+                    {
+                        this.composer_input
+                            .update(cx, |inp, cx| inp.set_text(sug, cx));
+                        cx.notify();
                     }
                 }
                 TextInputAction::PasteImage { bytes, ext } => {
@@ -694,6 +714,8 @@ impl HermesAppView {
             wh_events_input,
             wh_prompt_input,
             wh_deliver_input,
+            queued_edit_input,
+            compact_focus_input,
             terminal_focus,
             pty: NativePtyManager::new(),
             audio_recorder: None,
@@ -815,7 +837,32 @@ impl HermesAppView {
     pub fn apply_update(&mut self, update: GatewayUiUpdate, cx: &mut Context<Self>) {
         match update {
             GatewayUiUpdate::State(s) => {
+                let was_connected = self.state.connection == ConnectionBanner::Connected;
                 self.state.connection = ConnectionBanner::from(s);
+                if !was_connected
+                    && self.state.connection == ConnectionBanner::Connected
+                    && let Some(key) = self.state.active_key().cloned()
+                {
+                    let (last_seq, replay_epoch) = self
+                        .state
+                        .transcripts
+                        .get(&key)
+                        .map(|t| (t.last_seq, t.replay_epoch.clone()))
+                        .unwrap_or((0, None));
+                    if replay_epoch.is_some() && last_seq > 0 {
+                        let _ = self.cmd_tx.send(AppCommand::ReplayEventsSince {
+                            profile: key.profile,
+                            session_id: key.session_id,
+                            last_sequence: last_seq,
+                            replay_epoch,
+                        });
+                    } else {
+                        let _ = self.cmd_tx.send(AppCommand::ResumeSession {
+                            profile: key.profile,
+                            session_id: key.session_id,
+                        });
+                    }
+                }
             }
             GatewayUiUpdate::AttachTimingMs(ms) => {
                 self.state.gateway_attach_ms = Some(ms);
@@ -906,6 +953,8 @@ impl HermesAppView {
                 session_id,
                 admission_id,
                 text,
+                can_steer,
+                can_replace,
             } => {
                 let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
                 let tr = self.state.transcripts.entry(key).or_default();
@@ -913,7 +962,137 @@ impl HermesAppView {
                     tr.queued_prompts.push(crate::state::QueuedPrompt {
                         admission_id,
                         text,
+                        can_steer,
+                        can_replace,
                     });
+                }
+            }
+            GatewayUiUpdate::SessionControlLoaded {
+                profile,
+                session_id,
+                control,
+            } => {
+                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let tr = self.state.transcripts.entry(key).or_default();
+                tr.control = crate::state::SessionControlState::from_value(&control);
+            }
+            GatewayUiUpdate::ContextBreakdownLoaded {
+                profile,
+                session_id,
+                breakdown,
+            } => {
+                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let tr = self.state.transcripts.entry(key).or_default();
+                tr.context_breakdown =
+                    Some(crate::state::ContextBreakdownState::from_value(&breakdown));
+            }
+            GatewayUiUpdate::SessionFlagsLoaded {
+                profile,
+                session_id,
+                busy_mode,
+                yolo,
+                processes,
+            } => {
+                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let tr = self.state.transcripts.entry(key).or_default();
+                if let Some(bm) = busy_mode {
+                    tr.busy_mode = crate::state::BusyInputMode::from_wire(&bm);
+                }
+                if let Some(y) = yolo {
+                    tr.yolo_enabled = y;
+                }
+                if let Some(procs) = processes {
+                    tr.bg_processes = procs
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let id = v
+                                .get("id")
+                                .or_else(|| v.get("session_id"))
+                                .and_then(serde_json::Value::as_str)
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| format!("proc-{i}"));
+                            let command = v
+                                .get("command")
+                                .or_else(|| v.get("cmd"))
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("process")
+                                .to_string();
+                            let status = v
+                                .get("status")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("running")
+                                .to_string();
+                            crate::state::BgProcessItem {
+                                id,
+                                command,
+                                status,
+                            }
+                        })
+                        .collect();
+                }
+            }
+            GatewayUiUpdate::WorkspaceMoved {
+                profile,
+                session_id,
+                cwd,
+                ..
+            } => {
+                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let tr = self.state.transcripts.entry(key).or_default();
+                tr.cwd = Some(cwd);
+            }
+            GatewayUiUpdate::MessageReactionsUpdated {
+                profile,
+                session_id,
+                row_id,
+                reactions,
+            } => {
+                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                if let Some(tr) = self.state.transcripts.get_mut(&key)
+                    && let Some(msg) = tr.messages.iter_mut().find(|m| m.row_id == Some(row_id))
+                {
+                    msg.reactions = reactions;
+                }
+            }
+            GatewayUiUpdate::EventsReplayed {
+                profile,
+                session_id,
+                events,
+                latest_seq,
+                snapshot_required,
+            } => {
+                if snapshot_required {
+                    let _ = self.cmd_tx.send(AppCommand::ResumeSession {
+                        profile,
+                        session_id,
+                    });
+                } else {
+                    for raw_ev in events {
+                        let env = hermes_protocol::GatewayEventEnvelope::from_value(raw_ev);
+                        self.state.apply_gateway_event(env);
+                    }
+                    let key =
+                        SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                    if let Some(tr) = self.state.transcripts.get_mut(&key) {
+                        tr.last_seq = tr.last_seq.max(latest_seq);
+                    }
+                    self.sync_transcript_list_len();
+                }
+            }
+            GatewayUiUpdate::PromptSteerDisabled {
+                profile,
+                session_id,
+                admission_id,
+            } => {
+                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                if let Some(tr) = self.state.transcripts.get_mut(&key)
+                    && let Some(qp) = tr
+                        .queued_prompts
+                        .iter_mut()
+                        .find(|q| q.admission_id == admission_id)
+                {
+                    qp.can_steer = false;
                 }
             }
             GatewayUiUpdate::PromptQueueRemoved {
@@ -2659,10 +2838,17 @@ impl HermesAppView {
                 && let Some(dir) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |view, cx| {
-                    view.state.workspace_root = dir;
+                    view.state.workspace_root = dir.clone();
                     view.state.fs_expanded.clear();
                     view.state.rebuild_fs_entries();
                     view.refresh_git_review(cx);
+                    if let Some(key) = view.state.active_key().cloned() {
+                        let _ = view.cmd_tx.send(AppCommand::MoveWorkspace {
+                            profile: key.profile,
+                            session_id: key.session_id,
+                            cwd: dir.display().to_string(),
+                        });
+                    }
                     cx.notify();
                 });
             }
@@ -3286,6 +3472,38 @@ impl HermesAppView {
         self.close_overlay(window, cx);
     }
 
+    pub fn set_chat_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        if !self.state.set_chat_font_size(size) {
+            return;
+        }
+        let fs = self.state.prefs.chat_font_size;
+        self.composer_input.update(cx, |inp, cx| {
+            inp.font_size = fs + 1.0;
+            cx.notify();
+        });
+        self.split_composer_input.update(cx, |inp, cx| {
+            inp.font_size = fs;
+            cx.notify();
+        });
+        self.select_msg_input.update(cx, |inp, cx| {
+            inp.font_size = fs;
+            cx.notify();
+        });
+        let len = self.transcript_list.item_count();
+        if len > 0 {
+            self.transcript_list.splice(0..len, len);
+        }
+        let slen = self.split_transcript_list.item_count();
+        if slen > 0 {
+            self.split_transcript_list.splice(0..slen, slen);
+        }
+        cx.notify();
+    }
+
+    pub fn step_chat_font_size(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.set_chat_font_size(self.state.prefs.chat_font_size + delta, cx);
+    }
+
     fn apply_palette_cmd_no_win(&mut self, cmd: PaletteCmd, cx: &mut Context<Self>) {
         match cmd {
             PaletteCmd::NewChat => {
@@ -3315,6 +3533,11 @@ impl HermesAppView {
                 self.state.prefs.show_timestamps = !self.state.prefs.show_timestamps;
                 self.state.prefs.save();
             }
+            PaletteCmd::ChatFontLarger => self.step_chat_font_size(1.0, cx),
+            PaletteCmd::ChatFontSmaller => self.step_chat_font_size(-1.0, cx),
+            PaletteCmd::ChatFontReset => {
+                self.set_chat_font_size(crate::state::CHAT_FONT_SIZE_DEFAULT, cx)
+            }
             PaletteCmd::PopOutWindow => self.pop_out_active_session(cx),
             PaletteCmd::ModelPicker => self.state.overlay = ActiveOverlay::ModelPicker,
             PaletteCmd::FindInPage => self.state.overlay = ActiveOverlay::FindBar,
@@ -3340,6 +3563,24 @@ impl HermesAppView {
         }
 
         if trimmed.starts_with('/') {
+            let mut parts = trimmed.splitn(2, char::is_whitespace);
+            let cmd_head = parts.next().unwrap_or("");
+            let cmd_arg = parts.next().unwrap_or("").trim();
+            if (cmd_head == "/btw" || cmd_head == "/bg")
+                && !cmd_arg.is_empty()
+                && let Some(key) = self.state.active_key().cloned()
+            {
+                let attachments = std::mem::take(&mut self.state.attached_files);
+                let _ = self.cmd_tx.send(AppCommand::SubmitSideAgent {
+                    profile: key.profile,
+                    session_id: key.session_id,
+                    text: cmd_arg.to_string(),
+                    attachments,
+                    background: cmd_head == "/bg",
+                });
+                cx.notify();
+                return;
+            }
             if let Some(route) = parse_slash_mutation_route(&trimmed) {
                 match route {
                     SlashMutationRoute::Compress(focus) => {
@@ -3459,11 +3700,24 @@ impl HermesAppView {
             }
         };
 
-        let is_running = self
+        let (is_running, busy_mode, exec_gen) = self
             .state
             .transcripts
             .get(&key)
-            .is_some_and(|t| t.running);
+            .map(|t| (t.running, t.busy_mode, t.execution_generation))
+            .unwrap_or((false, crate::state::BusyInputMode::Queue, 0));
+        if is_running && busy_mode != crate::state::BusyInputMode::Queue {
+            let _ = self.cmd_tx.send(AppCommand::LiveSteerOrRedirect {
+                profile: key.profile,
+                session_id: key.session_id,
+                execution_generation: exec_gen,
+                text: trimmed,
+                attachments,
+                redirect: busy_mode == crate::state::BusyInputMode::Redirect,
+            });
+            cx.notify();
+            return;
+        }
         if !is_running {
             let tr = self.state.transcripts.entry(key.clone()).or_default();
             let display_text = if attachments.is_empty() {
@@ -3549,6 +3803,9 @@ impl HermesAppView {
                     }
                 }
                 "b" => self.toggle_sidebar(cx),
+                "=" | "+" => self.step_chat_font_size(1.0, cx),
+                "-" => self.step_chat_font_size(-1.0, cx),
+                "0" => self.set_chat_font_size(crate::state::CHAT_FONT_SIZE_DEFAULT, cx),
                 "w" => {
                     if let Some(idx) = self.state.active_tab {
                         self.close_tab_at(idx, cx);
@@ -3577,6 +3834,21 @@ impl HermesAppView {
                 self.close_overlay(window, cx);
             } else if self.state.reasoning_menu_open {
                 self.state.reasoning_menu_open = false;
+                cx.notify();
+            } else if self.state.context_popover_open {
+                self.state.context_popover_open = false;
+                cx.notify();
+            } else if self.state.editing_queued_admission.is_some() {
+                self.state.editing_queued_admission = None;
+                cx.notify();
+            } else if self
+                .state
+                .active_transcript()
+                .is_some_and(|t| t.prompt_suggestion.is_some())
+            {
+                if let Some(tr) = self.state.active_transcript_mut() {
+                    tr.prompt_suggestion = None;
+                }
                 cx.notify();
             } else if self.state.context_menu_session.is_some() {
                 self.state.context_menu_session = None;
