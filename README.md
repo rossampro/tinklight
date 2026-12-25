@@ -10,8 +10,47 @@ Standalone Rust workspace with vendored `schemas/` and SIL OFL 1.1 fonts.
 - `crates/hermes-theme` — Exact Portal dark/light `color_mix` palette, 8 accents (WCAG AA tested), sidebar density metrics (`Cards` / `Slim` / `Rows`), embedded SIL OFL 1.1 `Oswald.ttf` / `MonaSans.ttf` / `NotoSansThai.ttf`.
 - `crates/hermes-host` — Profile-aware `hermes_home()` (`%LOCALAPPDATA%\hermes` on Windows), isolated state under `%LOCALAPPDATA%\HermesDesktopRs\`, Win32 single-instance mutex, DWM dark/Mica helpers, Windows Credential Manager (`CredWriteW`/`CredReadW`/`CredDeleteW`), native app icon/system tray/notifications/global hotkey (`Alt+Shift+H`), ConPTY ANSI terminal (`portable-pty` + `alacritty_terminal`), workspace file tree + watcher, git review helpers, sandboxed WebView2 (`wry`), strict `http:`/`https:` external URL guard, file picker, diagnostic log ring.
 - `crates/hermes-gateway` — `hermes gateway ensure --json` attach (loopback-validated, `CREATE_NO_WINDOW`), native Win32 named-pipe ticket client (`win32_pipe.rs`), `hermes-gateway-v1` WebSocket client (`Sec-WebSocket-Protocol` ticket, no `Origin`, automatic `client.capabilities`, idempotent `srq-*` handles, reconnect backoff), HTTP ticket client (`GET`/`POST`/`PATCH`/`DELETE`), connection registry with read-only discovery from Electron's shared `gateway-connections.json` (incl. `ssh` entries via native `ssh.exe` loopback tunnel in `ssh_tunnel.rs`).
-- `crates/hermes-ui` — Portal shell: custom Win11 titlebar with horizontally scrollable tabs and middle-click close, bottom status bar (`Chats` toggle, workspace/branch, bot, running/sub-agents/tokens, effort & model pills, connection status), collapsible global nav rail, boxed Machines/Agents/Chats sidebar (with Hidden agents pinned outside scroll viewport and `⚙` Bot Studio link), `↗ Pop out`, single-pass shaped `TextInput` with click/drag/double/triple-click selection and image/file paste, virtualized streaming transcript (`gpui::list` + `FollowMode::Tail`), rich inline markdown (bold/italic/strikethrough/inline code/clickable `http(s)://` links/tables/remote `https://` images), read-only `Select` text mode on messages, fenced code Copy/Preview HTML, message actions (Copy/Select/Quote/Branch/Edit-Rewind), queued follow-ups (Steer/Cancel), reasoning effort cycler, compact/usage pill, inline `approval`/`clarify`/`sudo`/`secret` cards, composer + slash autocomplete, `Ctrl+K` Command Palette, Model Picker, `Ctrl+F` Find bar, all 9 pages (`Chat`, `Agents`, `Groups`, `Board`, `Routines`, `Skills`, `Messaging`, `Connections`, `Settings`), and collapsible right pane (`Terminal`, `Files`, `Review`, `Preview`).
+- `crates/hermes-ui` — Portal shell: custom Win11 titlebar with horizontally scrollable tabs and middle-click close, bottom status bar (`Chats` toggle, workspace/branch, bot, running/sub-agents/tokens, effort & model pills, connection status), collapsible global nav rail, collapsible boxed Machines/Agents/Chats sidebar (with Hidden agents pinned outside scroll viewport, `⚙` Bot Studio link, and sub-agent session filtering), `↗ Pop out`, single-pass shaped `TextInput` with click/drag/double/triple-click selection and image/file paste, virtualized streaming transcript (`gpui::list` + `FollowMode::Tail`), rich inline markdown (bold/italic/strikethrough/inline code/clickable `http(s)://` links/tables/remote `https://` images), expandable `Sub-agent`/`Notice` cards for async delegations and internal notifications, read-only `Select` text mode on messages, fenced code Copy/Preview HTML, message actions (Copy/Select/Quote/Branch/Edit-Rewind), queued follow-ups (Steer/Cancel), reasoning effort cycler, compact/usage pill, inline `approval`/`clarify`/`sudo`/`secret` cards, composer + slash autocomplete, `Ctrl+K` Command Palette, Model Picker, `Ctrl+F` Find bar, all 9 pages (`Chat`, `Agents`, `Groups`, `Board`, `Routines`, `Skills`, `Messaging`, `Connections`, `Settings`), and resizable right pane (`Overview`, `Terminal`, `Files`, `Review`, `Preview`).
 - `crates/hermes-desktop` — Binary `hermes-desktop-rs.exe` with embedded Win32 PE icon (`build.rs` + `hermes.rc`), startup timing telemetry, system tray & `Alt+Shift+H` quick-entry hotkey, desktop notifications, remote image fetch cache, and CLI flags (`--profile <name>`, `--session <id>`, `--popout`, `--smoke-gateway`, `--ws-url <url>`).
+
+## Feature Parity & Roadmap
+
+### Done (Daily-Driver Parity)
+
+- [x] **Portal Shell & Windowing**: Custom Win11 titlebar, horizontally scrollable tabs, middle-click close, native pixel-grid SVG icons, dark/light themes + 8 accents, collapsible nav rail, collapsible/uncollapsible `Chats` sidebar, bottom status bar, tray icon, `Alt+Shift+H` hotkey, pop-out windows
+- [x] **Chat & Transcript**: Virtualized streaming transcript, rich inline markdown (styles, links, tables, local & remote images), read-only `Select` mode, code Copy/Preview HTML, message actions (Copy/Quote/Branch/Edit-Rewind), queued follow-ups (Steer/Cancel), slash autocomplete, `Ctrl+K` palette, Model Picker, `Ctrl+F` Find
+- [x] **Sub-agents & Async Notices**: Live sub-agent stack (progress/tools/steer/stop/open), expandable `Sub-agent` / `Notice` cards for `[ASYNC DELEGATION]` & internal notifications, sub-agent/internal thread filtering from sidebar session lists
+- [x] **Resizable Right Sidebar**: Drag-resize handle (`240..=820px`, persisted), per-session open memory, `Overview` (avatar, 7-state status, Needs you, profile-scoped Routines with inline toggle, Items filter), `Terminal` (ConPTY), `Files`, `Review` (git diff), `Preview` (sandboxed WebView2)
+- [x] **Core Pages**: `Chat`, `Agents` (Bot Studio + avatars), `Groups`, `Board` (Kanban), `Routines` (profile-scoped HTTP + RPC fallback), `Skills` (HTTP + category-map fallback + toggle), `Messaging` (channels + pairing + vault metadata), `Connections` (local, remote WS, read-only SSH tunnel discovery), `Settings`
+- [x] **Auth & Isolation**: Named-pipe ticket bridge, Credential Manager token storage, read-only compatibility with Electron's `gateway-connections.json`, isolated state under `%LOCALAPPDATA%\HermesDesktopRs\`
+
+### Next Up — High-Value Parity Gaps
+
+- [ ] **Capabilities Hub**: MCP server manager (add/edit/probe/logs), per-agent Toolsets tab, Plugins tab (install/update/settings)
+- [ ] **Chat & Composer UX**: Drag-and-drop file/image overlay, `@file:`/`@folder:`/`@url:` inline reference autocomplete, floating scroll-to-bottom button, Up/Down prompt history recall, `Esc` to interrupt live turn, inline `delegate_task` status card
+- [ ] **Sidebar Organization**: Nested `/branch` tree grouping under parent chats, session pinning, archived chats view
+- [ ] **Routines Depth**: Edit existing routines, delivery target picker (local/messaging), per-routine run history viewer
+- [ ] **Settings Depth**: Approval/safety policies, fallback & delegation routing models, custom endpoints, env vars editor, local models manager, backup & session import
+
+### Later — Secondary Electron Features
+
+- [ ] **Library / Artifacts page** (cross-chat gallery of files, images, links, HTML/SVG artifacts)
+- [ ] **Inbox / Webhooks / Command Center**
+- [ ] **Voice** (STT, TTS, Live Voice)
+- [ ] **Bot Mode Live Screen** (VNC/container desktop thumbnail + Screen tab)
+- [ ] **Split Panes** (side-by-side chats in one window)
+
+*Out of scope*: i18n (English-only), Pet overlay, Starmap, Radio plugin.
+
+### Engineering & Performance Backlog
+
+- [ ] Stop cloning `tr.messages` + `remote_images` every frame in `chat_views.rs`
+- [ ] Bound in-memory `transcripts` / `remote_images` caches and rotate `desktop.log`
+- [ ] Move blocking `git_*` off UI thread and cache `CredReadW` lookups off `render_connections`
+- [ ] Sync `terminal_styled` on Clear/Restart + `CREATE_NO_WINDOW` in `pty.rs::pick_shell`
+- [ ] URL-encode HTTP query params and strip `?query` before `native_grant_purpose`
+- [ ] Prune dead code & unused dependencies (`tracing`, `notify`, dead commands)
+- [ ] Split `crates/hermes-desktop/src/main.rs` into `main.rs` / `supervisor.rs` / `rpc_actions.rs`
 
 ## Build & Verify (Windows 11)
 
