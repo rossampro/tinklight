@@ -39,7 +39,7 @@ Standalone Rust workspace with vendored `schemas/` and SIL OFL 1.1 fonts.
 - [ ] **Inbox / Webhooks / Command Center**
 - [ ] **Voice** (STT, TTS, Live Voice)
 - [ ] **Bot Mode Live Screen** (VNC/container desktop thumbnail + Screen tab)
-- [ ] **Split Panes** (side-by-side chats in one window)
+- [x] **Split Panes** (side-by-side chats in one window)
 
 *Out of scope*: i18n (English-only), Pet overlay, Starmap, Radio plugin.
 

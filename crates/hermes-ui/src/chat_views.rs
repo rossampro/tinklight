@@ -2674,6 +2674,291 @@ pub fn render_reasoning_menu(
         .child(card)
 }
 
+/// Secondary side-by-side chat pane rendered when `state.split_session` is set.
+pub fn render_split_pane(
+    view: &HermesAppView,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Stateful<gpui::Div> {
+    let p = view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let Some(split_key) = view.state.split_session.clone() else {
+        return div().id("split-pane-empty");
+    };
+    let focused = view.state.split_focused;
+    let bot_label = view
+        .state
+        .profiles
+        .iter()
+        .find(|pr| pr.name == split_key.profile)
+        .map(|pr| pr.display_label())
+        .unwrap_or_else(|| split_key.profile.clone());
+    let title = view
+        .state
+        .transcripts
+        .get(&split_key)
+        .and_then(|t| t.title.clone())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            view.state
+                .sessions_by_profile
+                .get(&split_key.profile)
+                .and_then(|rows| rows.iter().find(|r| r.id == split_key.session_id))
+                .map(|r| r.display_title().to_string())
+        })
+        .unwrap_or_else(|| "Split chat".to_string());
+    let is_streaming = view
+        .state
+        .transcripts
+        .get(&split_key)
+        .is_some_and(|t| t.running);
+
+    let show_ts = view.state.prefs.show_timestamps;
+    let show_thinking = view.state.prefs.show_thinking;
+    let remote_images = std::rc::Rc::clone(&view.state.remote_images);
+    let select_input = view.select_msg_input.clone();
+    let list_state = view.split_transcript_list.clone();
+    let view_entity = cx.entity();
+    let key_for_list = split_key.clone();
+
+    let transcript_el = list(list_state, move |idx, win, cx| {
+        let msg = {
+            let v = view_entity.read(cx);
+            let Some(m) = v
+                .state
+                .transcripts
+                .get(&key_for_list)
+                .and_then(|t| t.messages.get(idx))
+                .cloned()
+            else {
+                return div().into_any_element();
+            };
+            m
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .justify_center()
+            .child(render_message_row(
+                &msg,
+                &p,
+                show_ts,
+                show_thinking,
+                false,
+                false,
+                &remote_images,
+                select_input.clone(),
+                view_entity.clone(),
+                win,
+                cx,
+            ))
+            .into_any_element()
+    })
+    .size_full();
+
+    let input_focused = view
+        .split_composer_input
+        .read(cx)
+        .focus_handle
+        .is_focused(window);
+    let input_fh = view.split_composer_input.read(cx).focus_handle.clone();
+
+    div()
+        .id("split-pane-root")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .bg(to_hsla(p.stage))
+        .border_t_2()
+        .border_color(to_hsla(if focused {
+            p.stroke_brand
+        } else {
+            p.stage
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _win, cx| {
+                if !this.state.split_focused {
+                    this.state.split_focused = true;
+                    cx.notify();
+                }
+            }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .h(px(34.0))
+                .px(px(10.0))
+                .bg(to_hsla(p.canvas))
+                .border_b_1()
+                .border_color(to_hsla(p.stroke_divider))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_brand_selected))
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .child(bot_label),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(TYPE_META))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(to_hsla(p.text_primary))
+                                .child(title),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .id("split-swap-btn")
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.swap_split_with_primary();
+                                    this.sync_transcript_list_len();
+                                    this.sync_split_transcript_list_len();
+                                    cx.notify();
+                                }))
+                                .child("Swap"),
+                        )
+                        .child(
+                            div()
+                                .id("split-close-btn")
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .text_size(px(12.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.close_split_pane();
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                ),
+        )
+        .child(div().flex_1().w_full().overflow_hidden().child(transcript_el))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(10.0))
+                .border_t_1()
+                .border_color(to_hsla(p.stroke_divider))
+                .bg(to_hsla(p.stage))
+                .child(
+                    div()
+                        .id("split-composer-box")
+                        .cursor_text()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(if input_focused {
+                            p.stroke_brand
+                        } else {
+                            p.stroke_field
+                        }))
+                        .track_focus(&input_fh)
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            this.state.split_focused = true;
+                            let h = this.split_composer_input.read(cx).focus_handle.clone();
+                            win.focus(&h, cx);
+                            cx.notify();
+                        }))
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.split_composer_input
+                                .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                        }))
+                        .child(
+                            view.split_composer_input
+                                .read(cx)
+                                .render_box(&p, input_focused),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("split-composer-cta")
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .w(px(30.0))
+                        .h(px(30.0))
+                        .rounded_full()
+                        .bg(to_hsla(p.composer_cta_fill))
+                        .font_family(FONT_MONO)
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.composer_cta_ink))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            if is_streaming {
+                                if let Some(key) = this.state.split_session.clone() {
+                                    let generation = this
+                                        .state
+                                        .transcripts
+                                        .get(&key)
+                                        .map(|t| t.execution_generation)
+                                        .unwrap_or(0);
+                                    let _ = this.cmd_tx.send(
+                                        crate::bridge::AppCommand::InterruptSession {
+                                            profile: key.profile,
+                                            session_id: key.session_id,
+                                            execution_generation: generation,
+                                        },
+                                    );
+                                }
+                            } else {
+                                let text = this.split_composer_input.read(cx).text.clone();
+                                this.submit_split_text(text, cx);
+                            }
+                        }))
+                        .child(if is_streaming { "■" } else { "↑" }),
+                ),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

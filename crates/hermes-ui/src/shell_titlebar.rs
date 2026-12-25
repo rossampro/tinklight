@@ -225,7 +225,33 @@ pub fn render_titlebar(
                 .when(
                     view.state.active_page == ActivePage::Chat && view.state.active_key().is_some(),
                     |d| {
+                        let split_on = view.state.split_session.is_some();
                         d.child(
+                            div()
+                                .id("tb-split")
+                                .cursor_pointer()
+                                .px(px(7.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(if split_on {
+                                    p.surface_brand_selected
+                                } else {
+                                    p.canvas
+                                }))
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(if split_on {
+                                    p.text_brand
+                                } else {
+                                    p.text_tertiary
+                                }))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.toggle_split_pane(cx);
+                                }))
+                                .child("Split"),
+                        )
+                        .child(
                             div()
                                 .id("tab-popout")
                                 .cursor_pointer()

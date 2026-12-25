@@ -692,6 +692,9 @@ pub struct AppState {
     pub transcript_lru: VecDeque<SessionKey>,
     pub tabs: Vec<SessionTab>,
     pub active_tab: Option<usize>,
+    pub split_session: Option<SessionKey>,
+    pub split_focused: bool,
+    pub split_ratio: f32,
     pub drafts: HashMap<String, String>,
     pub gone_draft_notice: Option<String>,
     pub active_model: String,
@@ -855,6 +858,9 @@ impl AppState {
             transcript_lru: VecDeque::new(),
             tabs: Vec::new(),
             active_tab: None,
+            split_session: None,
+            split_focused: false,
+            split_ratio: 0.5,
             drafts: HashMap::new(),
             gone_draft_notice: None,
             active_model: String::new(),
@@ -1035,6 +1041,8 @@ impl AppState {
         self.transcript_lru.clear();
         self.tabs.clear();
         self.active_tab = None;
+        self.split_session = None;
+        self.split_focused = false;
         self.active_model.clear();
         self.active_provider.clear();
         self.model_providers.clear();
@@ -1350,6 +1358,68 @@ impl AppState {
             hermes_protocol::sort_session_rows(rows);
         }
         self.open_or_focus_tab(key, title);
+    }
+
+    pub fn open_split_session(&mut self, key: SessionKey) {
+        self.split_session = Some(key);
+        self.split_focused = true;
+    }
+
+    pub fn close_split_pane(&mut self) {
+        self.split_session = None;
+        self.split_focused = false;
+    }
+
+    pub fn swap_split_with_primary(&mut self) {
+        let Some(split_key) = self.split_session.clone() else {
+            return;
+        };
+        let Some(active_idx) = self.active_tab else {
+            return;
+        };
+        let Some(primary_key) = self.tabs.get(active_idx).map(|t| t.key.clone()) else {
+            return;
+        };
+        self.split_session = Some(primary_key);
+        let title = self
+            .transcripts
+            .get(&split_key)
+            .and_then(|t| t.title.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.sessions_by_profile
+                    .get(&split_key.profile)
+                    .and_then(|rows| rows.iter().find(|r| r.id == split_key.session_id))
+                    .map(|r| r.display_title().to_string())
+            })
+            .unwrap_or_else(|| "Chat".to_string());
+        self.open_or_focus_tab(split_key, title);
+    }
+
+    pub fn apply_session_resumed_background(&mut self, profile: &str, res: SessionResumeResult) {
+        let key = SessionKey::new(self.connection_id.clone(), profile, &res.session_id);
+        let tr = self.transcripts.entry(key).or_default();
+        tr.running = res.running;
+        tr.revision = res.revision;
+        tr.execution_generation = res.execution_generation;
+        if res.replay_epoch.is_some() {
+            tr.replay_epoch = res.replay_epoch;
+        }
+        tr.last_seq = tr.last_seq.max(res.last_sequence);
+        if let Some(info) = &res.info {
+            tr.model = info.model.clone();
+            tr.provider = info.provider.clone();
+            tr.reasoning_effort = info.reasoning_effort.clone();
+            tr.reasoning_effort_wire = info.reasoning_effort_wire.clone();
+            if let Some(t) = info.title.as_deref().filter(|s| !s.trim().is_empty()) {
+                tr.title = Some(t.to_string());
+            }
+        }
+        tr.messages = res
+            .messages
+            .iter()
+            .filter_map(ChatMessage::from_transcript)
+            .collect();
     }
 
     pub fn apply_session_resumed(&mut self, profile: &str, res: SessionResumeResult) {
@@ -2468,6 +2538,27 @@ mod tests {
         assert!(fallback.can_disable);
         assert!(!fallback.levels.contains(&"persistent".to_string()));
         assert!(fallback.levels.contains(&"medium".to_string()));
+    }
+
+    #[test]
+    fn split_pane_open_swap_and_close() {
+        let mut st = AppState::default();
+        let k1 = SessionKey::new("local", "default", "s1");
+        let k2 = SessionKey::new("local", "default", "s2");
+        st.open_or_focus_tab(k1.clone(), "Primary".into());
+        assert!(st.split_session.is_none());
+
+        st.open_split_session(k2.clone());
+        assert_eq!(st.split_session.as_ref(), Some(&k2));
+        assert!(st.split_focused);
+
+        st.swap_split_with_primary();
+        assert_eq!(st.active_key(), Some(&k2));
+        assert_eq!(st.split_session.as_ref(), Some(&k1));
+
+        st.close_split_pane();
+        assert!(st.split_session.is_none());
+        assert!(!st.split_focused);
     }
 }
 

@@ -30,6 +30,7 @@ use crate::state::{
 pub struct HermesAppView {
     pub state: AppState,
     pub transcript_list: ListState,
+    pub split_transcript_list: ListState,
     pub palette_scroll: ScrollHandle,
     pub model_scroll: ScrollHandle,
     pub sidebar_scroll: ScrollHandle,
@@ -75,17 +76,20 @@ pub struct HermesAppView {
     pub ep_url_input: Entity<TextInput>,
     pub ep_model_input: Entity<TextInput>,
     pub ep_key_input: Entity<TextInput>,
+    pub split_composer_input: Entity<TextInput>,
     pub terminal_focus: FocusHandle,
     pub pty: NativePtyManager,
     pub webview: Option<EmbeddedWebView>,
     pub cmd_tx: UnboundedSender<AppCommand>,
     pub main_hwnd: isize,
     pub resizing_right_sidebar: bool,
+    pub resizing_split_pane: bool,
     local_jobs_polling: bool,
     pty_polling: bool,
     composer_dragging: bool,
     last_viewport: Option<(u32, u32, bool)>,
     last_synced_key: Option<SessionKey>,
+    last_synced_split_key: Option<SessionKey>,
 }
 
 impl HermesAppView {
@@ -142,6 +146,16 @@ impl HermesAppView {
             cx.new(|cx| TextInput::new(cx, "http://127.0.0.1:8000/v1", false, false));
         let ep_model_input = cx.new(|cx| TextInput::new(cx, "Model ID", false, false));
         let ep_key_input = cx.new(|cx| TextInput::new(cx, "API key (optional)", false, true));
+        let split_composer_input =
+            cx.new(|cx| TextInput::new(cx, "Message split chat…", true, false));
+        let split_transcript_list = ListState::new(0, ListAlignment::Bottom, px(300.0));
+        split_transcript_list.set_follow_mode(FollowMode::Tail);
+        cx.subscribe(&split_composer_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Submit(text) = action {
+                this.submit_split_text(text.clone(), cx);
+            }
+        })
+        .detach();
         let select_msg_input = cx.new(|cx| {
             let mut inp = TextInput::new(cx, "", true, false);
             inp.read_only = true;
@@ -483,6 +497,7 @@ impl HermesAppView {
         Self {
             state,
             transcript_list,
+            split_transcript_list,
             palette_scroll: ScrollHandle::new(),
             model_scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
@@ -528,17 +543,20 @@ impl HermesAppView {
             ep_url_input,
             ep_model_input,
             ep_key_input,
+            split_composer_input,
             terminal_focus,
             pty: NativePtyManager::new(),
             webview: None,
             cmd_tx,
             main_hwnd: 0,
             resizing_right_sidebar: false,
+            resizing_split_pane: false,
             local_jobs_polling: false,
             pty_polling: false,
             composer_dragging: false,
             last_viewport: None,
             last_synced_key: None,
+            last_synced_split_key: None,
         }
     }
 
@@ -782,20 +800,31 @@ impl HermesAppView {
                 self.resume_session(&profile, &session_id, cx);
             }
             GatewayUiUpdate::SessionResumed { profile, result } => {
-                let prev_sid = self.state.active_session_id().map(ToString::to_string);
-                self.save_active_draft(cx);
-                self.state.apply_session_resumed(&profile, result);
-                if self.state.active_session_id() != prev_sid.as_deref() {
-                    self.load_active_draft(cx);
-                    self.state.restore_right_open_for_active();
-                }
-                if let Some(tr) = self.state.active_transcript() {
-                    let texts: Vec<String> = tr.messages.iter().map(|m| m.text.clone()).collect();
-                    for t in texts {
-                        self.queue_remote_images_for_text(&t);
+                let is_split_only = self.state.split_session.as_ref().is_some_and(|sk| {
+                    sk.profile == profile && sk.session_id == result.session_id
+                }) && self.state.active_key().is_none_or(|ak| {
+                    ak.profile != profile || ak.session_id != result.session_id
+                });
+                if is_split_only {
+                    self.state.apply_session_resumed_background(&profile, result);
+                    self.sync_split_transcript_list_len();
+                } else {
+                    let prev_sid = self.state.active_session_id().map(ToString::to_string);
+                    self.save_active_draft(cx);
+                    self.state.apply_session_resumed(&profile, result);
+                    if self.state.active_session_id() != prev_sid.as_deref() {
+                        self.load_active_draft(cx);
+                        self.state.restore_right_open_for_active();
                     }
+                    if let Some(tr) = self.state.active_transcript() {
+                        let texts: Vec<String> = tr.messages.iter().map(|m| m.text.clone()).collect();
+                        for t in texts {
+                            self.queue_remote_images_for_text(&t);
+                        }
+                    }
+                    self.sync_transcript_list_len();
+                    self.sync_split_transcript_list_len();
                 }
-                self.sync_transcript_list_len();
             }
             GatewayUiUpdate::SessionGone { session_id } => {
                 if let Some(restored) = self.state.handle_gone_session(&session_id)
@@ -1142,6 +1171,108 @@ impl HermesAppView {
         } else if len > 0 {
             self.transcript_list.splice((len - 1)..len, 1);
         }
+        self.sync_split_transcript_list_len();
+    }
+
+    pub fn sync_split_transcript_list_len(&mut self) {
+        let split_key = self.state.split_session.clone();
+        let len = split_key
+            .as_ref()
+            .and_then(|k| self.state.transcripts.get(k))
+            .map(|t| t.messages.len())
+            .unwrap_or(0);
+        let old_len = self.split_transcript_list.item_count();
+        if split_key != self.last_synced_split_key {
+            self.last_synced_split_key = split_key;
+            self.split_transcript_list.reset(len);
+            if len > 0 {
+                self.split_transcript_list.scroll_to_end();
+            }
+        } else if len > old_len {
+            self.split_transcript_list
+                .splice(old_len..old_len, len - old_len);
+        } else if len < old_len {
+            self.split_transcript_list.reset(len);
+        } else if len > 0 {
+            self.split_transcript_list.splice((len - 1)..len, 1);
+        }
+    }
+
+    pub fn open_in_split(&mut self, profile: &str, session_id: &str, cx: &mut Context<Self>) {
+        let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+        self.state.open_split_session(key.clone());
+        self.state.active_page = ActivePage::Chat;
+        let needs_resume = self
+            .state
+            .transcripts
+            .get(&key)
+            .is_none_or(|t| t.messages.is_empty());
+        if needs_resume {
+            let _ = self.cmd_tx.send(AppCommand::ResumeSession {
+                profile: key.profile,
+                session_id: key.session_id,
+            });
+        }
+        self.sync_split_transcript_list_len();
+        cx.notify();
+    }
+
+    pub fn toggle_split_pane(&mut self, cx: &mut Context<Self>) {
+        if self.state.split_session.is_some() {
+            self.state.close_split_pane();
+            self.sync_split_transcript_list_len();
+            cx.notify();
+            return;
+        }
+        let active = self.state.active_key().cloned();
+        let candidate = self
+            .state
+            .tabs
+            .iter()
+            .find(|t| active.as_ref() != Some(&t.key))
+            .map(|t| (t.key.profile.clone(), t.key.session_id.clone()))
+            .or_else(|| {
+                let prof = self.state.active_profile.clone();
+                self.state
+                    .sessions_by_profile
+                    .get(&prof)
+                    .and_then(|rows| {
+                        rows.iter().find(|r| {
+                            active
+                                .as_ref()
+                                .is_none_or(|a| a.session_id != r.id || a.profile != prof)
+                        })
+                    })
+                    .map(|r| (prof, r.id.clone()))
+            })
+            .or_else(|| active.map(|k| (k.profile, k.session_id)));
+        if let Some((prof, sid)) = candidate {
+            self.open_in_split(&prof, &sid, cx);
+        }
+    }
+
+    pub fn submit_split_text(&mut self, raw: String, cx: &mut Context<Self>) {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some(key) = self.state.split_session.clone() else {
+            return;
+        };
+        self.split_composer_input.update(cx, |i, cx| i.clear(cx));
+        let tr = self.state.transcripts.entry(key.clone()).or_default();
+        tr.messages.push(ChatMessage::user(trimmed.clone()));
+        tr.running = true;
+        self.sync_split_transcript_list_len();
+        let _ = self.cmd_tx.send(AppCommand::SubmitPrompt {
+            profile: key.profile,
+            session_id: key.session_id,
+            text: trimmed,
+            attachments: Vec::new(),
+            queued: false,
+            reply_to: None,
+        });
+        cx.notify();
     }
 
     fn save_active_draft(&mut self, cx: &Context<Self>) {
@@ -2248,6 +2379,11 @@ impl HermesAppView {
                 self.toggle_right_sidebar(window, cx);
                 return;
             }
+            PaletteCmd::ToggleSplit => {
+                self.close_overlay(window, cx);
+                self.toggle_split_pane(cx);
+                return;
+            }
             PaletteCmd::OpenPage(pg) => {
                 self.close_overlay(window, cx);
                 self.open_page(pg, window, cx);
@@ -2267,6 +2403,7 @@ impl HermesAppView {
             PaletteCmd::ToggleRightSidebar => {
                 self.state.right_open = !self.state.right_open;
             }
+            PaletteCmd::ToggleSplit => self.toggle_split_pane(cx),
             PaletteCmd::ToggleTheme => {
                 self.state.set_theme_mode(self.state.prefs.mode.toggled());
             }
@@ -2467,7 +2604,13 @@ impl HermesAppView {
                     self.create_session(&prof, cx);
                 }
                 "f" => self.open_overlay(ActiveOverlay::FindBar, window, cx),
-                "\\" => self.toggle_right_sidebar(window, cx),
+                "\\" => {
+                    if ks.modifiers.shift {
+                        self.toggle_split_pane(cx);
+                    } else {
+                        self.toggle_right_sidebar(window, cx);
+                    }
+                }
                 "b" => self.toggle_sidebar(cx),
                 "w" => {
                     if let Some(idx) = self.state.active_tab {
@@ -2543,20 +2686,86 @@ impl Render for HermesAppView {
             .state
             .reasoning_menu_open
             .then(|| crate::chat_views::render_reasoning_menu(self, cx));
+        let primary_chat = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .border_t_2()
+            .border_color(to_hsla(
+                if self.state.split_session.is_some() && !self.state.split_focused {
+                    self.state.palette.stroke_brand
+                } else {
+                    self.state.palette.stage
+                },
+            ))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _win, cx| {
+                    if this.state.split_focused {
+                        this.state.split_focused = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(render_transcript(self, window, cx))
+            .children(server_reqs)
+            .child(render_composer(self, window, cx))
+            .children(reasoning_menu);
+
         let center = if self.state.active_page == ActivePage::Chat {
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .overflow_hidden()
-                .child(render_transcript(self, window, cx))
-                .children(server_reqs)
-                .child(render_composer(self, window, cx))
-                .children(reasoning_menu)
-                .into_any_element()
+            if self.state.split_session.is_some() {
+                let ratio = self.state.split_ratio.clamp(0.25, 0.75);
+                let div_border = to_hsla(if self.resizing_split_pane {
+                    self.state.palette.stroke_brand
+                } else {
+                    self.state.palette.stroke_divider
+                });
+                let div_hover = to_hsla(self.state.palette.stroke_brand);
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(gpui::relative(ratio))
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(primary_chat),
+                    )
+                    .child(
+                        div()
+                            .id("split-pane-resize-handle")
+                            .flex_shrink_0()
+                            .w(px(5.0))
+                            .h_full()
+                            .cursor_col_resize()
+                            .bg(to_hsla(self.state.palette.canvas))
+                            .border_l_1()
+                            .border_color(div_border)
+                            .hover(move |s| s.border_color(div_hover))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _, _win, cx| {
+                                    this.resizing_split_pane = true;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .child(crate::chat_views::render_split_pane(self, window, cx))
+                    .into_any_element()
+            } else {
+                primary_chat.into_any_element()
+            }
         } else {
             render_page(self, window, cx).into_any_element()
         };
@@ -2598,20 +2807,44 @@ impl Render for HermesAppView {
                 }
             }))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, win, cx| {
-                if !this.resizing_right_sidebar {
+                if !this.resizing_right_sidebar && !this.resizing_split_pane {
                     return;
                 }
                 if ev.pressed_button == Some(gpui::MouseButton::Left) {
-                    let new_w =
-                        (f32::from(win.viewport_size().width) - f32::from(ev.position.x))
-                            .clamp(240.0, 820.0);
-                    this.state.prefs.right_width = Some(new_w);
-                    this.sync_terminal_size(win);
-                    this.sync_preview_webview(win, cx);
+                    let vp_w = f32::from(win.viewport_size().width).max(1.0);
+                    if this.resizing_right_sidebar {
+                        let new_w = (vp_w - f32::from(ev.position.x)).clamp(240.0, 820.0);
+                        this.state.prefs.right_width = Some(new_w);
+                        this.sync_terminal_size(win);
+                        this.sync_preview_webview(win, cx);
+                    } else if this.resizing_split_pane {
+                        let nav_w = if this.state.prefs.nav_collapsed {
+                            52.0
+                        } else {
+                            168.0
+                        };
+                        let side_w = if this.state.sidebar_open { 248.0 } else { 0.0 };
+                        let right_w = if this.state.right_open {
+                            crate::right_sidebar::right_pane_width(
+                                this.state.right_tab,
+                                this.state.right_wide,
+                                this.state.prefs.right_width,
+                            )
+                        } else {
+                            0.0
+                        };
+                        let avail = (vp_w - nav_w - side_w - right_w).max(200.0);
+                        let rel = ((f32::from(ev.position.x) - nav_w - side_w) / avail)
+                            .clamp(0.25, 0.75);
+                        this.state.split_ratio = rel;
+                    }
                     cx.notify();
                 } else {
-                    this.resizing_right_sidebar = false;
-                    this.state.prefs.save();
+                    if this.resizing_right_sidebar {
+                        this.resizing_right_sidebar = false;
+                        this.state.prefs.save();
+                    }
+                    this.resizing_split_pane = false;
                     cx.notify();
                 }
             }))
@@ -2621,6 +2854,10 @@ impl Render for HermesAppView {
                     if this.resizing_right_sidebar {
                         this.resizing_right_sidebar = false;
                         this.state.prefs.save();
+                        cx.notify();
+                    }
+                    if this.resizing_split_pane {
+                        this.resizing_split_pane = false;
                         cx.notify();
                     }
                 }),

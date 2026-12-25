@@ -138,6 +138,7 @@ pub enum PaletteCmd {
     NewChat,
     ModelPicker,
     ToggleRightSidebar,
+    ToggleSplit,
     ToggleTheme,
     SetAccent(PortalAccent),
     SetDensity(SidebarStyle),
@@ -156,6 +157,10 @@ pub fn palette_items() -> Vec<(String, PaletteCmd)> {
         (
             "Toggle right sidebar (Ctrl+\\)".to_string(),
             PaletteCmd::ToggleRightSidebar,
+        ),
+        (
+            "Toggle split pane (Ctrl+Shift+\\)".to_string(),
+            PaletteCmd::ToggleSplit,
         ),
         (
             "Toggle dark / light mode".to_string(),

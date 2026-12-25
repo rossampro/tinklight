@@ -645,6 +645,26 @@ pub fn render_sidebar(
                                 )
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!("ctx-spl-{pname}-{sid}")))
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener({
+                                            let p_spl = p_pop.clone();
+                                            let sid_spl = sid_pop.clone();
+                                            move |this, _, _win, cx| {
+                                                this.state.context_menu_session = None;
+                                                this.open_in_split(&p_spl, &sid_spl, cx);
+                                            }
+                                        }))
+                                        .child("Split"),
+                                )
+                                .child(
+                                    div()
                                         .id(SharedString::from(format!("ctx-pop-{pname}-{sid}")))
                                         .cursor_pointer()
                                         .px(px(6.0))
