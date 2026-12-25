@@ -396,6 +396,32 @@ pub enum AppCommand {
         older_than_days: u32,
         dry_run: bool,
     },
+    // Voice (STT, TTS, Live Voice)
+    FetchVoiceStatus {
+        profile: String,
+    },
+    SetVoiceChatMode {
+        profile: String,
+        mode: String,
+    },
+    SetVoiceTtsLease {
+        profile: String,
+        active: bool,
+    },
+    SetVoiceSttLease {
+        profile: String,
+        active: bool,
+    },
+    TranscribeAudioWav {
+        profile: String,
+        wav_bytes: Vec<u8>,
+        auto_send: bool,
+    },
+    SpeakText {
+        profile: String,
+        text: String,
+    },
+    StopAudioPlayback,
     FetchMessaging {
         profile: String,
     },
@@ -656,6 +682,19 @@ pub enum GatewayUiUpdate {
         logs: Vec<String>,
     },
     OpsNotice(String),
+    VoiceStatusData {
+        voice_config: Option<Value>,
+        live_status: Option<Value>,
+        elevenlabs_voices: Vec<Value>,
+        gemini_models: Vec<Value>,
+    },
+    VoiceTranscriptReady {
+        text: String,
+        provider: Option<String>,
+        auto_send: bool,
+    },
+    VoiceNotice(String),
+    VoiceSpeaking(bool),
     ErrorNotice {
         session_id: Option<String>,
         message: String,

@@ -889,6 +889,8 @@ fn render_message_actions(
     let ve_quote = view_entity.clone();
     let ve_branch = view_entity.clone();
     let ve_rewind = view_entity.clone();
+    let ve_speak = view_entity.clone();
+    let speak_text = msg.text.clone();
     let ve_html = view_entity;
 
     let mut bar = div()
@@ -896,6 +898,24 @@ fn render_message_actions(
         .flex_row()
         .items_center()
         .gap(px(4.0))
+        .when(!is_user && !msg.text.trim().is_empty(), |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("msg-speak-{mid}")))
+                    .cursor_pointer()
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(move |_, _, cx| {
+                        let txt = speak_text.clone();
+                        ve_speak.update(cx, |v, cx| v.speak_message(txt, cx));
+                    })
+                    .child("Speak"),
+            )
+        })
         .child(
             div()
                 .id(SharedString::from(format!("msg-copy-{mid}")))
@@ -2312,6 +2332,31 @@ pub fn render_composer(
                                     }))
                                     .child("+ Attach"),
                             )
+                            .child({
+                                let recording = view.state.voice_recording;
+                                div()
+                                    .id("composer-mic")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(if recording {
+                                        p.danger_tint
+                                    } else {
+                                        p.surface_keycap
+                                    }))
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(if recording {
+                                        p.text_danger
+                                    } else {
+                                        p.text_secondary
+                                    }))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        this.toggle_mic_recording(cx);
+                                    }))
+                                    .child(if recording { "● Stop" } else { "Mic" })
+                            })
                             .child(
                                 div()
                                     .id("composer-model")

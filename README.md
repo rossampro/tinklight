@@ -37,7 +37,7 @@ Standalone Rust workspace with vendored `schemas/` and SIL OFL 1.1 fonts.
 
 - [x] **Library / Artifacts page** (cross-chat gallery of files, images, links, HTML/SVG artifacts)
 - [x] **Inbox / Webhooks / Command Center**
-- [ ] **Voice** (STT, TTS, Live Voice)
+- [x] **Voice** (STT, TTS, Live Voice)
 - [ ] **Bot Mode Live Screen** (VNC/container desktop thumbnail + Screen tab)
 - [x] **Split Panes** (side-by-side chats in one window)
 

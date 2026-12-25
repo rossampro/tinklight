@@ -84,6 +84,7 @@ pub struct HermesAppView {
     pub wh_deliver_input: Entity<TextInput>,
     pub terminal_focus: FocusHandle,
     pub pty: NativePtyManager,
+    pub audio_recorder: Option<hermes_host::NativeAudioRecorder>,
     pub webview: Option<EmbeddedWebView>,
     pub cmd_tx: UnboundedSender<AppCommand>,
     pub main_hwnd: isize,
@@ -571,6 +572,7 @@ impl HermesAppView {
             wh_deliver_input,
             terminal_focus,
             pty: NativePtyManager::new(),
+            audio_recorder: None,
             webview: None,
             cmd_tx,
             main_hwnd: 0,
@@ -925,6 +927,11 @@ impl HermesAppView {
                     {
                         let txt = last.text.clone();
                         self.queue_remote_images_for_text(&txt);
+                        if (self.state.voice_auto_speak || self.state.voice_hands_free)
+                            && !txt.trim().is_empty()
+                        {
+                            self.speak_message(txt, cx);
+                        }
                     }
                     self.sync_transcript_list_len();
                 }
@@ -1144,6 +1151,51 @@ impl HermesAppView {
             }
             GatewayUiUpdate::OpsNotice(msg) => {
                 self.state.ops_notice = Some(msg);
+            }
+            GatewayUiUpdate::VoiceStatusData {
+                voice_config,
+                live_status,
+                elevenlabs_voices,
+                gemini_models,
+            } => {
+                if let Some(c) = voice_config {
+                    self.state.voice_config = Some(c);
+                }
+                if let Some(s) = live_status {
+                    self.state.voice_live_status = Some(s);
+                }
+                self.state.voice_elevenlabs = elevenlabs_voices;
+                self.state.voice_gemini_models = gemini_models;
+            }
+            GatewayUiUpdate::VoiceTranscriptReady {
+                text,
+                provider,
+                auto_send,
+            } => {
+                let clean = text.trim().to_string();
+                if clean.is_empty() {
+                    self.state.voice_notice = Some("No speech detected.".to_string());
+                } else if auto_send {
+                    self.submit_text(clean, cx);
+                } else {
+                    let cur = self.composer_input.read(cx).text.clone();
+                    let next = if cur.trim().is_empty() {
+                        clean
+                    } else {
+                        format!("{cur} {clean}")
+                    };
+                    self.composer_input
+                        .update(cx, |i, cx| i.set_text(next, cx));
+                    if let Some(p) = provider {
+                        self.state.voice_notice = Some(format!("Transcribed via {p}."));
+                    }
+                }
+            }
+            GatewayUiUpdate::VoiceNotice(msg) => {
+                self.state.voice_notice = Some(msg);
+            }
+            GatewayUiUpdate::VoiceSpeaking(speaking) => {
+                self.state.voice_speaking = speaking;
             }
             GatewayUiUpdate::GroupsCaps(caps) => {
                 self.state.groups_caps = Some(caps);
@@ -2108,6 +2160,79 @@ impl HermesAppView {
             }
         })
         .detach();
+    }
+
+    pub fn toggle_mic_recording(&mut self, cx: &mut Context<Self>) {
+        if let Some(rec) = self.audio_recorder.take() {
+            self.state.voice_recording = false;
+            self.state.voice_notice = Some("Transcribing…".to_string());
+            let profile = self.state.active_profile.clone();
+            let auto_send = self.state.voice_hands_free;
+            let bg = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let res = bg.spawn(async move { rec.stop_and_encode_wav() }).await;
+                let _ = this.update(cx, |view, cx| {
+                    match res {
+                        Ok(wav_bytes) => {
+                            let _ = view.cmd_tx.send(AppCommand::TranscribeAudioWav {
+                                profile,
+                                wav_bytes,
+                                auto_send,
+                            });
+                        }
+                        Err(e) => {
+                            view.state.voice_notice = Some(format!("Mic error: {e}"));
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else {
+            match hermes_host::NativeAudioRecorder::start() {
+                Ok(rec) => {
+                    self.audio_recorder = Some(rec);
+                    self.state.voice_recording = true;
+                    self.state.voice_notice = Some("Recording… click Stop to transcribe.".to_string());
+                    let _ = self.cmd_tx.send(AppCommand::SetVoiceSttLease {
+                        profile: self.state.active_profile.clone(),
+                        active: true,
+                    });
+                }
+                Err(e) => {
+                    self.state.voice_notice = Some(format!("Mic unavailable: {e}"));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn speak_message(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.state.voice_speaking = true;
+        let _ = self.cmd_tx.send(AppCommand::SpeakText {
+            profile: self.state.active_profile.clone(),
+            text,
+        });
+        cx.notify();
+    }
+
+    pub fn stop_speaking(&mut self, cx: &mut Context<Self>) {
+        self.state.voice_speaking = false;
+        let _ = self.cmd_tx.send(AppCommand::StopAudioPlayback);
+        cx.notify();
+    }
+
+    pub fn toggle_auto_speak(&mut self, cx: &mut Context<Self>) {
+        let next = !self.state.voice_auto_speak;
+        self.state.voice_auto_speak = next;
+        let _ = self.cmd_tx.send(AppCommand::SetVoiceTtsLease {
+            profile: self.state.active_profile.clone(),
+            active: next,
+        });
+        cx.notify();
     }
 
     pub fn queue_remote_images_for_text(&mut self, text: &str) {

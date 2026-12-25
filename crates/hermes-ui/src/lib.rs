@@ -17,6 +17,7 @@ pub mod shell_sidebar;
 pub mod shell_statusbar;
 pub mod shell_titlebar;
 pub mod state;
+pub mod voice_page;
 
 pub use app_view::HermesAppView;
 pub use bridge::{AppCommand, GatewayUiUpdate, PendingAttachment};

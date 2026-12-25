@@ -1,3 +1,4 @@
+pub mod audio_win;
 pub mod credentials;
 pub mod external;
 pub mod files;
@@ -10,6 +11,9 @@ pub mod webview_win;
 pub mod win32_os;
 pub mod window_win32;
 
+pub use audio_win::{
+    NativeAudioRecorder, encode_wav_pcm16_mono, play_audio_bytes, stop_audio_playback,
+};
 pub use credentials::{credential_target, delete_secret, load_secret, store_secret};
 pub use external::{ExternalUrlError, open_external_url, validate_external_url};
 pub use files::{is_safe_open_local_path, log_line, open_local_file, open_logs_dir, recent_logs};

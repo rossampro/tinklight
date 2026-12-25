@@ -3171,6 +3171,220 @@ AppCommand::MutateReasoning {
                     let _ = tx.send(GatewayUiUpdate::OpsNotice(msg));
                 });
             }
+            AppCommand::FetchVoiceStatus { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let voice_config = http
+                        .get_json(&ep, Some(&profile), "/api/audio/voice-config")
+                        .await
+                        .ok();
+                    let live_status = http
+                        .get_json(&ep, Some(&profile), "/api/audio/voice-live/status")
+                        .await
+                        .ok();
+                    let elevenlabs_voices = http
+                        .get_json(&ep, Some(&profile), "/api/audio/elevenlabs/voices")
+                        .await
+                        .ok()
+                        .and_then(|v| v.get("voices").and_then(Value::as_array).cloned())
+                        .unwrap_or_default();
+                    let gemini_models = http
+                        .get_json(&ep, Some(&profile), "/api/audio/voice-live/gemini/models")
+                        .await
+                        .ok()
+                        .and_then(|v| v.get("models").and_then(Value::as_array).cloned())
+                        .unwrap_or_default();
+                    let _ = tx.send(GatewayUiUpdate::VoiceStatusData {
+                        voice_config,
+                        live_status,
+                        elevenlabs_voices,
+                        gemini_models,
+                    });
+                });
+            }
+            AppCommand::SetVoiceChatMode { profile, mode } => {
+                let cl = client.clone();
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let msg = match cl
+                        .call_raw(
+                            "config.set",
+                            json!({
+                                "key": "voice.voice_chat_mode",
+                                "value": mode,
+                                "profile": profile,
+                            }),
+                            10_000,
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Voice mode set to '{mode}'."),
+                        Err(e) => format!("Failed setting voice mode: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::VoiceNotice(msg));
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let live_status = http
+                            .get_json(&ep, Some(&profile), "/api/audio/voice-live/status")
+                            .await
+                            .ok();
+                        let _ = tx.send(GatewayUiUpdate::VoiceStatusData {
+                            voice_config: None,
+                            live_status,
+                            elevenlabs_voices: Vec::new(),
+                            gemini_models: Vec::new(),
+                        });
+                    }
+                });
+            }
+            AppCommand::SetVoiceTtsLease { profile, active } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                tokio::spawn(async move {
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let _ = http
+                            .post_json(
+                                &ep,
+                                Some(&profile),
+                                "/api/audio/tts-lease",
+                                json!({ "lease": "desktop-rs", "active": active }),
+                            )
+                            .await;
+                    }
+                });
+            }
+            AppCommand::SetVoiceSttLease { profile, active } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                tokio::spawn(async move {
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let _ = http
+                            .post_json(
+                                &ep,
+                                Some(&profile),
+                                "/api/audio/stt-lease",
+                                json!({ "lease": "desktop-rs", "active": active }),
+                            )
+                            .await;
+                    }
+                });
+            }
+            AppCommand::TranscribeAudioWav {
+                profile,
+                wav_bytes,
+                auto_send,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let b64 = encode_base64(&wav_bytes);
+                    let data_url = format!("data:audio/wav;base64,{b64}");
+                    match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/audio/transcribe",
+                            json!({
+                                "data_url": data_url,
+                                "mime_type": "audio/wav",
+                            }),
+                        )
+                        .await
+                    {
+                        Ok(val) => {
+                            let text = val
+                                .get("transcript")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let provider = val
+                                .get("provider")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                            let _ = tx.send(GatewayUiUpdate::VoiceTranscriptReady {
+                                text,
+                                provider,
+                                auto_send,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::VoiceNotice(format!(
+                                "Transcription failed: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::SpeakText { profile, text } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::VoiceSpeaking(false));
+                        return;
+                    };
+                    match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/audio/speak",
+                            json!({ "text": text }),
+                        )
+                        .await
+                    {
+                        Ok(val) => {
+                            let data_url = val
+                                .get("data_url")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let mime = val
+                                .get("mime_type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("audio/mpeg");
+                            let ext = if mime.contains("wav") {
+                                "wav"
+                            } else if mime.contains("ogg") || mime.contains("opus") {
+                                "ogg"
+                            } else {
+                                "mp3"
+                            };
+                            if let Some((_, b64)) = data_url.split_once(";base64,")
+                                && let Some(bytes) = hermes_protocol::decode_base64(b64)
+                            {
+                                if let Err(e) = hermes_host::play_audio_bytes(&bytes, ext) {
+                                    let _ = tx.send(GatewayUiUpdate::VoiceNotice(format!(
+                                        "Playback failed: {e}"
+                                    )));
+                                    let _ = tx.send(GatewayUiUpdate::VoiceSpeaking(false));
+                                }
+                            } else {
+                                let _ = tx.send(GatewayUiUpdate::VoiceSpeaking(false));
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::VoiceNotice(format!(
+                                "TTS failed: {e}"
+                            )));
+                            let _ = tx.send(GatewayUiUpdate::VoiceSpeaking(false));
+                        }
+                    }
+                });
+            }
+            AppCommand::StopAudioPlayback => {
+                hermes_host::stop_audio_playback();
+                let _ = ui_tx.send(GatewayUiUpdate::VoiceSpeaking(false));
+            }
         }
     }
 

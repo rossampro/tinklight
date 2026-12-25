@@ -232,6 +232,7 @@ fn render_settings(
                             crate::state::SettingsTab::EnvEndpoints,
                             "Env & Endpoints",
                         ),
+                        (crate::state::SettingsTab::Voice, "Voice"),
                         (
                             crate::state::SettingsTab::BackupImport,
                             "Backup & Import",
@@ -287,6 +288,11 @@ fn render_settings(
                                             profile: this.state.active_profile.clone(),
                                         });
                                     }
+                                    crate::state::SettingsTab::Voice => {
+                                        let _ = this.cmd_tx.send(AppCommand::FetchVoiceStatus {
+                                            profile: this.state.active_profile.clone(),
+                                        });
+                                    }
                                     _ => {}
                                 }
                                 cx.notify();
@@ -311,6 +317,9 @@ fn render_settings(
             return root.child(crate::settings_extra::render_env_endpoints_tab(
                 view, window, cx,
             ));
+        }
+        crate::state::SettingsTab::Voice => {
+            return root.child(crate::voice_page::render_voice_tab(view, window, cx));
         }
         crate::state::SettingsTab::BackupImport => {
             return root.child(crate::settings_extra::render_backup_import_tab(

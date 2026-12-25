@@ -1,0 +1,477 @@
+use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use hermes_theme::{FONT_MONO, TYPE_BODY, TYPE_META, to_hsla};
+use serde_json::Value;
+
+use crate::app_view::HermesAppView;
+use crate::bridge::AppCommand;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveEngineRow {
+    pub id: String,
+    pub label: String,
+    pub ready: bool,
+    pub reason: String,
+}
+
+pub fn parse_live_voice_engines(status: Option<&Value>) -> (String, Vec<LiveEngineRow>) {
+    let Some(v) = status else {
+        return ("auto".to_string(), Vec::new());
+    };
+    let selected = v
+        .get("selected")
+        .or_else(|| v.get("mode"))
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .to_string();
+    let mut rows = Vec::new();
+    if let Some(arr) = v.get("engines").and_then(Value::as_array) {
+        for eng in arr {
+            let Some(id) = eng.get("id").or_else(|| eng.get("engine")).and_then(Value::as_str)
+            else {
+                continue;
+            };
+            rows.push(LiveEngineRow {
+                id: id.to_string(),
+                label: eng
+                    .get("label")
+                    .or_else(|| eng.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .to_string(),
+                ready: eng
+                    .get("ready")
+                    .or_else(|| eng.get("available"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                reason: eng
+                    .get("reason")
+                    .or_else(|| eng.get("detail"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+    } else if let Some(map) = v.get("engines").and_then(Value::as_object) {
+        for (id, eng) in map {
+            rows.push(LiveEngineRow {
+                id: id.clone(),
+                label: eng
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .to_string(),
+                ready: eng
+                    .get("ready")
+                    .or_else(|| eng.get("available"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                reason: eng
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+    }
+    (selected, rows)
+}
+
+pub fn render_voice_tab(
+    view: &HermesAppView,
+    _window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Div {
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let profile = view.state.active_profile.clone();
+
+    let stt_mode = view
+        .state
+        .voice_config
+        .as_ref()
+        .and_then(|v| v.get("stt"))
+        .and_then(|s| s.get("mode"))
+        .and_then(Value::as_str)
+        .unwrap_or("relay");
+    let stt_prov = view
+        .state
+        .voice_config
+        .as_ref()
+        .and_then(|v| v.get("stt"))
+        .and_then(|s| s.get("provider"))
+        .and_then(Value::as_str)
+        .unwrap_or("gateway default");
+    let tts_mode = view
+        .state
+        .voice_config
+        .as_ref()
+        .and_then(|v| v.get("tts"))
+        .and_then(|s| s.get("mode"))
+        .and_then(Value::as_str)
+        .unwrap_or("relay");
+    let tts_prov = view
+        .state
+        .voice_config
+        .as_ref()
+        .and_then(|v| v.get("tts"))
+        .and_then(|s| s.get("provider"))
+        .and_then(Value::as_str)
+        .unwrap_or("gateway default");
+
+    let (selected_mode, engines) = parse_live_voice_engines(view.state.voice_live_status.as_ref());
+    let auto_speak = view.state.voice_auto_speak;
+    let hands_free = view.state.voice_hands_free;
+    let prof_test = profile.clone();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .when_some(view.state.voice_notice.clone(), |d, note| {
+            d.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(p.surface_brand_selected))
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_brand))
+                    .child(note),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("STT & TTS (native Win32 audio)"),
+                        )
+                        .child(
+                            div()
+                                .id("voice-refresh")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::FetchVoiceStatus {
+                                        profile: this.state.active_profile.clone(),
+                                    });
+                                }))
+                                .child("Refresh"),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child(format!(
+                            "STT: {stt_prov} ({stt_mode}) · TTS: {tts_prov} ({tts_mode})"
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("voice-autospeak")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(if auto_speak {
+                                    p.surface_brand
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(if auto_speak {
+                                    p.text_on_brand
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.toggle_auto_speak(cx);
+                                }))
+                                .child(if auto_speak {
+                                    "Auto-speak: On"
+                                } else {
+                                    "Auto-speak: Off"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("voice-handsfree")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(if hands_free {
+                                    p.surface_brand
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(if hands_free {
+                                    p.text_on_brand
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.voice_hands_free = !this.state.voice_hands_free;
+                                    cx.notify();
+                                }))
+                                .child(if hands_free {
+                                    "Hands-free loop: On"
+                                } else {
+                                    "Hands-free loop: Off"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("voice-test-tts")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_selected))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    this.speak_message(
+                                        format!("Hermes voice is ready on profile {prof_test}."),
+                                        cx,
+                                    );
+                                }))
+                                .child("Test TTS"),
+                        )
+                        .child(
+                            div()
+                                .id("voice-stop-tts")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.danger_tint))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_danger))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.stop_speaking(cx);
+                                }))
+                                .child("Stop playback"),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .text_size(px(TYPE_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Live Voice engine mode"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .children(
+                            [
+                                "auto",
+                                "classic",
+                                "gpt_live",
+                                "gemini_live",
+                                "grok_voice",
+                                "elevenlabs",
+                            ]
+                            .into_iter()
+                            .map(|mode| {
+                                let active = selected_mode == mode;
+                                let prof = profile.clone();
+                                div()
+                                    .id(SharedString::from(format!("voice-mode-{mode}")))
+                                    .cursor_pointer()
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(if active {
+                                        p.surface_brand
+                                    } else {
+                                        p.surface_keycap
+                                    }))
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(if active {
+                                        p.text_on_brand
+                                    } else {
+                                        p.text_secondary
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _win, _cx| {
+                                        let _ = this.cmd_tx.send(AppCommand::SetVoiceChatMode {
+                                            profile: prof.clone(),
+                                            mode: mode.to_string(),
+                                        });
+                                    }))
+                                    .child(mode)
+                            }),
+                        ),
+                )
+                .children(engines.into_iter().map(|eng| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.canvas))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .child(eng.label),
+                        )
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(if eng.ready {
+                                    p.status_online
+                                } else {
+                                    p.text_quaternary
+                                }))
+                                .child(if eng.ready {
+                                    "ready".to_string()
+                                } else if eng.reason.is_empty() {
+                                    "unavailable".to_string()
+                                } else {
+                                    eng.reason
+                                }),
+                        )
+                })),
+        )
+        .when(
+            !view.state.voice_elevenlabs.is_empty() || !view.state.voice_gemini_models.is_empty(),
+            |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .p(px(14.0))
+                        .rounded(px(8.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Available voices & live models"),
+                        )
+                        .when(!view.state.voice_elevenlabs.is_empty(), |d| {
+                            let names: Vec<String> = view
+                                .state
+                                .voice_elevenlabs
+                                .iter()
+                                .take(8)
+                                .filter_map(|v| {
+                                    v.get("label")
+                                        .or_else(|| v.get("name"))
+                                        .and_then(Value::as_str)
+                                        .map(ToString::to_string)
+                                })
+                                .collect();
+                            d.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .child(format!("ElevenLabs: {}", names.join(", "))),
+                            )
+                        })
+                        .when(!view.state.voice_gemini_models.is_empty(), |d| {
+                            let names: Vec<String> = view
+                                .state
+                                .voice_gemini_models
+                                .iter()
+                                .take(8)
+                                .filter_map(|v| {
+                                    v.as_str()
+                                        .or_else(|| v.get("id").and_then(Value::as_str))
+                                        .or_else(|| v.get("name").and_then(Value::as_str))
+                                        .map(ToString::to_string)
+                                })
+                                .collect();
+                            d.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .child(format!("Gemini Live: {}", names.join(", "))),
+                            )
+                        }),
+                )
+            },
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_live_voice_engines_supports_array_and_map() {
+        let arr_val = json!({
+            "selected": "gemini_live",
+            "engines": [
+                { "id": "gemini_live", "label": "Gemini Live", "ready": true },
+                { "id": "gpt_live", "label": "GPT Live", "ready": false, "reason": "no key" }
+            ]
+        });
+        let (sel, rows) = parse_live_voice_engines(Some(&arr_val));
+        assert_eq!(sel, "gemini_live");
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].ready);
+        assert_eq!(rows[1].reason, "no key");
+
+        let map_val = json!({
+            "mode": "classic",
+            "engines": { "classic": { "label": "Classic", "available": true } }
+        });
+        let (sel2, rows2) = parse_live_voice_engines(Some(&map_val));
+        assert_eq!(sel2, "classic");
+        assert_eq!(rows2.len(), 1);
+        assert!(rows2[0].ready);
+    }
+}
