@@ -5,7 +5,6 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
-anyhow.workspace = true
 futures-util.workspace = true
 hermes-host.workspace = true
 hermes-protocol.workspace = true
@@ -16,7 +15,6 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 url.workspace = true
-uuid.workspace = true
 which.workspace = true
 sha2.workspace = true
 

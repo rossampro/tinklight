@@ -1104,6 +1104,9 @@ impl AppState {
         if let Some(active) = self.active_key().cloned() {
             protected.insert(active);
         }
+        if let Some(split) = self.split_session.clone() {
+            protected.insert(split);
+        }
         let mut kept = VecDeque::with_capacity(self.transcript_lru.len());
         while let Some(candidate) = self.transcript_lru.pop_front() {
             if self.transcripts.len() > MAX_CACHED_TRANSCRIPTS && !protected.contains(&candidate) {
@@ -1423,14 +1426,14 @@ impl AppState {
             .and_then(|i| i.title.clone())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "New chat".to_string());
-        let tr = self.transcripts.entry(key.clone()).or_default();
-        tr.running = res.running;
         if res.running {
             self.remote_session_status
                 .insert(res.session_id.clone(), "working".to_string());
         } else {
-            self.remote_session_status.remove(&res.session_id);
+            self.clear_remote_status_for_session(&res.session_id);
         }
+        let tr = self.transcripts.entry(key.clone()).or_default();
+        tr.running = res.running;
         tr.revision = res.revision;
         tr.execution_generation = res.execution_generation;
         if res.replay_epoch.is_some() {
@@ -1517,6 +1520,12 @@ impl AppState {
 
     pub fn apply_session_resumed_background(&mut self, profile: &str, res: SessionResumeResult) {
         let key = SessionKey::new(self.connection_id.clone(), profile, &res.session_id);
+        if res.running {
+            self.remote_session_status
+                .insert(res.session_id.clone(), "working".to_string());
+        } else {
+            self.clear_remote_status_for_session(&res.session_id);
+        }
         let tr = self.transcripts.entry(key).or_default();
         tr.running = res.running;
         tr.revision = res.revision;
@@ -1555,14 +1564,14 @@ impl AppState {
                     .map(|r| r.display_title().to_string())
                     .unwrap_or_else(|| "Chat".to_string())
             });
-        let tr = self.transcripts.entry(key.clone()).or_default();
-        tr.running = res.running;
         if res.running {
             self.remote_session_status
                 .insert(res.session_id.clone(), "working".to_string());
         } else {
-            self.remote_session_status.remove(&res.session_id);
+            self.clear_remote_status_for_session(&res.session_id);
         }
+        let tr = self.transcripts.entry(key.clone()).or_default();
+        tr.running = res.running;
         tr.revision = res.revision;
         tr.execution_generation = res.execution_generation;
         if res.replay_epoch.is_some() {
@@ -1766,7 +1775,7 @@ impl AppState {
                     let is_active = self.active_session_id() == Some(sid.as_str());
                     let key = self.find_or_default_key(&sid);
                     let prof = key.profile.clone();
-                    self.remote_session_status.remove(&sid);
+                    self.clear_remote_status_for_session(&sid);
                     let tr = self.transcripts.entry(key).or_default();
                     tr.running = false;
                     tr.status_text = None;
@@ -2321,6 +2330,22 @@ impl AppState {
         max_level
     }
 
+    pub fn clear_remote_status_for_session(&mut self, session_id: &str) {
+        self.remote_session_status.remove(session_id);
+        let aliases: Vec<String> = self
+            .sessions_by_profile
+            .values()
+            .flatten()
+            .filter(|r| r.id == session_id || r.resolved_id.as_deref() == Some(session_id))
+            .flat_map(|r| {
+                std::iter::once(r.id.clone()).chain(r.resolved_id.clone())
+            })
+            .collect();
+        for alias in aliases {
+            self.remote_session_status.remove(&alias);
+        }
+    }
+
     pub fn has_any_running_session(&self) -> bool {
         self.transcripts
             .values()
@@ -2568,6 +2593,71 @@ mod tests {
         });
         assert!(!st.remote_session_status.contains_key("s-ext"));
         assert!(!st.has_any_running_session());
+    }
+
+    #[test]
+    fn prune_transcripts_protects_open_split_pane() {
+        let mut st = AppState::default();
+        let split_key = SessionKey::new("local", "default", "s-split");
+        st.transcripts.insert(split_key.clone(), TranscriptState::default());
+        st.touch_transcript_lru(&split_key);
+        st.open_split_session(split_key.clone());
+
+        for i in 0..(MAX_CACHED_TRANSCRIPTS + 5) {
+            let k = SessionKey::new("local", "default", format!("s-{i}"));
+            st.transcripts.insert(k.clone(), TranscriptState::default());
+            st.touch_transcript_lru(&k);
+        }
+        st.prune_transcripts();
+        assert!(st.transcripts.contains_key(&split_key));
+    }
+
+    #[test]
+    fn clear_remote_status_clears_resolved_id_aliases_and_background_resume() {
+        let mut st = AppState::default();
+        st.sessions_by_profile.insert(
+            "default".into(),
+            vec![SessionListRow {
+                id: "old-id".into(),
+                resolved_id: Some("tip-id".into()),
+                ..Default::default()
+            }],
+        );
+        st.remote_session_status
+            .insert("old-id".into(), "working".into());
+        st.remote_session_status
+            .insert("tip-id".into(), "working".into());
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.complete".into(),
+            session_id: Some("tip-id".into()),
+            seq: Some(2),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageComplete {
+                text: Some("done".into()),
+                reasoning: None,
+                status: None,
+                error: None,
+                usage: None,
+                raw: Value::Null,
+            },
+        });
+        assert!(!st.remote_session_status.contains_key("old-id"));
+        assert!(!st.remote_session_status.contains_key("tip-id"));
+
+        st.remote_session_status
+            .insert("old-id".into(), "working".into());
+        st.apply_session_resumed_background(
+            "default",
+            SessionResumeResult {
+                session_id: "tip-id".into(),
+                running: false,
+                ..Default::default()
+            },
+        );
+        assert!(!st.remote_session_status.contains_key("old-id"));
+        assert!(!st.remote_session_status.contains_key("tip-id"));
     }
 
     #[test]

@@ -125,6 +125,7 @@ pub(crate) async fn run_gateway_supervisor(
     let mut active_ssh_tunnel: Option<SshTunnelGuard> = None;
     let img_http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok();
 

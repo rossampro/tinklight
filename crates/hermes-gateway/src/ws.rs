@@ -306,6 +306,16 @@ impl GatewayWsClient {
         Ok(())
     }
 
+    pub async fn call_typed_raw<P: serde::Serialize>(
+        &self,
+        method: &str,
+        params: &P,
+        timeout_ms: u64,
+    ) -> Result<Value, GatewayWsError> {
+        let payload = serde_json::to_value(params)?;
+        self.call_raw(method, payload, timeout_ms).await
+    }
+
     pub async fn call_raw(
         &self,
         method: &str,

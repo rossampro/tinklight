@@ -1298,13 +1298,14 @@ impl HermesAppView {
                     let key = SessionKey::new(
                         self.state.connection_id.clone(),
                         self.state.active_profile.clone(),
-                        sid,
+                        &sid,
                     );
                     let tr = self.state.transcripts.entry(key).or_default();
                     tr.running = false;
                     tr.failed = true;
                     tr.messages
                         .push(ChatMessage::system_note(format!("Error: {message}")));
+                    self.state.clear_remote_status_for_session(&sid);
                     self.sync_transcript_list_len();
                 } else {
                     self.state.connection = ConnectionBanner::Degraded(message);
@@ -1319,7 +1320,10 @@ impl HermesAppView {
     }
 
     pub fn ensure_spinner_running(&mut self, cx: &mut Context<Self>) {
-        if self.spinner_running || !self.state.has_any_running_session() {
+        if self.spinner_running
+            || self.state.active_page != ActivePage::Chat
+            || !self.state.has_any_running_session()
+        {
             return;
         }
         self.spinner_running = true;
@@ -1330,7 +1334,9 @@ impl HermesAppView {
                     .await;
                 let keep_going = this
                     .update(cx, |view, cx| {
-                        if !view.state.has_any_running_session() {
+                        if view.state.active_page != ActivePage::Chat
+                            || !view.state.has_any_running_session()
+                        {
                             view.spinner_running = false;
                             cx.notify();
                             return false;
@@ -1591,6 +1597,9 @@ impl HermesAppView {
             }
             ActivePage::Inbox => {
                 self.fetch_active_ops_tab();
+            }
+            ActivePage::Chat => {
+                self.ensure_spinner_running(cx);
             }
             _ => {}
         }
@@ -2389,6 +2398,7 @@ impl HermesAppView {
     pub fn open_profile(&mut self, profile: &str, cx: &mut Context<Self>) {
         self.state.active_profile = profile.to_string();
         self.state.active_page = ActivePage::Chat;
+        self.ensure_spinner_running(cx);
         let _ = self.cmd_tx.send(AppCommand::OpenCanonicalBotChat {
             profile: profile.to_string(),
         });

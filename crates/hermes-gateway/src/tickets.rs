@@ -22,7 +22,7 @@ use tokio::sync::{Mutex, oneshot};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TICKET_TIMEOUT: Duration = Duration::from_secs(10);
 
-// shortcut: uses canonical Python ticket bridge on POSIX; Windows uses native Win32 named pipe (win32_pipe.rs).
+// shortcut: POSIX uses canonical Python ticket bridge (Windows uses native win32_pipe.rs); upgrade to native Unix domain socket when adding first-class macOS/Linux support.
 #[cfg(not(windows))]
 const TICKET_SCRIPT: &str = r#"
 import json, os, sys

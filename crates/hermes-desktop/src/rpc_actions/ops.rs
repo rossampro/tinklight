@@ -1,0 +1,845 @@
+use std::sync::Arc;
+
+use hermes_gateway::{GatewayHttpClient, GatewayWsClient, GatewayWsError};
+use hermes_protocol::GatewayEndpoint;
+use hermes_ui::{AppCommand, GatewayUiUpdate};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::RpcCtx;
+use super::chat::fetch_sessions;
+
+pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<AppCommand> {
+    let client = ctx.client;
+    let http_client = ctx.http_client;
+    let active_endpoint = ctx.active_endpoint;
+    let ui_tx = ctx.ui_tx;
+    match cmd {
+            AppCommand::FetchConfigAndRouting { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_config_and_routing(&http, &ep_slot, &profile, &tx, None).await;
+                });
+            }
+            AppCommand::UpdateConfigPatch { profile, patch } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .put_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/config",
+                            json!({ "config": patch, "profile": profile }),
+                        )
+                        .await
+                    {
+                        Ok(_) => "Config saved.".to_string(),
+                        Err(e) => format!("Failed saving config: {e}"),
+                    };
+                    fetch_config_and_routing(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::SelectDelegationBackend { profile, backend } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .put_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/delegation/backend",
+                            json!({ "backend": backend, "profile": profile }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Delegation backend set to '{backend}'."),
+                        Err(e) => format!("Failed setting delegation backend: {e}"),
+                    };
+                    fetch_config_and_routing(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::FetchEnvAndEndpoints { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_env_and_endpoints(&http, &ep_slot, &profile, &tx, None).await;
+                });
+            }
+            AppCommand::SaveEnvVar {
+                profile,
+                key,
+                value,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .put_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/env",
+                            json!({ "key": key, "value": value, "profile": profile }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Saved {key}."),
+                        Err(e) => format!("Failed saving {key}: {e}"),
+                    };
+                    fetch_env_and_endpoints(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::DeleteEnvVar { profile, key } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .delete_json_body(
+                            &ep,
+                            Some(&profile),
+                            "/api/env",
+                            json!({ "key": key, "profile": profile }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Removed {key}."),
+                        Err(e) => format!("Failed removing {key}: {e}"),
+                    };
+                    fetch_env_and_endpoints(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::UpsertCustomEndpoint {
+                profile,
+                name,
+                base_url,
+                model,
+                api_key,
+                make_default,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let mut body = json!({
+                        "name": name,
+                        "base_url": base_url,
+                        "model": model,
+                        "make_default": make_default,
+                    });
+                    if let Some(k) = api_key.filter(|s| !s.trim().is_empty()) {
+                        body["api_key"] = Value::String(k);
+                    }
+                    let notice = match http
+                        .post_json(&ep, Some(&profile), "/api/providers/custom-endpoints", body)
+                        .await
+                    {
+                        Ok(_) => {
+                            if make_default {
+                                format!("Saved and activated '{name}'.")
+                            } else {
+                                format!("Saved endpoint '{name}'.")
+                            }
+                        }
+                        Err(e) => format!("Failed saving endpoint '{name}': {e}"),
+                    };
+                    fetch_env_and_endpoints(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::ValidateCustomEndpoint {
+                profile,
+                name,
+                base_url,
+                model,
+                api_key,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let mut body = json!({
+                        "name": name,
+                        "base_url": base_url,
+                        "model": model,
+                    });
+                    if let Some(k) = api_key.filter(|s| !s.trim().is_empty()) {
+                        body["api_key"] = Value::String(k);
+                    }
+                    let msg = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/providers/custom-endpoints/validate",
+                            body,
+                        )
+                        .await
+                    {
+                        Ok(val) => {
+                            let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                            let note = val.get("message").and_then(Value::as_str).unwrap_or("");
+                            let models: Vec<&str> = val
+                                .get("models")
+                                .and_then(Value::as_array)
+                                .map(|a| a.iter().filter_map(Value::as_str).take(5).collect())
+                                .unwrap_or_default();
+                            if ok {
+                                format!(
+                                    "Reachable — {} model(s){}",
+                                    models.len(),
+                                    if models.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(": {}", models.join(", "))
+                                    }
+                                )
+                            } else if !note.is_empty() {
+                                note.to_string()
+                            } else {
+                                "Endpoint validation failed.".to_string()
+                            }
+                        }
+                        Err(e) => format!("Validation error: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::CustomEndpointValidation(msg));
+                });
+            }
+            AppCommand::ActivateCustomEndpoint {
+                profile,
+                endpoint_id,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&endpoint_id);
+                    let notice = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/providers/custom-endpoints/{enc}/activate"),
+                            json!({}),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Activated '{endpoint_id}'."),
+                        Err(e) => format!("Failed activating '{endpoint_id}': {e}"),
+                    };
+                    fetch_env_and_endpoints(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::DeleteCustomEndpoint {
+                profile,
+                endpoint_id,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&endpoint_id);
+                    let notice = match http
+                        .delete_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/providers/custom-endpoints/{enc}"),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Deleted endpoint '{endpoint_id}'."),
+                        Err(e) => format!("Failed deleting endpoint '{endpoint_id}': {e}"),
+                    };
+                    fetch_env_and_endpoints(&http, &ep_slot, &profile, &tx, Some(notice)).await;
+                });
+            }
+            AppCommand::ExportActiveSession {
+                profile,
+                session_id,
+                dest_path,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&session_id);
+                    let msg = match http
+                        .get_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/sessions/{enc}/export"),
+                        )
+                        .await
+                    {
+                        Ok(val) => match serde_json::to_string_pretty(&val) {
+                            Ok(text) => {
+                                let write_path = dest_path.clone();
+                                match tokio::task::spawn_blocking(move || {
+                                    std::fs::write(&write_path, text)
+                                })
+                                .await
+                                {
+                                    Ok(Ok(_)) => format!("Exported session to {dest_path}."),
+                                    Ok(Err(e)) => format!("Failed writing export file: {e}"),
+                                    Err(e) => format!("Export write task failed: {e}"),
+                                }
+                            }
+                            Err(e) => format!("Failed formatting export JSON: {e}"),
+                        },
+                        Err(e) => format!("Export failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::BackupTransferNotice(msg));
+                });
+            }
+            AppCommand::ImportSessionFile {
+                profile,
+                source_path,
+            } => {
+                let cl = client.clone();
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let read_path = source_path.clone();
+                    let raw = match tokio::task::spawn_blocking(move || {
+                        std::fs::read_to_string(&read_path)
+                    })
+                    .await
+                    {
+                        Ok(Ok(s)) => s,
+                        Ok(Err(e)) => {
+                            let _ = tx.send(GatewayUiUpdate::BackupTransferNotice(format!(
+                                "Failed reading import file: {e}"
+                            )));
+                            return;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::BackupTransferNotice(format!(
+                                "Import read task failed: {e}"
+                            )));
+                            return;
+                        }
+                    };
+                    let parsed: Value = match serde_json::from_str(&raw) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::BackupTransferNotice(format!(
+                                "Invalid JSON file: {e}"
+                            )));
+                            return;
+                        }
+                    };
+                    let sessions = parsed
+                        .get("sessions")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_else(|| vec![parsed]);
+                    let count = sessions.len();
+                    let msg = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/sessions/import",
+                            json!({ "sessions": sessions, "profile": profile }),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            fetch_sessions(&cl, &profile, &tx).await;
+                            format!("Imported {count} session(s) from {source_path}.")
+                        }
+                        Err(e) => format!("Session import failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::BackupTransferNotice(msg));
+                });
+            }
+            AppCommand::PackProfileBackup { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/ops/transfer/pack",
+                            json!({ "profiles": [profile] }),
+                        )
+                        .await
+                    {
+                        Ok(val) => {
+                            let archive = val
+                                .get("archive")
+                                .and_then(Value::as_str)
+                                .unwrap_or("backup archive");
+                            let size = val
+                                .get("size")
+                                .and_then(Value::as_u64)
+                                .map(|b| format!(" ({} KB)", b / 1024))
+                                .unwrap_or_default();
+                            format!("Packed backup: {archive}{size}")
+                        }
+                        Err(e) => format!("Backup pack failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::BackupTransferNotice(msg));
+                });
+            }
+            AppCommand::FetchInbox { profile } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_inbox(&cl, &profile, &tx).await;
+                });
+            }
+            AppCommand::MarkInboxRead {
+                profile,
+                session_id,
+                unread,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = cl
+                        .call_raw(
+                            "inbox.read",
+                            json!({
+                                "session_id": session_id,
+                                "unread": unread,
+                                "profile": profile,
+                            }),
+                            10_000,
+                        )
+                        .await
+                    {
+                        let _ = tx.send(GatewayUiUpdate::OpsNotice(format!(
+                            "Could not update inbox item: {e}"
+                        )));
+                    }
+                    fetch_inbox(&cl, &profile, &tx).await;
+                });
+            }
+            AppCommand::FetchWebhooks { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_webhooks(&http, &ep_slot, &profile, &tx).await;
+                });
+            }
+            AppCommand::EnableWebhooks { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .post_json(&ep, Some(&profile), "/api/webhooks/enable", json!({}))
+                        .await
+                    {
+                        Ok(_) => "Webhooks enabled.".to_string(),
+                        Err(e) => format!("Failed enabling webhooks: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::OpsNotice(msg));
+                    fetch_webhooks(&http, &ep_slot, &profile, &tx).await;
+                });
+            }
+            AppCommand::CreateWebhook {
+                profile,
+                name,
+                events,
+                prompt,
+                deliver,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/webhooks",
+                            json!({
+                                "name": name,
+                                "events": events,
+                                "prompt": prompt,
+                                "deliver": deliver,
+                            }),
+                        )
+                        .await
+                    {
+                        Ok(val) => {
+                            if let Some(secret) = val
+                                .get("secret")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let _ = tx.send(GatewayUiUpdate::WebhookCreatedSecret {
+                                    name: name.clone(),
+                                    secret: secret.to_string(),
+                                });
+                            }
+                            let _ = tx.send(GatewayUiUpdate::OpsNotice(format!(
+                                "Created webhook '{name}'."
+                            )));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::OpsNotice(format!(
+                                "Failed creating webhook: {e}"
+                            )));
+                        }
+                    }
+                    fetch_webhooks(&http, &ep_slot, &profile, &tx).await;
+                });
+            }
+            AppCommand::ToggleWebhook {
+                profile,
+                name,
+                enabled,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&name);
+                    if let Err(e) = http
+                        .put_json(
+                            &ep,
+                            Some(&profile),
+                            &format!("/api/webhooks/{enc}/enabled"),
+                            json!({ "enabled": enabled }),
+                        )
+                        .await
+                    {
+                        let _ = tx.send(GatewayUiUpdate::OpsNotice(format!(
+                            "Failed toggling webhook '{name}': {e}"
+                        )));
+                    }
+                    fetch_webhooks(&http, &ep_slot, &profile, &tx).await;
+                });
+            }
+            AppCommand::DeleteWebhook { profile, name } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&name);
+                    let msg = match http
+                        .delete_json(&ep, Some(&profile), &format!("/api/webhooks/{enc}"))
+                        .await
+                    {
+                        Ok(_) => format!("Deleted webhook '{name}'."),
+                        Err(e) => format!("Failed deleting webhook '{name}': {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::OpsNotice(msg));
+                    fetch_webhooks(&http, &ep_slot, &profile, &tx).await;
+                });
+            }
+            AppCommand::FetchCommandCenter {
+                profile,
+                days,
+                log_file,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_command_center(&http, &ep_slot, &profile, days, &log_file, &tx).await;
+                });
+            }
+            AppCommand::RestartGateway { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .post_json(&ep, Some(&profile), "/api/gateway/restart", json!({}))
+                        .await
+                    {
+                        Ok(_) => "Gateway restart requested.".to_string(),
+                        Err(e) => format!("Gateway restart failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::OpsNotice(msg));
+                });
+            }
+            AppCommand::DeleteEmptySessions { profile } => {
+                let cl = client.clone();
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .delete_json(&ep, Some(&profile), "/api/sessions/empty")
+                        .await
+                    {
+                        Ok(val) => {
+                            let n = val.get("deleted").and_then(Value::as_u64).unwrap_or(0);
+                            fetch_sessions(&cl, &profile, &tx).await;
+                            format!("Deleted {n} empty session(s).")
+                        }
+                        Err(e) => format!("Delete empty failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::OpsNotice(msg));
+                    fetch_command_center(&http, &ep_slot, &profile, 30, "desktop", &tx).await;
+                });
+            }
+            AppCommand::PruneOldSessions {
+                profile,
+                older_than_days,
+                dry_run,
+            } => {
+                let cl = client.clone();
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/sessions/prune",
+                            json!({
+                                "older_than_days": older_than_days,
+                                "dry_run": dry_run,
+                                "profile": profile,
+                            }),
+                        )
+                        .await
+                    {
+                        Ok(val) => {
+                            if dry_run {
+                                let n = val.get("matched").and_then(Value::as_u64).unwrap_or(0);
+                                format!("Dry run: {n} ended session(s) older than {older_than_days}d would be pruned.")
+                            } else {
+                                let n = val.get("removed").and_then(Value::as_u64).unwrap_or(0);
+                                fetch_sessions(&cl, &profile, &tx).await;
+                                format!("Pruned {n} session(s) older than {older_than_days}d.")
+                            }
+                        }
+                        Err(e) => format!("Prune failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::OpsNotice(msg));
+                });
+            }
+        other => return Some(other),
+    }
+    None
+}
+
+async fn fetch_inbox(
+    client: &GatewayWsClient,
+    profile: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    match client
+        .call_raw("inbox.list", json!({ "limit": 200, "profile": profile }), 15_000)
+        .await
+    {
+        Ok(val) => {
+            let items = val
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let unread_count = val.get("unread_count").and_then(Value::as_u64).unwrap_or(0);
+            let _ = ui_tx.send(GatewayUiUpdate::InboxData {
+                items,
+                unread_count,
+                available: true,
+                error: None,
+            });
+        }
+        Err(GatewayWsError::Rpc(ref err)) if err.code == Some(-32601) => {
+            let _ = ui_tx.send(GatewayUiUpdate::InboxData {
+                items: Vec::new(),
+                unread_count: 0,
+                available: false,
+                error: Some("This gateway version does not support inbox.list.".to_string()),
+            });
+        }
+        Err(e) => {
+            let _ = ui_tx.send(GatewayUiUpdate::InboxData {
+                items: Vec::new(),
+                unread_count: 0,
+                available: true,
+                error: Some(format!("Failed loading inbox: {e}")),
+            });
+        }
+    }
+}
+
+async fn fetch_webhooks(
+    http: &GatewayHttpClient,
+    ep_slot: &Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
+    profile: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    let Some(ep) = ep_slot.lock().await.clone() else {
+        return;
+    };
+    match http.get_json(&ep, Some(profile), "/api/webhooks").await {
+        Ok(val) => {
+            let _ = ui_tx.send(GatewayUiUpdate::WebhooksData(val));
+        }
+        Err(e) => {
+            let _ = ui_tx.send(GatewayUiUpdate::OpsNotice(format!(
+                "Failed loading webhooks: {e}"
+            )));
+        }
+    }
+}
+
+async fn fetch_command_center(
+    http: &GatewayHttpClient,
+    ep_slot: &Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
+    profile: &str,
+    days: u32,
+    log_file: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    let mut logs = if log_file == "desktop" {
+        hermes_host::recent_logs()
+    } else {
+        Vec::new()
+    };
+    let (mut status, mut analytics, mut empty_count) = (None, None, None);
+    if let Some(ep) = ep_slot.lock().await.clone() {
+        status = http.get_json(&ep, Some(profile), "/api/status").await.ok();
+        analytics = http
+            .get_json(
+                &ep,
+                Some(profile),
+                &format!("/api/analytics/usage?days={days}"),
+            )
+            .await
+            .ok();
+        empty_count = http
+            .get_json(&ep, Some(profile), "/api/sessions/empty/count")
+            .await
+            .ok()
+            .and_then(|v| v.get("count").and_then(Value::as_u64));
+        if log_file != "desktop" {
+            let lf = hermes_gateway::encode_uri_component(log_file);
+            logs = http
+                .get_json(&ep, Some(profile), &format!("/api/logs?file={lf}&lines=120"))
+                .await
+                .ok()
+                .and_then(|v| {
+                    v.get("lines").and_then(Value::as_array).map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToString::to_string)
+                            .collect()
+                    })
+                })
+                .unwrap_or_default();
+        }
+    }
+    let _ = ui_tx.send(GatewayUiUpdate::CommandCenterData {
+        status,
+        analytics,
+        empty_count,
+        logs,
+    });
+}
+
+async fn fetch_config_and_routing(
+    http: &GatewayHttpClient,
+    ep_slot: &Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
+    profile: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+    notice: Option<String>,
+) {
+    let Some(ep) = ep_slot.lock().await.clone() else {
+        return;
+    };
+    let config = http.get_json(&ep, Some(profile), "/api/config").await.ok();
+    let delegation = http
+        .get_json(&ep, Some(profile), "/api/delegation/routing")
+        .await
+        .ok();
+    let _ = ui_tx.send(GatewayUiUpdate::ConfigAndRoutingData {
+        config,
+        delegation,
+        notice,
+    });
+}
+
+async fn fetch_env_and_endpoints(
+    http: &GatewayHttpClient,
+    ep_slot: &Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
+    profile: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+    notice: Option<String>,
+) {
+    let Some(ep) = ep_slot.lock().await.clone() else {
+        return;
+    };
+    let env_vars = http.get_json(&ep, Some(profile), "/api/env").await.ok();
+    let endpoints = http
+        .get_json(&ep, Some(profile), "/api/providers/custom-endpoints")
+        .await
+        .ok();
+    let _ = ui_tx.send(GatewayUiUpdate::EnvAndEndpointsData {
+        env_vars,
+        endpoints,
+        notice,
+    });
+}
+

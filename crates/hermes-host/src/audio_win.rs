@@ -41,8 +41,8 @@ fn tts_temp_path(ext: &str) -> PathBuf {
 mod win_impl {
     use std::ffi::c_void;
     use std::fs;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering, fence};
+    use std::sync::{Arc, OnceLock, mpsc};
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
 
@@ -50,6 +50,7 @@ mod win_impl {
 
     const SAMPLE_RATE: u32 = 16_000;
     const CHUNK_SAMPLES: usize = 1_600; // 100ms at 16kHz mono
+    const MAX_RECORD_SAMPLES: usize = SAMPLE_RATE as usize * 600; // 10 min cap (~19 MB)
     const NUM_BUFFERS: usize = 4;
     const WAVE_FORMAT_PCM: u16 = 1;
     const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
@@ -110,16 +111,151 @@ mod win_impl {
         unsafe { mciSendStringW(wide.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut()) }
     }
 
+    fn query_mci(cmd: &str) -> Option<String> {
+        let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut buf = [0u16; 64];
+        // SAFETY: wide is NUL-terminated UTF-16 and buf has space for 64 UTF-16 code units.
+        let rc = unsafe {
+            mciSendStringW(
+                wide.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+
+    type DoneCallback = Box<dyn FnOnce() + Send>;
+
+    enum MciCmd {
+        Play {
+            bytes: Vec<u8>,
+            ext: String,
+            on_done: Option<DoneCallback>,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        Stop,
+    }
+
+    fn close_mci_alias() {
+        let _ = send_mci("stop hermes_tts");
+        let _ = send_mci("close hermes_tts");
+    }
+
+    fn mci_sender() -> &'static mpsc::Sender<MciCmd> {
+        static SENDER: OnceLock<mpsc::Sender<MciCmd>> = OnceLock::new();
+        SENDER.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<MciCmd>();
+            let _ = thread::Builder::new()
+                .name("hermes-mci".to_string())
+                .spawn(move || {
+                    let mut active_done: Option<DoneCallback> = None;
+                    loop {
+                        let msg = if active_done.is_some() {
+                            match rx.recv_timeout(Duration::from_millis(120)) {
+                                Ok(cmd) => Some(cmd),
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    let mode = query_mci("status hermes_tts mode")
+                                        .unwrap_or_default()
+                                        .trim()
+                                        .to_ascii_lowercase();
+                                    if mode != "playing" {
+                                        close_mci_alias();
+                                        if let Some(cb) = active_done.take() {
+                                            cb();
+                                        }
+                                    }
+                                    None
+                                }
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        } else {
+                            match rx.recv() {
+                                Ok(cmd) => Some(cmd),
+                                Err(_) => break,
+                            }
+                        };
+
+                        let Some(cmd) = msg else { continue };
+                        match cmd {
+                            MciCmd::Stop => {
+                                close_mci_alias();
+                                if let Some(cb) = active_done.take() {
+                                    cb();
+                                }
+                            }
+                            MciCmd::Play {
+                                bytes,
+                                ext,
+                                on_done,
+                                reply,
+                            } => {
+                                close_mci_alias();
+                                if let Some(cb) = active_done.take() {
+                                    cb();
+                                }
+                                let result = (|| -> Result<(), String> {
+                                    let path = tts_temp_path(&ext);
+                                    if let Some(parent) = path.parent() {
+                                        fs::create_dir_all(parent)
+                                            .map_err(|e| format!("Could not create TTS dir: {e}"))?;
+                                    }
+                                    fs::write(&path, bytes)
+                                        .map_err(|e| format!("Could not write TTS audio: {e}"))?;
+                                    let open_cmd = format!(
+                                        "open \"{}\" type mpegvideo alias hermes_tts",
+                                        path.display()
+                                    );
+                                    let rc = send_mci(&open_cmd);
+                                    if rc != 0 {
+                                        return Err(format!("MCI open failed (code {rc})"));
+                                    }
+                                    let play_rc = send_mci("play hermes_tts");
+                                    if play_rc != 0 {
+                                        close_mci_alias();
+                                        return Err(format!("MCI play failed (code {play_rc})"));
+                                    }
+                                    Ok(())
+                                })();
+                                if result.is_ok() {
+                                    active_done = on_done;
+                                } else if let Some(cb) = on_done {
+                                    cb();
+                                }
+                                let _ = reply.send(result);
+                            }
+                        }
+                    }
+                    close_mci_alias();
+                });
+            tx
+        })
+    }
+
     pub struct NativeAudioRecorder {
         stop_flag: Arc<AtomicBool>,
-        worker: JoinHandle<Result<Vec<i16>, String>>,
+        worker: Option<JoinHandle<Result<Vec<i16>, String>>>,
+    }
+
+    impl Drop for NativeAudioRecorder {
+        fn drop(&mut self) {
+            self.stop_flag.store(true, Ordering::Release);
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
     }
 
     impl NativeAudioRecorder {
         pub fn start() -> Result<Self, String> {
             let stop_flag = Arc::new(AtomicBool::new(false));
             let stop_bg = stop_flag.clone();
-            let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+            let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
 
             let worker = thread::spawn(move || {
                 let fmt = WaveFormatEx {
@@ -133,16 +269,7 @@ mod win_impl {
                 };
                 let mut hwi: *mut c_void = std::ptr::null_mut();
                 // SAFETY: all pointers are valid and sized accurately for waveInOpen.
-                let rc = unsafe {
-                    waveInOpen(
-                        &mut hwi,
-                        WAVE_MAPPER,
-                        &fmt,
-                        0,
-                        0,
-                        CALLBACK_NULL,
-                    )
-                };
+                let rc = unsafe { waveInOpen(&mut hwi, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) };
                 if rc != MMSYSERR_NOERROR || hwi.is_null() {
                     let msg = format!("Could not open microphone (waveInOpen error {rc})");
                     let _ = ready_tx.send(Err(msg.clone()));
@@ -150,7 +277,8 @@ mod win_impl {
                 }
 
                 let buf_bytes = CHUNK_SAMPLES * 2;
-                let mut backing: Vec<Vec<u8>> = (0..NUM_BUFFERS).map(|_| vec![0u8; buf_bytes]).collect();
+                let mut backing: Vec<Vec<u8>> =
+                    (0..NUM_BUFFERS).map(|_| vec![0u8; buf_bytes]).collect();
                 let mut headers: Vec<WaveHdr> = backing
                     .iter_mut()
                     .map(|b| WaveHdr {
@@ -176,10 +304,14 @@ mod win_impl {
                 // SAFETY: valid open handle with prepared buffers.
                 let start_rc = unsafe { waveInStart(hwi) };
                 if start_rc != MMSYSERR_NOERROR {
-                    for hdr in &mut headers {
-                        unsafe { waveInUnprepareHeader(hwi, hdr, hdr_size) };
+                    // SAFETY: reset before unpreparing/closing so WinMM releases active buffers.
+                    unsafe {
+                        waveInReset(hwi);
+                        for hdr in &mut headers {
+                            waveInUnprepareHeader(hwi, hdr, hdr_size);
+                        }
+                        waveInClose(hwi);
                     }
-                    unsafe { waveInClose(hwi) };
                     let msg = format!("Could not start microphone (waveInStart error {start_rc})");
                     let _ = ready_tx.send(Err(msg.clone()));
                     return Err(msg);
@@ -187,17 +319,24 @@ mod win_impl {
                 let _ = ready_tx.send(Ok(()));
 
                 let mut captured: Vec<i16> = Vec::with_capacity(SAMPLE_RATE as usize * 10);
-                while !stop_bg.load(Ordering::Acquire) {
+                while !stop_bg.load(Ordering::Acquire) && captured.len() < MAX_RECORD_SAMPLES {
                     for (idx, hdr) in headers.iter_mut().enumerate() {
-                        if (hdr.dw_flags & WHDR_DONE) != 0 {
-                            let n_bytes = (hdr.dw_bytes_recorded as usize).min(backing[idx].len());
+                        // SAFETY: WinMM driver thread mutates dw_flags and dw_bytes_recorded.
+                        let flags = unsafe { std::ptr::read_volatile(&hdr.dw_flags) };
+                        if (flags & WHDR_DONE) != 0 {
+                            let recorded =
+                                unsafe { std::ptr::read_volatile(&hdr.dw_bytes_recorded) } as usize;
+                            fence(Ordering::Acquire);
+                            let n_bytes = recorded.min(backing[idx].len());
                             for pair in backing[idx][..n_bytes].as_chunks::<2>().0 {
+                                if captured.len() >= MAX_RECORD_SAMPLES {
+                                    break;
+                                }
                                 captured.push(i16::from_le_bytes(*pair));
                             }
-                            hdr.dw_bytes_recorded = 0;
-                            hdr.dw_flags &= !WHDR_DONE;
-                            // SAFETY: buffer is still prepared and owned by this thread.
                             unsafe {
+                                std::ptr::write_volatile(&mut hdr.dw_bytes_recorded, 0);
+                                std::ptr::write_volatile(&mut hdr.dw_flags, flags & !WHDR_DONE);
                                 waveInAddBuffer(hwi, hdr, hdr_size);
                             }
                         }
@@ -208,9 +347,16 @@ mod win_impl {
                 // SAFETY: stop device before reading final buffers and unpreparing.
                 unsafe { waveInReset(hwi) };
                 for (idx, hdr) in headers.iter_mut().enumerate() {
-                    if (hdr.dw_flags & WHDR_DONE) != 0 && hdr.dw_bytes_recorded > 0 {
-                        let n_bytes = (hdr.dw_bytes_recorded as usize).min(backing[idx].len());
+                    let flags = unsafe { std::ptr::read_volatile(&hdr.dw_flags) };
+                    let recorded =
+                        unsafe { std::ptr::read_volatile(&hdr.dw_bytes_recorded) } as usize;
+                    if (flags & WHDR_DONE) != 0 && recorded > 0 {
+                        fence(Ordering::Acquire);
+                        let n_bytes = recorded.min(backing[idx].len());
                         for pair in backing[idx][..n_bytes].as_chunks::<2>().0 {
+                            if captured.len() >= MAX_RECORD_SAMPLES {
+                                break;
+                            }
                             captured.push(i16::from_le_bytes(*pair));
                         }
                     }
@@ -221,7 +367,10 @@ mod win_impl {
             });
 
             match ready_rx.recv() {
-                Ok(Ok(())) => Ok(Self { stop_flag, worker }),
+                Ok(Ok(())) => Ok(Self {
+                    stop_flag,
+                    worker: Some(worker),
+                }),
                 Ok(Err(e)) => {
                     let _ = worker.join();
                     Err(e)
@@ -233,40 +382,48 @@ mod win_impl {
             }
         }
 
-        pub fn stop_and_encode_wav(self) -> Result<Vec<u8>, String> {
+        pub fn stop_and_encode_wav(mut self) -> Result<Vec<u8>, String> {
             self.stop_flag.store(true, Ordering::Release);
-            let samples = self
+            let worker = self
                 .worker
+                .take()
+                .ok_or_else(|| "Microphone worker already stopped".to_string())?;
+            let samples = worker
                 .join()
                 .map_err(|_| "Microphone thread panicked".to_string())??;
             Ok(encode_wav_pcm16_mono(&samples, SAMPLE_RATE))
         }
     }
 
+    pub fn play_audio_bytes_with_done(
+        bytes: Vec<u8>,
+        ext: String,
+        on_done: Option<DoneCallback>,
+    ) -> Result<(), String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        mci_sender()
+            .send(MciCmd::Play {
+                bytes,
+                ext,
+                on_done,
+                reply: reply_tx,
+            })
+            .map_err(|_| "Audio playback thread unavailable".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "Audio playback thread stopped".to_string())?
+    }
+
     pub fn play_audio_bytes(bytes: &[u8], ext: &str) -> Result<(), String> {
-        stop_audio_playback();
-        let path = tts_temp_path(ext);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Could not create TTS dir: {e}"))?;
-        }
-        fs::write(&path, bytes).map_err(|e| format!("Could not write TTS audio: {e}"))?;
-        let open_cmd = format!("open \"{}\" type mpegvideo alias hermes_tts", path.display());
-        let rc = send_mci(&open_cmd);
-        if rc != 0 {
-            return Err(format!("MCI open failed (code {rc})"));
-        }
-        let play_rc = send_mci("play hermes_tts");
-        if play_rc != 0 {
-            let _ = send_mci("close hermes_tts");
-            return Err(format!("MCI play failed (code {play_rc})"));
-        }
-        Ok(())
+        play_audio_bytes_with_done(bytes.to_vec(), ext.to_string(), None)
     }
 
     pub fn stop_audio_playback() {
-        let _ = send_mci("stop hermes_tts");
-        let _ = send_mci("close hermes_tts");
+        let _ = mci_sender().send(MciCmd::Stop);
     }
+
+    #[cfg(test)]
+    pub(super) const TEST_MAX_RECORD_SAMPLES: usize = MAX_RECORD_SAMPLES;
 }
 
 #[cfg(not(windows))]
@@ -283,6 +440,17 @@ mod win_impl {
         }
     }
 
+    pub fn play_audio_bytes_with_done(
+        _bytes: Vec<u8>,
+        _ext: String,
+        on_done: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Result<(), String> {
+        if let Some(cb) = on_done {
+            cb();
+        }
+        Err("Native audio playback is only implemented on Windows".to_string())
+    }
+
     pub fn play_audio_bytes(_bytes: &[u8], _ext: &str) -> Result<(), String> {
         Err("Native audio playback is only implemented on Windows".to_string())
     }
@@ -290,7 +458,9 @@ mod win_impl {
     pub fn stop_audio_playback() {}
 }
 
-pub use win_impl::{NativeAudioRecorder, play_audio_bytes, stop_audio_playback};
+pub use win_impl::{
+    NativeAudioRecorder, play_audio_bytes, play_audio_bytes_with_done, stop_audio_playback,
+};
 
 #[cfg(test)]
 mod tests {
@@ -308,5 +478,23 @@ mod tests {
         assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 8);
         assert_eq!(i16::from_le_bytes(wav[46..48].try_into().unwrap()), 1000);
+    }
+
+    #[test]
+    fn tts_temp_path_sanitizes_extension() {
+        assert_eq!(
+            tts_temp_path(".wav").file_name().and_then(|s| s.to_str()),
+            Some("reply.wav")
+        );
+        assert_eq!(
+            tts_temp_path("../bad!").file_name().and_then(|s| s.to_str()),
+            Some("reply.bad")
+        );
+        assert_eq!(
+            tts_temp_path("...").file_name().and_then(|s| s.to_str()),
+            Some("reply.mp3")
+        );
+        #[cfg(windows)]
+        assert_eq!(win_impl::TEST_MAX_RECORD_SAMPLES, 16_000 * 600);
     }
 }
