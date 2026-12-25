@@ -57,10 +57,22 @@ pub fn display_hermes_home(profile: Option<&str>) -> String {
     hermes_home(profile).display().to_string()
 }
 
-/// Isolated state directory for the Rust desktop app (`%LOCALAPPDATA%\HermesDesktopRs`).
+/// Isolated state directory for Tinklight (`%LOCALAPPDATA%\Tinklight`).
 pub fn desktop_state_dir() -> PathBuf {
     let base = dirs::data_local_dir().unwrap_or_else(hermes_root);
-    base.join("HermesDesktopRs")
+    base.join("Tinklight")
+}
+
+/// Copy settings saved under the pre-Tinklight name, without overwriting newer ones.
+pub fn migrate_legacy_state() {
+    let new = desktop_state_dir();
+    let old = new.with_file_name("HermesDesktopRs");
+    for name in ["ui-preferences.json", "connections.json"] {
+        let (from, to) = (old.join(name), new.join(name));
+        if from.is_file() && !to.exists() && std::fs::create_dir_all(&new).is_ok() {
+            let _ = std::fs::copy(from, to);
+        }
+    }
 }
 
 pub fn log_file_path() -> PathBuf {

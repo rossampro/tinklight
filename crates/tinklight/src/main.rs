@@ -107,6 +107,7 @@ fn main() {
             .unwrap_or_else(|| "panic".to_string());
         log_line("PANIC", &format!("{msg} at {loc}"));
     }));
+    hermes_host::migrate_legacy_state();
     let boot_start = Instant::now();
     let args = parse_args();
 
@@ -132,10 +133,10 @@ fn main() {
     let _guard = if args.popout {
         None
     } else {
-        match SingleInstanceGuard::acquire(r"Local\HermesDesktopRs_SingleInstance") {
+        match SingleInstanceGuard::acquire(r"Local\Tinklight_SingleInstance") {
             Some(g) => Some(g),
             None => {
-                log_line("INFO", "another HermesDesktopRs instance is already running");
+                log_line("INFO", "another Tinklight instance is already running");
                 return;
             }
         }
@@ -144,7 +145,7 @@ fn main() {
     log_line(
         "INFO",
         &format!(
-            "starting hermes-desktop-rs profile={} popout={} home={}",
+            "starting tinklight profile={} popout={} home={}",
             args.profile,
             args.popout,
             hermes_host::display_hermes_home(Some(&args.profile))
@@ -195,9 +196,9 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some(if is_popout {
-                        "Hermes — Pop-out".into()
+                        "Tinklight — Pop-out".into()
                     } else {
-                        "Hermes".into()
+                        "Tinklight".into()
                     }),
                     appears_transparent: true,
                     ..Default::default()

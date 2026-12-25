@@ -6,7 +6,7 @@ members = [
     "crates/hermes-host",
     "crates/hermes-gateway",
     "crates/hermes-ui",
-    "crates/hermes-desktop",
+    "crates/tinklight",
 ]
 
 [workspace.package]

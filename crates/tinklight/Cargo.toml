@@ -1,11 +1,11 @@
 [package]
-name = "hermes-desktop"
+name = "tinklight"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "hermes-desktop-rs"
+name = "tinklight"
 path = "src/main.rs"
 
 [dependencies]

@@ -2,7 +2,7 @@
 //! Never logs or persists plaintext secrets to disk.
 
 pub fn credential_target(connection_id: &str) -> String {
-    format!("HermesDesktopRs:conn:{connection_id}")
+    format!("Tinklight:conn:{connection_id}")
 }
 
 pub fn encode_wide_nul(s: &str) -> Vec<u16> {
@@ -54,7 +54,7 @@ mod imp {
 
     pub fn store_secret(target: &str, secret: &str) -> Result<(), String> {
         let mut target_w = encode_wide_nul(target);
-        let mut user_w = encode_wide_nul("hermes-desktop-rs");
+        let mut user_w = encode_wide_nul("tinklight");
         let bytes = secret.as_bytes();
         let cred = CREDENTIALW {
             flags: 0,
@@ -138,7 +138,7 @@ mod tests {
     fn credential_target_formats_expected_prefix() {
         assert_eq!(
             credential_target("remote-abc123"),
-            "HermesDesktopRs:conn:remote-abc123"
+            "Tinklight:conn:remote-abc123"
         );
     }
 

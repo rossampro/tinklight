@@ -25,7 +25,7 @@ pub use git::{
     parse_worktrees,
 };
 pub use paths::{
-    connections_path, desktop_state_dir, display_hermes_home, hermes_home, hermes_root,
+    connections_path, desktop_state_dir, migrate_legacy_state, display_hermes_home, hermes_home, hermes_root,
     log_file_path, preferences_path, profile_avatar_in_dir, profile_avatar_path,
 };
 pub use pty::{NativePtyManager, TerminalLine, TerminalSpan, ansi_256_to_rgb};

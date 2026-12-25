@@ -353,8 +353,8 @@ mod imp {
             let handle = thread::Builder::new()
                 .name("hermes-win32-tray".to_string())
                 .spawn(move || {
-                    let class_name = encode_wide_nul("HermesDesktopRsTrayClass");
-                    let window_name = encode_wide_nul("Hermes Tray");
+                    let class_name = encode_wide_nul("TinklightTrayClass");
+                    let window_name = encode_wide_nul("Tinklight Tray");
                     let wc = WNDCLASSEXW {
                         cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
                         style: 0,
@@ -423,7 +423,7 @@ mod imp {
                     nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
                     nid.u_callback_message = WM_TRAY_CALLBACK;
                     nid.h_icon = h_icon;
-                    copy_wide_trunc(&mut nid.sz_tip, "Hermes Desktop");
+                    copy_wide_trunc(&mut nid.sz_tip, "Tinklight");
                     unsafe {
                         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
                     }

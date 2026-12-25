@@ -2813,24 +2813,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "hermes-desktop"
-version = "0.1.0"
-dependencies = [
- "embed-resource",
- "gpui-ce",
- "gpui_ce_platform",
- "hermes-gateway",
- "hermes-host",
- "hermes-protocol",
- "hermes-theme",
- "hermes-ui",
- "raw-window-handle",
- "reqwest",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "hermes-gateway"
 version = "0.1.0"
 dependencies = [
@@ -6596,6 +6578,24 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "tinklight"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "gpui-ce",
+ "gpui_ce_platform",
+ "hermes-gateway",
+ "hermes-host",
+ "hermes-protocol",
+ "hermes-theme",
+ "hermes-ui",
+ "raw-window-handle",
+ "reqwest",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
