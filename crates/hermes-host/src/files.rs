@@ -62,6 +62,23 @@ pub fn pick_avatar_image() -> Option<PathBuf> {
         .pick_file()
 }
 
+/// Open a native single-file picker for importing a session JSON export.
+pub fn pick_import_session_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Import session JSON")
+        .add_filter("JSON", &["json"])
+        .pick_file()
+}
+
+/// Open a native save dialog for exporting a session as JSON.
+pub fn pick_export_session_path(suggested_name: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Export session JSON")
+        .set_file_name(suggested_name)
+        .add_filter("JSON", &["json"])
+        .save_file()
+}
+
 const SAFE_OPEN_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "mp3", "wav", "ogg", "flac", "m4a",
     "aac", "opus", "mp4", "webm", "mkv", "mov", "pdf", "txt", "md", "json", "csv", "log", "yaml",

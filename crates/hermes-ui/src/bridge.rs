@@ -297,6 +297,65 @@ pub enum AppCommand {
     PollLocalModelsJobs {
         profile: String,
     },
+    // Settings Depth (Config & Routing, Env & Custom Endpoints, Backup & Import)
+    FetchConfigAndRouting {
+        profile: String,
+    },
+    UpdateConfigPatch {
+        profile: String,
+        patch: Value,
+    },
+    SelectDelegationBackend {
+        profile: String,
+        backend: String,
+    },
+    FetchEnvAndEndpoints {
+        profile: String,
+    },
+    SaveEnvVar {
+        profile: String,
+        key: String,
+        value: String,
+    },
+    DeleteEnvVar {
+        profile: String,
+        key: String,
+    },
+    UpsertCustomEndpoint {
+        profile: String,
+        name: String,
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+        make_default: bool,
+    },
+    ValidateCustomEndpoint {
+        profile: String,
+        name: String,
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+    },
+    ActivateCustomEndpoint {
+        profile: String,
+        endpoint_id: String,
+    },
+    DeleteCustomEndpoint {
+        profile: String,
+        endpoint_id: String,
+    },
+    ExportActiveSession {
+        profile: String,
+        session_id: String,
+        dest_path: String,
+    },
+    ImportSessionFile {
+        profile: String,
+        source_path: String,
+    },
+    PackProfileBackup {
+        profile: String,
+    },
     FetchMessaging {
         profile: String,
     },
@@ -527,6 +586,18 @@ pub enum GatewayUiUpdate {
     },
     PromptHistory(Vec<String>),
     SettingsNotice(String),
+    ConfigAndRoutingData {
+        config: Option<Value>,
+        delegation: Option<Value>,
+        notice: Option<String>,
+    },
+    EnvAndEndpointsData {
+        env_vars: Option<Value>,
+        endpoints: Option<Value>,
+        notice: Option<String>,
+    },
+    CustomEndpointValidation(String),
+    BackupTransferNotice(String),
     ErrorNotice {
         session_id: Option<String>,
         message: String,

@@ -209,6 +209,7 @@ fn render_settings(
             div()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap(px(6.0))
                 .pb(px(6.0))
@@ -220,6 +221,18 @@ fn render_settings(
                         (
                             crate::state::SettingsTab::LocalModels,
                             "Local Models (llama.cpp)",
+                        ),
+                        (
+                            crate::state::SettingsTab::ConfigRouting,
+                            "Config & Routing",
+                        ),
+                        (
+                            crate::state::SettingsTab::EnvEndpoints,
+                            "Env & Endpoints",
+                        ),
+                        (
+                            crate::state::SettingsTab::BackupImport,
+                            "Backup & Import",
                         ),
                     ]
                     .into_iter()
@@ -256,10 +269,23 @@ fn render_settings(
                             .hover(move |s| s.bg(hover))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 this.state.settings_tab = tab;
-                                if tab == crate::state::SettingsTab::LocalModels {
-                                    let _ = this.cmd_tx.send(AppCommand::FetchLocalModels {
-                                        profile: this.state.active_profile.clone(),
-                                    });
+                                match tab {
+                                    crate::state::SettingsTab::LocalModels => {
+                                        let _ = this.cmd_tx.send(AppCommand::FetchLocalModels {
+                                            profile: this.state.active_profile.clone(),
+                                        });
+                                    }
+                                    crate::state::SettingsTab::ConfigRouting => {
+                                        let _ = this.cmd_tx.send(AppCommand::FetchConfigAndRouting {
+                                            profile: this.state.active_profile.clone(),
+                                        });
+                                    }
+                                    crate::state::SettingsTab::EnvEndpoints => {
+                                        let _ = this.cmd_tx.send(AppCommand::FetchEnvAndEndpoints {
+                                            profile: this.state.active_profile.clone(),
+                                        });
+                                    }
+                                    _ => {}
                                 }
                                 cx.notify();
                             }))
@@ -268,10 +294,28 @@ fn render_settings(
                 ),
         );
 
-    if view.state.settings_tab == crate::state::SettingsTab::LocalModels {
-        return root.child(crate::local_models_page::render_local_models_tab(
-            view, window, cx,
-        ));
+    match view.state.settings_tab {
+        crate::state::SettingsTab::LocalModels => {
+            return root.child(crate::local_models_page::render_local_models_tab(
+                view, window, cx,
+            ));
+        }
+        crate::state::SettingsTab::ConfigRouting => {
+            return root.child(crate::settings_extra::render_config_routing_tab(
+                view, window, cx,
+            ));
+        }
+        crate::state::SettingsTab::EnvEndpoints => {
+            return root.child(crate::settings_extra::render_env_endpoints_tab(
+                view, window, cx,
+            ));
+        }
+        crate::state::SettingsTab::BackupImport => {
+            return root.child(crate::settings_extra::render_backup_import_tab(
+                view, window, cx,
+            ));
+        }
+        crate::state::SettingsTab::General => {}
     }
 
     root.child(

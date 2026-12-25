@@ -9,6 +9,7 @@ pub mod overview_pane;
 pub mod pages;
 pub mod primitives;
 pub mod right_sidebar;
+pub mod settings_extra;
 pub mod shell_nav;
 pub mod shell_sidebar;
 pub mod shell_statusbar;

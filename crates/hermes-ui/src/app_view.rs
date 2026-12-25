@@ -67,6 +67,14 @@ pub struct HermesAppView {
     pub mcp_name_input: Entity<TextInput>,
     pub mcp_target_input: Entity<TextInput>,
     pub mcp_args_input: Entity<TextInput>,
+    pub cfg_fallback_input: Entity<TextInput>,
+    pub env_key_input: Entity<TextInput>,
+    pub env_val_input: Entity<TextInput>,
+    pub env_filter_input: Entity<TextInput>,
+    pub ep_name_input: Entity<TextInput>,
+    pub ep_url_input: Entity<TextInput>,
+    pub ep_model_input: Entity<TextInput>,
+    pub ep_key_input: Entity<TextInput>,
     pub terminal_focus: FocusHandle,
     pub pty: NativePtyManager,
     pub webview: Option<EmbeddedWebView>,
@@ -123,6 +131,17 @@ impl HermesAppView {
             cx.new(|cx| TextInput::new(cx, "Command or https:// URL…", false, false));
         let mcp_args_input =
             cx.new(|cx| TextInput::new(cx, "Optional args (space-separated)…", false, false));
+        let cfg_fallback_input =
+            cx.new(|cx| TextInput::new(cx, "Add fallback model (provider/model)…", false, false));
+        let env_key_input = cx.new(|cx| TextInput::new(cx, "ENV_VAR_NAME", false, false));
+        let env_val_input = cx.new(|cx| TextInput::new(cx, "Secret or value…", false, true));
+        let env_filter_input = cx.new(|cx| TextInput::new(cx, "Filter env vars…", false, false));
+        let ep_name_input =
+            cx.new(|cx| TextInput::new(cx, "Endpoint name (e.g. vllm-local)", false, false));
+        let ep_url_input =
+            cx.new(|cx| TextInput::new(cx, "http://127.0.0.1:8000/v1", false, false));
+        let ep_model_input = cx.new(|cx| TextInput::new(cx, "Model ID", false, false));
+        let ep_key_input = cx.new(|cx| TextInput::new(cx, "API key (optional)", false, true));
         let select_msg_input = cx.new(|cx| {
             let mut inp = TextInput::new(cx, "", true, false);
             inp.read_only = true;
@@ -133,6 +152,14 @@ impl HermesAppView {
         cx.subscribe(&skills_filter_input, |this, _, action: &TextInputAction, cx| {
             if let TextInputAction::Changed(q) = action {
                 this.state.skills_filter = q.clone();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&env_filter_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Changed(q) = action {
+                this.state.env_filter = q.clone();
                 cx.notify();
             }
         })
@@ -490,6 +517,14 @@ impl HermesAppView {
             mcp_name_input,
             mcp_target_input,
             mcp_args_input,
+            cfg_fallback_input,
+            env_key_input,
+            env_val_input,
+            env_filter_input,
+            ep_name_input,
+            ep_url_input,
+            ep_model_input,
+            ep_key_input,
             terminal_focus,
             pty: NativePtyManager::new(),
             webview: None,
@@ -979,6 +1014,42 @@ impl HermesAppView {
             }
             GatewayUiUpdate::BotStatusNotice(msg) => {
                 self.state.bot_status_msg = Some(msg);
+            }
+            GatewayUiUpdate::ConfigAndRoutingData {
+                config,
+                delegation,
+                notice,
+            } => {
+                if let Some(c) = config {
+                    self.state.config_data = Some(c);
+                }
+                if let Some(d) = delegation {
+                    self.state.delegation_routing = Some(d);
+                }
+                if let Some(n) = notice {
+                    self.state.settings_notice = Some(n);
+                }
+            }
+            GatewayUiUpdate::EnvAndEndpointsData {
+                env_vars,
+                endpoints,
+                notice,
+            } => {
+                if let Some(e) = env_vars {
+                    self.state.env_vars_data = Some(e);
+                }
+                if let Some(ep) = endpoints {
+                    self.state.custom_endpoints_data = Some(ep);
+                }
+                if let Some(n) = notice {
+                    self.state.settings_notice = Some(n);
+                }
+            }
+            GatewayUiUpdate::CustomEndpointValidation(msg) => {
+                self.state.custom_endpoint_probe = Some(msg);
+            }
+            GatewayUiUpdate::BackupTransferNotice(msg) => {
+                self.state.backup_notice = Some(msg);
             }
             GatewayUiUpdate::GroupsCaps(caps) => {
                 self.state.groups_caps = Some(caps);

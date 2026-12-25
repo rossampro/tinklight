@@ -135,6 +135,9 @@ pub enum SettingsTab {
     #[default]
     General,
     LocalModels,
+    ConfigRouting,
+    EnvEndpoints,
+    BackupImport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -765,6 +768,13 @@ pub struct AppState {
     pub vault_data: Option<Value>,
     pub prompt_history_remote: Vec<String>,
     pub settings_notice: Option<String>,
+    pub config_data: Option<Value>,
+    pub delegation_routing: Option<Value>,
+    pub env_vars_data: Option<Value>,
+    pub custom_endpoints_data: Option<Value>,
+    pub custom_endpoint_probe: Option<String>,
+    pub backup_notice: Option<String>,
+    pub env_filter: String,
     pub provider_slug_pick: String,
     pub account_free_tier: Option<Value>,
     pub account_billing: Option<Value>,
@@ -914,6 +924,13 @@ impl AppState {
             vault_data: None,
             prompt_history_remote: Vec::new(),
             settings_notice: None,
+            config_data: None,
+            delegation_routing: None,
+            env_vars_data: None,
+            custom_endpoints_data: None,
+            custom_endpoint_probe: None,
+            backup_notice: None,
+            env_filter: String::new(),
             provider_slug_pick: "openrouter".to_string(),
             account_free_tier: None,
             account_billing: None,

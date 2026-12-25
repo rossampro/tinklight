@@ -135,6 +135,17 @@ impl GatewayHttpClient {
         self.request_json(endpoint, profile, Method::DELETE, path, None)
             .await
     }
+
+    pub async fn delete_json_body(
+        &self,
+        endpoint: &GatewayEndpoint,
+        profile: Option<&str>,
+        path: &str,
+        body: Value,
+    ) -> Result<Value, GatewayHttpError> {
+        self.request_json(endpoint, profile, Method::DELETE, path, Some(body))
+            .await
+    }
 }
 
 #[cfg(test)]
