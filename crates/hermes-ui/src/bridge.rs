@@ -656,6 +656,61 @@ pub enum AppCommand {
         profile: String,
         id: String,
     },
+    // Wave 3: Remote FS, Routines Blueprints, Kanban Multi-Board & Task Editor,
+    // Ops Diagnostics, Backup Restore
+    ListRemoteFs {
+        profile: String,
+        path: String,
+    },
+    ReadRemoteFile {
+        profile: String,
+        path: String,
+    },
+    WriteRemoteFile {
+        profile: String,
+        path: String,
+        content: String,
+    },
+    CreateRemoteFsEntry {
+        profile: String,
+        path: String,
+        is_dir: bool,
+    },
+    DeleteRemoteFsEntry {
+        profile: String,
+        path: String,
+    },
+    FetchCronBlueprints {
+        profile: String,
+    },
+    FetchKanbanBoards,
+    CreateKanbanBoard {
+        name: String,
+    },
+    UpdateKanbanTask {
+        board: String,
+        task_id: String,
+        title: String,
+        description: String,
+        assignee: Option<String>,
+        status: String,
+    },
+    RunOpsDoctor {
+        profile: String,
+    },
+    RunSecurityAudit {
+        profile: String,
+    },
+    GenerateDebugShare {
+        profile: String,
+    },
+    FetchBackupArchives {
+        profile: String,
+    },
+    RestoreProfileBackup {
+        profile: String,
+        archive: String,
+    },
     OpenCanonicalBotChat {
         profile: String,
     },
@@ -1041,5 +1096,25 @@ pub enum GatewayUiUpdate {
         content: String,
     },
     MemoryNotice(String),
+    // Wave 3 updates
+    RemoteFsList {
+        path: String,
+        entries: Vec<Value>,
+        error: Option<String>,
+    },
+    RemoteFileContent {
+        path: String,
+        content: Option<String>,
+        error: Option<String>,
+    },
+    RemoteFsNotice(String),
+    CronBlueprints(Vec<Value>),
+    KanbanBoards(Vec<Value>),
+    OpsDiagnosticResult {
+        kind: String,
+        output: String,
+        ok: bool,
+    },
+    BackupArchives(Vec<Value>),
     FocusQuickEntry,
 }

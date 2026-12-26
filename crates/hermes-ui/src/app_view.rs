@@ -96,6 +96,19 @@ pub struct HermesAppView {
     pub oauth_code_input: Entity<TextInput>,
     pub session_picker_input: Entity<TextInput>,
     pub learning_node_input: Entity<TextInput>,
+    // Wave 3 inputs
+    pub git_branch_input: Entity<TextInput>,
+    pub git_pr_title_input: Entity<TextInput>,
+    pub fs_new_name_input: Entity<TextInput>,
+    pub fs_edit_input: Entity<TextInput>,
+    pub kanban_board_input: Entity<TextInput>,
+    pub kanban_edit_title_input: Entity<TextInput>,
+    pub kanban_edit_desc_input: Entity<TextInput>,
+    pub cfg_aux_vision_input: Entity<TextInput>,
+    pub cfg_aux_compression_input: Entity<TextInput>,
+    pub cfg_moa_aggregator_input: Entity<TextInput>,
+    pub cfg_route_name_input: Entity<TextInput>,
+    pub cfg_route_model_input: Entity<TextInput>,
     pub terminal_focus: FocusHandle,
     pub pty: NativePtyManager,
     pub audio_recorder: Option<hermes_host::NativeAudioRecorder>,
@@ -214,6 +227,30 @@ impl HermesAppView {
             cx.new(|cx| TextInput::new(cx, "Search all chats…", false, false));
         let learning_node_input =
             cx.new(|cx| TextInput::new(cx, "Edit learning node content…", true, false));
+        let git_branch_input =
+            cx.new(|cx| TextInput::new(cx, "Branch name…", false, false));
+        let git_pr_title_input =
+            cx.new(|cx| TextInput::new(cx, "Pull request title…", false, false));
+        let fs_new_name_input =
+            cx.new(|cx| TextInput::new(cx, "New file or folder name…", false, false));
+        let fs_edit_input =
+            cx.new(|cx| TextInput::new(cx, "Edit file content…", true, false));
+        let kanban_board_input =
+            cx.new(|cx| TextInput::new(cx, "New board name…", false, false));
+        let kanban_edit_title_input =
+            cx.new(|cx| TextInput::new(cx, "Task title…", false, false));
+        let kanban_edit_desc_input =
+            cx.new(|cx| TextInput::new(cx, "Task description…", true, false));
+        let cfg_aux_vision_input =
+            cx.new(|cx| TextInput::new(cx, "Vision model (e.g. gpt-4o-mini)", false, false));
+        let cfg_aux_compression_input =
+            cx.new(|cx| TextInput::new(cx, "Compression model…", false, false));
+        let cfg_moa_aggregator_input =
+            cx.new(|cx| TextInput::new(cx, "MoA aggregator model…", false, false));
+        let cfg_route_name_input =
+            cx.new(|cx| TextInput::new(cx, "Route alias (e.g. fast)", false, false));
+        let cfg_route_model_input =
+            cx.new(|cx| TextInput::new(cx, "Target model id…", false, false));
         cx.subscribe(&session_picker_input, |this, _, action: &TextInputAction, cx| {
             match action {
                 TextInputAction::Escape => {
@@ -755,6 +792,18 @@ impl HermesAppView {
             oauth_code_input,
             session_picker_input,
             learning_node_input,
+            git_branch_input,
+            git_pr_title_input,
+            fs_new_name_input,
+            fs_edit_input,
+            kanban_board_input,
+            kanban_edit_title_input,
+            kanban_edit_desc_input,
+            cfg_aux_vision_input,
+            cfg_aux_compression_input,
+            cfg_moa_aggregator_input,
+            cfg_route_name_input,
+            cfg_route_model_input,
             terminal_focus,
             pty: NativePtyManager::new(),
             audio_recorder: None,
@@ -1177,6 +1226,42 @@ impl HermesAppView {
             }
             GatewayUiUpdate::MemoryNotice(msg) => {
                 self.state.memory_notice = Some(msg);
+            }
+            GatewayUiUpdate::RemoteFsList {
+                path,
+                entries,
+                error,
+            } => {
+                self.state.fs_remote_path = path;
+                self.state.fs_remote_entries = entries;
+                self.state.fs_notice = error;
+            }
+            GatewayUiUpdate::RemoteFileContent {
+                path,
+                content,
+                error,
+            } => {
+                self.state.preview_file_path = Some(std::path::PathBuf::from(&path));
+                self.state.preview_file_text = content.or(error);
+                self.state.fs_editing_file = false;
+            }
+            GatewayUiUpdate::RemoteFsNotice(msg) => {
+                self.state.fs_notice = Some(msg);
+            }
+            GatewayUiUpdate::CronBlueprints(list) => {
+                self.state.cron_blueprints = list;
+            }
+            GatewayUiUpdate::KanbanBoards(boards) => {
+                self.state.kanban_boards = boards;
+            }
+            GatewayUiUpdate::OpsDiagnosticResult { kind, output, ok } => {
+                self.state.ops_diag_kind = Some(kind);
+                self.state.ops_diag_output = Some(output);
+                self.state.ops_diag_ok = ok;
+                self.state.ops_diag_running = false;
+            }
+            GatewayUiUpdate::BackupArchives(archives) => {
+                self.state.backup_archives = archives;
             }
             GatewayUiUpdate::PromptSteerDisabled {
                 profile,
@@ -1997,12 +2082,16 @@ impl HermesAppView {
                 let _ = self.cmd_tx.send(AppCommand::FetchGroups);
             }
             ActivePage::Board => {
+                let _ = self.cmd_tx.send(AppCommand::FetchKanbanBoards);
                 let _ = self.cmd_tx.send(AppCommand::FetchKanban {
                     board: self.state.kanban_slug.clone(),
                 });
             }
             ActivePage::Routines => {
                 let _ = self.cmd_tx.send(AppCommand::FetchCron);
+                let _ = self.cmd_tx.send(AppCommand::FetchCronBlueprints {
+                    profile: self.state.active_profile.clone(),
+                });
                 let _ = self.cmd_tx.send(AppCommand::FetchCronDeliveryTargets {
                     profile: self.state.active_profile.clone(),
                 });
@@ -2042,6 +2131,10 @@ impl HermesAppView {
                 });
                 if self.state.settings_tab == crate::state::SettingsTab::LocalModels {
                     let _ = self.cmd_tx.send(AppCommand::FetchLocalModels {
+                        profile: self.state.active_profile.clone(),
+                    });
+                } else if self.state.settings_tab == crate::state::SettingsTab::BackupImport {
+                    let _ = self.cmd_tx.send(AppCommand::FetchBackupArchives {
                         profile: self.state.active_profile.clone(),
                     });
                 }
@@ -2392,6 +2485,166 @@ impl HermesAppView {
             let _ = this.update(cx, |view, cx| {
                 view.state.git_status_msg = res.err();
                 view.refresh_git_review(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_checkout_branch(&mut self, branch: String, create: bool, cx: &mut Context<Self>) {
+        let Some(repo_root) = self
+            .state
+            .git_snapshot
+            .as_ref()
+            .map(|s| s.repo_root.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move { hermes_host::git_checkout_branch(&repo_root, &branch, create) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.state.git_status_msg = match res {
+                    Ok(_) => {
+                        view.state.git_branches_open = false;
+                        None
+                    }
+                    Err(e) => Some(e),
+                };
+                view.refresh_git_review(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_add_worktree(&mut self, branch: String, cx: &mut Context<Self>) {
+        let Some(repo_root) = self
+            .state
+            .git_snapshot
+            .as_ref()
+            .map(|s| s.repo_root.clone())
+        else {
+            return;
+        };
+        let b = branch.trim().to_string();
+        if b.is_empty() {
+            return;
+        }
+        let repo_name = repo_root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("repo");
+        let safe_branch: String = b
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .collect();
+        let wt_path = repo_root
+            .parent()
+            .unwrap_or(&repo_root)
+            .join(format!("{repo_name}-{safe_branch}"))
+            .display()
+            .to_string();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let wt_str = wt_path.clone();
+            let res = bg
+                .spawn(async move { hermes_host::git_worktree_add(&repo_root, &wt_str, &b) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.state.git_status_msg = match res {
+                    Ok(_) => Some(format!("Added worktree at {wt_path}")),
+                    Err(e) => Some(e),
+                };
+                view.refresh_git_review(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_remove_worktree(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(repo_root) = self
+            .state
+            .git_snapshot
+            .as_ref()
+            .map(|s| s.repo_root.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move { hermes_host::git_worktree_remove(&repo_root, &path) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.state.git_status_msg = match res {
+                    Ok(_) => Some("Worktree removed.".to_string()),
+                    Err(e) => Some(e),
+                };
+                view.refresh_git_review(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_git_prs(&mut self, cx: &mut Context<Self>) {
+        let Some(repo_root) = self
+            .state
+            .git_snapshot
+            .as_ref()
+            .map(|s| s.repo_root.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move { hermes_host::git_list_prs(&repo_root) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match res {
+                    Ok(prs) => {
+                        view.state.git_prs = prs;
+                        view.state.git_pr_error = None;
+                    }
+                    Err(e) => {
+                        view.state.git_pr_error = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn create_git_pr(&mut self, title: String, cx: &mut Context<Self>) {
+        let Some(repo_root) = self
+            .state
+            .git_snapshot
+            .as_ref()
+            .map(|s| s.repo_root.clone())
+        else {
+            return;
+        };
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg
+                .spawn(async move { hermes_host::git_create_pr(&repo_root, &title, "") })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match res {
+                    Ok(msg) => {
+                        view.state.git_status_msg = Some(format!("PR created: {}", msg.trim()));
+                        view.refresh_git_prs(cx);
+                    }
+                    Err(e) => {
+                        view.state.git_pr_error = Some(e);
+                    }
+                }
                 cx.notify();
             });
         })

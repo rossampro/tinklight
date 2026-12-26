@@ -1701,6 +1701,143 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     fetch_kanban(&http, &ep_slot, &tx, &board).await;
                 });
             }
+            AppCommand::FetchCronBlueprints { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let mut list = Vec::new();
+                    if let Some(ep) = ep_slot.lock().await.clone()
+                        && let Ok(val) = http
+                            .get_json(&ep, Some(&profile), "/api/cron/blueprints")
+                            .await
+                    {
+                        list = val
+                            .as_array()
+                            .or_else(|| val.get("blueprints").and_then(Value::as_array))
+                            .cloned()
+                            .unwrap_or_default();
+                    }
+                    if list.is_empty() {
+                        list = vec![
+                            json!({
+                                "name": "Daily Brief",
+                                "schedule": "0 9 * * *",
+                                "prompt": "Summarize today's priorities, open tasks, and any overnight updates."
+                            }),
+                            json!({
+                                "name": "Weekly Review",
+                                "schedule": "0 16 * * 5",
+                                "prompt": "Review completed work from this week, highlight blockers, and draft next week's plan."
+                            }),
+                            json!({
+                                "name": "Repo Health Check",
+                                "schedule": "0 8 * * 1-5",
+                                "prompt": "Check git status, pending reviews, and failing checks; report anything needing attention."
+                            }),
+                            json!({
+                                "name": "Inbox Triage",
+                                "schedule": "*/60 * * * *",
+                                "prompt": "Scan unread messages/inbox items and flag anything urgent or waiting on a reply."
+                            }),
+                        ];
+                    }
+                    let _ = tx.send(GatewayUiUpdate::CronBlueprints(list));
+                });
+            }
+            AppCommand::FetchKanbanBoards => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    if let Ok(val) = http
+                        .get_json(&ep, Some("default"), "/api/plugins/kanban/boards")
+                        .await
+                    {
+                        let boards = val
+                            .as_array()
+                            .or_else(|| val.get("boards").and_then(Value::as_array))
+                            .cloned()
+                            .unwrap_or_default();
+                        let _ = tx.send(GatewayUiUpdate::KanbanBoards(boards));
+                    }
+                });
+            }
+            AppCommand::CreateKanbanBoard { name } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let slug = name
+                        .trim()
+                        .to_ascii_lowercase()
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                        .collect::<String>();
+                    if let Err(e) = http
+                        .post_json(
+                            &ep,
+                            Some("default"),
+                            "/api/plugins/kanban/boards",
+                            json!({ "name": name.trim(), "slug": slug }),
+                        )
+                        .await
+                    {
+                        log_line("WARN", &format!("kanban board create failed: {e}"));
+                    }
+                    if let Ok(val) = http
+                        .get_json(&ep, Some("default"), "/api/plugins/kanban/boards")
+                        .await
+                    {
+                        let boards = val
+                            .as_array()
+                            .or_else(|| val.get("boards").and_then(Value::as_array))
+                            .cloned()
+                            .unwrap_or_default();
+                        let _ = tx.send(GatewayUiUpdate::KanbanBoards(boards));
+                    }
+                    fetch_kanban(&http, &ep_slot, &tx, &slug).await;
+                });
+            }
+            AppCommand::UpdateKanbanTask {
+                board,
+                task_id,
+                title,
+                description,
+                assignee,
+                status,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let enc_task = encode_uri_component(&task_id);
+                        let path =
+                            kanban_path(&format!("/api/plugins/kanban/tasks/{enc_task}"), &board);
+                        let mut body = serde_json::Map::new();
+                        body.insert("title".to_string(), Value::String(title));
+                        body.insert("description".to_string(), Value::String(description));
+                        body.insert("status".to_string(), Value::String(status));
+                        if let Some(a) = assignee.filter(|s| !s.trim().is_empty()) {
+                            body.insert("assignee".to_string(), Value::String(a));
+                        }
+                        if let Err(e) = http
+                            .patch_json(&ep, Some("default"), &path, Value::Object(body))
+                            .await
+                        {
+                            log_line("WARN", &format!("kanban update failed: {e}"));
+                        }
+                    }
+                    fetch_kanban(&http, &ep_slot, &tx, &board).await;
+                });
+            }
             AppCommand::FetchSkillsHub { profile } => {
                 let http = http_client.clone();
                 let ep_slot = active_endpoint.clone();

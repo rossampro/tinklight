@@ -193,6 +193,154 @@ pub fn render_voice_tab(
                         .flex()
                         .flex_row()
                         .flex_wrap()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child("STT provider:"),
+                        )
+                        .children(["openai", "local", "groq", "deepgram"].into_iter().map(|sp| {
+                            let active = stt_prov.eq_ignore_ascii_case(sp);
+                            let prof_sp = profile.clone();
+                            div()
+                                .id(SharedString::from(format!("voice-stt-{sp}")))
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(if active {
+                                    p.surface_brand_selected
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(if active {
+                                    p.text_brand
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::UpdateConfigPatch {
+                                        profile: prof_sp.clone(),
+                                        patch: serde_json::json!({ "stt": { "provider": sp } }),
+                                    });
+                                    let _ = this.cmd_tx.send(AppCommand::FetchVoiceStatus {
+                                        profile: prof_sp.clone(),
+                                    });
+                                }))
+                                .child(sp)
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child("TTS provider:"),
+                        )
+                        .children(["openai", "elevenlabs", "edge"].into_iter().map(|tp| {
+                            let active = tts_prov.eq_ignore_ascii_case(tp);
+                            let prof_tp = profile.clone();
+                            div()
+                                .id(SharedString::from(format!("voice-tts-{tp}")))
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(if active {
+                                    p.surface_brand_selected
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(if active {
+                                    p.text_brand
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::UpdateConfigPatch {
+                                        profile: prof_tp.clone(),
+                                        patch: serde_json::json!({ "tts": { "provider": tp } }),
+                                    });
+                                    let _ = this.cmd_tx.send(AppCommand::FetchVoiceStatus {
+                                        profile: prof_tp.clone(),
+                                    });
+                                }))
+                                .child(tp)
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child("TTS voice:"),
+                        )
+                        .children(
+                            ["alloy", "ash", "coral", "nova", "onyx", "sage", "shimmer"]
+                                .into_iter()
+                                .map(|vc| {
+                                    let cur_voice = view
+                                        .state
+                                        .voice_config
+                                        .as_ref()
+                                        .and_then(|v| v.get("tts"))
+                                        .and_then(|t| t.get("voice"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
+                                    let active = cur_voice.eq_ignore_ascii_case(vc);
+                                    let prof_vc = profile.clone();
+                                    div()
+                                        .id(SharedString::from(format!("voice-vc-{vc}")))
+                                        .cursor_pointer()
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(if active {
+                                            p.surface_brand_selected
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(if active {
+                                            p.text_brand
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _win, _cx| {
+                                            let _ =
+                                                this.cmd_tx.send(AppCommand::UpdateConfigPatch {
+                                                    profile: prof_vc.clone(),
+                                                    patch: serde_json::json!({ "tts": { "voice": vc } }),
+                                                });
+                                            let _ = this.cmd_tx.send(AppCommand::FetchVoiceStatus {
+                                                profile: prof_vc.clone(),
+                                            });
+                                        }))
+                                        .child(vc)
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
                         .gap(px(8.0))
                         .child(
                             div()

@@ -1103,6 +1103,108 @@ pub fn render_board_page(
         })
         .unwrap_or_default();
 
+    let board_bar = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .id("kb-board-default")
+                .cursor_pointer()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(4.0))
+                .bg(to_hsla(if slug.is_empty() {
+                    p.surface_brand_selected
+                } else {
+                    p.surface_keycap
+                }))
+                .text_size(px(11.0))
+                .text_color(to_hsla(if slug.is_empty() {
+                    p.text_brand
+                } else {
+                    p.text_secondary
+                }))
+                .on_click(cx.listener(|this, _, _win, cx| {
+                    this.state.kanban_slug.clear();
+                    let _ = this.cmd_tx.send(AppCommand::FetchKanban {
+                        board: String::new(),
+                    });
+                    cx.notify();
+                }))
+                .child("Default"),
+        )
+        .children(view.state.kanban_boards.iter().enumerate().map(|(bi, b)| {
+            let b_slug = b
+                .get("slug")
+                .or_else(|| b.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let b_name = b
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(&b_slug)
+                .to_string();
+            let active = !b_slug.is_empty() && slug == b_slug;
+            div()
+                .id(SharedString::from(format!("kb-board-{bi}")))
+                .cursor_pointer()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(4.0))
+                .bg(to_hsla(if active {
+                    p.surface_brand_selected
+                } else {
+                    p.surface_keycap
+                }))
+                .text_size(px(11.0))
+                .text_color(to_hsla(if active {
+                    p.text_brand
+                } else {
+                    p.text_secondary
+                }))
+                .on_click(cx.listener(move |this, _, _win, cx| {
+                    this.state.kanban_slug = b_slug.clone();
+                    let _ = this.cmd_tx.send(AppCommand::FetchKanban {
+                        board: b_slug.clone(),
+                    });
+                    cx.notify();
+                }))
+                .child(b_name)
+        }))
+        .child(div().w(px(160.0)).child(input_field(
+            "kb-new-board",
+            &view.kanban_board_input,
+            window,
+            p,
+            false,
+            cx,
+        )))
+        .child(
+            div()
+                .id("kb-add-board")
+                .cursor_pointer()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .bg(to_hsla(p.surface_keycap))
+                .text_size(px(11.0))
+                .text_color(to_hsla(p.text_secondary))
+                .on_click(cx.listener(|this, _, _win, cx| {
+                    let name = this.kanban_board_input.read(cx).text.trim().to_string();
+                    if name.is_empty() {
+                        return;
+                    }
+                    this.kanban_board_input.update(cx, |i, cx| i.clear(cx));
+                    let _ = this.cmd_tx.send(AppCommand::CreateKanbanBoard { name });
+                    cx.notify();
+                }))
+                .child("+ Board"),
+        );
+
     let assignee_pills = div()
         .flex()
         .flex_row()
@@ -1199,6 +1301,11 @@ pub fn render_board_page(
                 .and_then(Value::as_str)
                 .unwrap_or("(untitled)")
                 .to_string();
+            let desc = task
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let assignee = task
                 .get("assignee")
                 .and_then(Value::as_str)
@@ -1208,7 +1315,12 @@ pub fn render_board_page(
             let next_lane = KANBAN_LANES.get(lane_idx + 1).map(|l| l.0);
             let tid_l = tid.clone();
             let tid_r = tid.clone();
+            let tid_e = tid.clone();
             let tid_d = tid.clone();
+            let title_e = title.clone();
+            let desc_e = desc.clone();
+            let asg_e = assignee.clone();
+            let lane_e = lane_key.to_string();
             let sl_l = slug.clone();
             let sl_r = slug.clone();
             let sl_d = slug.clone();
@@ -1295,18 +1407,55 @@ pub fn render_board_page(
                                 )
                                 .child(
                                     div()
-                                        .id(SharedString::from(format!("kb-del-{tid}")))
-                                        .cursor_pointer()
-                                        .text_size(px(11.0))
-                                        .text_color(to_hsla(p.text_quaternary))
-                                        .on_click(cx.listener(move |this, _, _win, cx| {
-                                            let _ = this.cmd_tx.send(AppCommand::DeleteKanbanTask {
-                                                board: sl_d.clone(),
-                                                task_id: tid_d.clone(),
-                                            });
-                                            cx.notify();
-                                        }))
-                                        .child("×"),
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("kb-edit-{tid}")))
+                                                .cursor_pointer()
+                                                .text_size(px(10.0))
+                                                .text_color(to_hsla(p.text_brand))
+                                                .on_click(cx.listener(move |this, _, win, cx| {
+                                                    this.kanban_edit_title_input.update(cx, |i, cx| {
+                                                        i.set_text(title_e.clone(), cx)
+                                                    });
+                                                    this.kanban_edit_desc_input.update(cx, |i, cx| {
+                                                        i.set_text(desc_e.clone(), cx)
+                                                    });
+                                                    this.state.kanban_editing_task = Some((
+                                                        tid_e.clone(),
+                                                        lane_e.clone(),
+                                                        asg_e.clone(),
+                                                    ));
+                                                    let h = this
+                                                        .kanban_edit_title_input
+                                                        .read(cx)
+                                                        .focus_handle
+                                                        .clone();
+                                                    win.focus(&h, cx);
+                                                    cx.notify();
+                                                }))
+                                                .child("Edit"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("kb-del-{tid}")))
+                                                .cursor_pointer()
+                                                .text_size(px(11.0))
+                                                .text_color(to_hsla(p.text_quaternary))
+                                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                                    let _ = this.cmd_tx.send(
+                                                        AppCommand::DeleteKanbanTask {
+                                                            board: sl_d.clone(),
+                                                            task_id: tid_d.clone(),
+                                                        },
+                                                    );
+                                                    cx.notify();
+                                                }))
+                                                .child("×"),
+                                        ),
                                 ),
                         )
                     }),
@@ -1397,6 +1546,142 @@ pub fn render_board_page(
                         .child("Refresh"),
                 ),
         )
+        .child(board_bar)
+        .when_some(view.state.kanban_editing_task.clone(), |d, (etid, estatus, easg)| {
+            let sl_save = slug.clone();
+            let tid_save = etid.clone();
+            let st_save = estatus.clone();
+            let asg_save = easg.clone();
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .p(px(12.0))
+                    .rounded(px(8.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_brand))
+                    .child(
+                        div()
+                            .text_size(px(TYPE_META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(to_hsla(p.text_brand))
+                            .child(format!("Edit task ({etid})")),
+                    )
+                    .child(input_field(
+                        "kb-edit-title",
+                        &view.kanban_edit_title_input,
+                        window,
+                        p,
+                        false,
+                        cx,
+                    ))
+                    .child(input_field(
+                        "kb-edit-desc",
+                        &view.kanban_edit_desc_input,
+                        window,
+                        p,
+                        true,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(4.0))
+                            .children(KANBAN_LANES.iter().map(|(lk, ll)| {
+                                let active = estatus == *lk;
+                                let lk_s = (*lk).to_string();
+                                div()
+                                    .id(SharedString::from(format!("kb-est-{lk}")))
+                                    .cursor_pointer()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(if active {
+                                        p.surface_brand_selected
+                                    } else {
+                                        p.surface_keycap
+                                    }))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(if active {
+                                        p.text_brand
+                                    } else {
+                                        p.text_secondary
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        if let Some((_, ref mut st, _)) =
+                                            this.state.kanban_editing_task
+                                        {
+                                            *st = lk_s.clone();
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(*ll)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("kb-edit-save")
+                                    .cursor_pointer()
+                                    .px(px(12.0))
+                                    .py(px(5.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_brand))
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(p.text_on_brand))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        let title = this
+                                            .kanban_edit_title_input
+                                            .read(cx)
+                                            .text
+                                            .trim()
+                                            .to_string();
+                                        let description =
+                                            this.kanban_edit_desc_input.read(cx).text.clone();
+                                        if title.is_empty() {
+                                            return;
+                                        }
+                                        let _ = this.cmd_tx.send(AppCommand::UpdateKanbanTask {
+                                            board: sl_save.clone(),
+                                            task_id: tid_save.clone(),
+                                            title,
+                                            description,
+                                            assignee: (!asg_save.is_empty())
+                                                .then(|| asg_save.clone()),
+                                            status: st_save.clone(),
+                                        });
+                                        this.state.kanban_editing_task = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Save"),
+                            )
+                            .child(
+                                div()
+                                    .id("kb-edit-cancel")
+                                    .cursor_pointer()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        this.state.kanban_editing_task = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Cancel"),
+                            ),
+                    ),
+            )
+        })
         .child(assignee_pills)
         .child(cols_row)
 }

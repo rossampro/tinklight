@@ -18,11 +18,15 @@ pub use audio_win::{
 pub use credentials::{credential_target, delete_secret, load_secret, store_secret};
 pub use external::{ExternalUrlError, open_external_url, validate_external_url};
 pub use files::{is_safe_open_local_path, log_line, open_local_file, open_logs_dir, recent_logs};
-pub use fs_tree::{FsEntry, list_dir_children, read_text_preview};
+pub use fs_tree::{
+    FsEntry, create_dir, create_file, delete_entry, list_dir_children, read_text_preview,
+    rename_entry, write_text_file,
+};
 pub use git::{
-    GitChangedFile, GitReviewSnapshot, GitWorktree, git_commit, git_file_diff, git_push,
-    git_revert, git_root, git_stage, git_status, git_unstage, parse_porcelain_status,
-    parse_worktrees,
+    GitChangedFile, GitPullRequest, GitReviewSnapshot, GitWorktree, git_checkout_branch,
+    git_commit, git_create_pr, git_file_diff, git_list_prs, git_push, git_revert, git_root,
+    git_stage, git_status, git_unstage, git_worktree_add, git_worktree_remove, parse_gh_prs_json,
+    parse_porcelain_status, parse_worktrees,
 };
 pub use paths::{
     connections_path, desktop_state_dir, migrate_legacy_state, display_hermes_home, hermes_home, hermes_root,
@@ -36,7 +40,7 @@ pub use webview_win::{
 };
 pub use win32_os::{
     TraySignal, Win32TrayHost, apply_window_icon_from_ico, is_window_foreground, pick_ico_entry,
-    raise_window,
+    raise_window, set_launch_at_login,
 };
 pub use window_win32::apply_dwm_appearance;
 

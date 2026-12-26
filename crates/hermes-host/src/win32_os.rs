@@ -529,6 +529,52 @@ mod imp {
 
 pub use imp::{Win32TrayHost, apply_window_icon_from_ico, is_window_foreground, raise_window};
 
+/// Enable or disable launching Tinklight at OS login.
+pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        let mut cmd = std::process::Command::new("reg");
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        if enabled {
+            let val = format!("\"{}\"", exe.display());
+            cmd.args(["add", RUN_KEY, "/v", "Tinklight", "/t", "REG_SZ", "/d", &val, "/f"]);
+        } else {
+            cmd.args(["delete", RUN_KEY, "/v", "Tinklight", "/f"]);
+        }
+        let out = cmd.output().map_err(|e| format!("reg failed: {e}"))?;
+        if !out.status.success() && enabled {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                format!("reg exited {}", out.status)
+            } else {
+                stderr
+            });
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let home = dirs::home_dir().ok_or_else(|| "Could not locate home directory".to_string())?;
+        let dir = home.join(".config").join("autostart");
+        let desktop_file = dir.join("tinklight.desktop");
+        if enabled {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nName=Tinklight\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+                exe.display()
+            );
+            std::fs::write(&desktop_file, content).map_err(|e| e.to_string())?;
+        } else if desktop_file.exists() {
+            let _ = std::fs::remove_file(&desktop_file);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

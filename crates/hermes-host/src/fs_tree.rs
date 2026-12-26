@@ -76,6 +76,44 @@ pub fn read_text_preview(path: &Path, max_bytes: usize) -> Result<String, String
     Ok(text)
 }
 
+/// Create an empty file (fails if parent is missing or file already exists).
+pub fn create_file(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        return Err(format!("Already exists: {}", path.display()));
+    }
+    fs::File::create(path)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Create a directory (and missing parents).
+pub fn create_dir(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|e| e.to_string())
+}
+
+/// Rename a file or directory.
+pub fn rename_entry(from: &Path, to: &Path) -> Result<(), String> {
+    if to.exists() {
+        return Err(format!("Target already exists: {}", to.display()));
+    }
+    fs::rename(from, to).map_err(|e| e.to_string())
+}
+
+/// Delete a file or directory recursively.
+pub fn delete_entry(path: &Path) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        fs::remove_dir_all(path).map_err(|e| e.to_string())
+    } else {
+        fs::remove_file(path).map_err(|e| e.to_string())
+    }
+}
+
+/// Overwrite a text file with UTF-8 content.
+pub fn write_text_file(path: &Path, content: &str) -> Result<(), String> {
+    fs::write(path, content).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +134,27 @@ mod tests {
         let err = read_text_preview(&bin, 50).unwrap_err();
         assert!(err.contains("Binary"));
         let _ = fs::remove_file(&bin);
+    }
+
+    #[test]
+    fn fs_crud_create_rename_write_delete_roundtrip() {
+        let root = std::env::temp_dir().join(format!("hermes_fs_crud_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        create_dir(&root).unwrap();
+        let f1 = root.join("alpha.txt");
+        create_file(&f1).unwrap();
+        write_text_file(&f1, "hello world").unwrap();
+        assert_eq!(read_text_preview(&f1, 1024).unwrap(), "hello world");
+        let f2 = root.join("beta.txt");
+        rename_entry(&f1, &f2).unwrap();
+        assert!(!f1.exists());
+        assert!(f2.exists());
+        let sub = root.join("sub");
+        create_dir(&sub).unwrap();
+        assert!(sub.is_dir());
+        delete_entry(&sub).unwrap();
+        delete_entry(&f2).unwrap();
+        delete_entry(&root).unwrap();
+        assert!(!root.exists());
     }
 }

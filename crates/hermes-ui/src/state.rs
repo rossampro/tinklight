@@ -235,6 +235,10 @@ pub struct UiPreferences {
     pub pinned_sessions: Vec<String>,
     #[serde(default = "default_true")]
     pub show_thinking: bool,
+    #[serde(default)]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub launch_at_login: bool,
 }
 
 impl Default for UiPreferences {
@@ -255,6 +259,8 @@ impl Default for UiPreferences {
             right_width: None,
             pinned_sessions: Vec::new(),
             show_thinking: true,
+            minimize_to_tray: false,
+            launch_at_login: false,
         }
     }
 }
@@ -1343,6 +1349,26 @@ pub struct AppState {
     pub learning_graph: Option<Value>,
     pub selected_learning_node: Option<(String, String, String)>,
     pub memory_notice: Option<String>,
+    // Wave 3: Git drawers/PRs, Files CRUD/remote FS, Blueprints, Kanban editor, Diagnostics, Backups
+    pub git_branches_open: bool,
+    pub git_worktrees_open: bool,
+    pub git_prs_open: bool,
+    pub git_prs: Vec<hermes_host::GitPullRequest>,
+    pub git_pr_error: Option<String>,
+    pub fs_remote_mode: bool,
+    pub fs_remote_path: String,
+    pub fs_remote_entries: Vec<Value>,
+    pub fs_notice: Option<String>,
+    pub fs_editing_file: bool,
+    pub fs_confirm_delete: Option<PathBuf>,
+    pub cron_blueprints: Vec<Value>,
+    pub kanban_editing_task: Option<(String, String, String)>,
+    pub ops_diag_kind: Option<String>,
+    pub ops_diag_output: Option<String>,
+    pub ops_diag_ok: bool,
+    pub ops_diag_running: bool,
+    pub backup_archives: Vec<Value>,
+    pub backup_confirm_restore: Option<String>,
 }
 
 impl Default for AppState {
@@ -1564,6 +1590,25 @@ impl AppState {
             learning_graph: None,
             selected_learning_node: None,
             memory_notice: None,
+            git_branches_open: false,
+            git_worktrees_open: false,
+            git_prs_open: false,
+            git_prs: Vec::new(),
+            git_pr_error: None,
+            fs_remote_mode: false,
+            fs_remote_path: ".".to_string(),
+            fs_remote_entries: Vec::new(),
+            fs_notice: None,
+            fs_editing_file: false,
+            fs_confirm_delete: None,
+            cron_blueprints: Vec::new(),
+            kanban_editing_task: None,
+            ops_diag_kind: None,
+            ops_diag_output: None,
+            ops_diag_ok: true,
+            ops_diag_running: false,
+            backup_archives: Vec::new(),
+            backup_confirm_restore: None,
         };
         st.rebuild_fs_entries();
         st.refresh_saved_token_flags();

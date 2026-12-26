@@ -678,6 +678,125 @@ fn render_settings(
                         }),
                 ),
         )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .child("Minimize to tray"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child("Keep Tinklight running in the system tray when closed."),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("set-tray-toggle")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(if view.state.prefs.minimize_to_tray {
+                            p.surface_brand
+                        } else {
+                            p.surface_keycap
+                        }))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(if view.state.prefs.minimize_to_tray {
+                            p.text_on_brand
+                        } else {
+                            p.text_secondary
+                        }))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.state.prefs.minimize_to_tray =
+                                !this.state.prefs.minimize_to_tray;
+                            this.state.prefs.save();
+                            cx.notify();
+                        }))
+                        .child(if view.state.prefs.minimize_to_tray {
+                            "On"
+                        } else {
+                            "Off"
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .child("Launch at login"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child("Start Tinklight automatically when you sign in."),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("set-autostart-toggle")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(if view.state.prefs.launch_at_login {
+                            p.surface_brand
+                        } else {
+                            p.surface_keycap
+                        }))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(if view.state.prefs.launch_at_login {
+                            p.text_on_brand
+                        } else {
+                            p.text_secondary
+                        }))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            let next = !this.state.prefs.launch_at_login;
+                            if let Err(e) = hermes_host::set_launch_at_login(next) {
+                                this.state.settings_notice =
+                                    Some(format!("Autostart update failed: {e}"));
+                            } else {
+                                this.state.prefs.launch_at_login = next;
+                                this.state.prefs.save();
+                            }
+                            cx.notify();
+                        }))
+                        .child(if view.state.prefs.launch_at_login {
+                            "On"
+                        } else {
+                            "Off"
+                        }),
+                ),
+        )
         .child(render_account_card(view, p, cx))
         .child({
             let key_focused = view
@@ -2509,6 +2628,70 @@ fn render_routines(
                         }))
                 }),
         )
+        .when(!view.state.cron_blueprints.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child("Blueprints:"),
+                    )
+                    .children(
+                        view.state
+                            .cron_blueprints
+                            .iter()
+                            .enumerate()
+                            .map(|(bi, bp)| {
+                                let bname = bp
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Template")
+                                    .to_string();
+                                let bsched = bp
+                                    .get("schedule")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("0 9 * * *")
+                                    .to_string();
+                                let bprompt = bp
+                                    .get("prompt")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let label = bname.clone();
+                                div()
+                                    .id(SharedString::from(format!("cron-bp-{bi}")))
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(99.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_hairline))
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(cx.listener(move |this, _, win, cx| {
+                                        this.state.editing_cron = None;
+                                        this.cron_name_input
+                                            .update(cx, |i, cx| i.set_text(bname.clone(), cx));
+                                        this.cron_sched_input
+                                            .update(cx, |i, cx| i.set_text(bsched.clone(), cx));
+                                        this.cron_prompt_input
+                                            .update(cx, |i, cx| i.set_text(bprompt.clone(), cx));
+                                        let fh = this.cron_name_input.read(cx).focus_handle.clone();
+                                        win.focus(&fh, cx);
+                                        cx.notify();
+                                    }))
+                                    .child(label)
+                            }),
+                    ),
+            )
+        })
         .child(
             div()
                 .id("cron-refresh")

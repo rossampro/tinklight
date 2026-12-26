@@ -994,6 +994,9 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
     let prof_empty = profile.clone();
     let prof_dry = profile.clone();
     let prof_prune = profile.clone();
+    let prof_doc = profile.clone();
+    let prof_sec = profile.clone();
+    let prof_dbg = profile.clone();
 
     div()
         .flex()
@@ -1219,6 +1222,169 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                 .child("Prune 30d+"),
                         ),
                 ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Diagnostics & Security"),
+                        )
+                        .when(view.state.ops_diag_running, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .child("Running…"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("cc-diag-doctor")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    this.state.ops_diag_running = true;
+                                    let _ = this.cmd_tx.send(AppCommand::RunOpsDoctor {
+                                        profile: prof_doc.clone(),
+                                    });
+                                    cx.notify();
+                                }))
+                                .child("Run Doctor"),
+                        )
+                        .child(
+                            div()
+                                .id("cc-diag-sec")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    this.state.ops_diag_running = true;
+                                    let _ = this.cmd_tx.send(AppCommand::RunSecurityAudit {
+                                        profile: prof_sec.clone(),
+                                    });
+                                    cx.notify();
+                                }))
+                                .child("Security Audit"),
+                        )
+                        .child(
+                            div()
+                                .id("cc-diag-dbg")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    this.state.ops_diag_running = true;
+                                    let _ = this.cmd_tx.send(AppCommand::GenerateDebugShare {
+                                        profile: prof_dbg.clone(),
+                                    });
+                                    cx.notify();
+                                }))
+                                .child("Debug Bundle"),
+                        ),
+                )
+                .when_some(view.state.ops_diag_output.clone(), |d, out| {
+                    let kind = view
+                        .state
+                        .ops_diag_kind
+                        .clone()
+                        .unwrap_or_else(|| "Result".to_string());
+                    let copy_text = out.clone();
+                    let ok = view.state.ops_diag_ok;
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .p(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(p.code_bg))
+                            .border_1()
+                            .border_color(to_hsla(if ok {
+                                p.stroke_hairline
+                            } else {
+                                p.status_error
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(10.0))
+                                            .text_color(to_hsla(if ok {
+                                                p.text_brand
+                                            } else {
+                                                p.text_danger
+                                            }))
+                                            .child(kind),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("cc-diag-copy")
+                                            .cursor_pointer()
+                                            .text_size(px(10.0))
+                                            .text_color(to_hsla(p.text_secondary))
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(
+                                                    gpui::ClipboardItem::new_string(
+                                                        copy_text.clone(),
+                                                    ),
+                                                );
+                                            })
+                                            .child("Copy"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("cc-diag-out")
+                                    .max_h(px(180.0))
+                                    .overflow_y_scroll()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .child(out),
+                            ),
+                    )
+                }),
         )
         .child(
             div()

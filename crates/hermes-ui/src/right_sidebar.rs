@@ -134,7 +134,7 @@ pub fn render_right_sidebar(
     let body = match view.state.right_tab {
         RightPaneTab::Overview => crate::overview_pane::render_overview_tab(view, window, cx),
         RightPaneTab::Terminal => render_terminal_tab(view, window, cx),
-        RightPaneTab::Files => render_files_tab(view, cx),
+        RightPaneTab::Files => render_files_tab(view, window, cx),
         RightPaneTab::Review => render_review_tab(view, window, cx),
         RightPaneTab::Preview => render_preview_tab(view, window, cx),
         RightPaneTab::Screen => render_screen_tab(view, cx),
@@ -339,9 +339,15 @@ fn render_terminal_tab(
         .child(screen)
 }
 
-fn render_files_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gpui::Div {
+fn render_files_tab(
+    view: &HermesAppView,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Div {
     let p = &view.state.palette;
     let hover = to_hsla(p.surface_hover);
+    let remote = view.state.fs_remote_mode;
+    let profile = view.state.active_profile.clone();
 
     let mut tree = div()
         .id("files-tree-scroll")
@@ -353,103 +359,205 @@ fn render_files_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
         .track_scroll(&view.files_scroll)
         .py(px(4.0));
 
-    for (idx, entry) in view.state.fs_entries.iter().enumerate() {
-        let indent = 8.0 + (entry.depth as f32) * 14.0;
-        let path = entry.path.clone();
-        let is_dir = entry.is_dir;
-        let expanded = is_dir && view.state.fs_expanded.contains(&path);
-        let selected = view.state.preview_file_path.as_ref() == Some(&path);
-        tree = tree.child(
-            div()
-                .id(SharedString::from(format!("fs-{idx}")))
-                .cursor_pointer()
-                .flex_shrink_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .w_full()
-                .pl(px(indent))
-                .pr(px(10.0))
-                .py(px(3.0))
-                .bg(to_hsla(if selected {
-                    p.surface_brand_selected
-                } else {
-                    p.sidebar
-                }))
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |this, _, _win, cx| {
-                    if is_dir {
-                        if this.state.fs_expanded.contains(&path) {
-                            this.state.fs_expanded.remove(&path);
+    if remote {
+        if view.state.fs_remote_entries.is_empty() {
+            tree = tree.child(
+                div()
+                    .p(px(12.0))
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .child("No remote entries loaded. Click ↻ to fetch."),
+            );
+        } else {
+            for (idx, item) in view.state.fs_remote_entries.iter().enumerate() {
+                let name = item
+                    .get("name")
+                    .or_else(|| item.get("path"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("?")
+                    .to_string();
+                let entry_path = item
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        if view.state.fs_remote_path == "." || view.state.fs_remote_path.is_empty()
+                        {
+                            name.clone()
                         } else {
-                            this.state.fs_expanded.insert(path.clone());
+                            format!("{}/{}", view.state.fs_remote_path.trim_end_matches('/'), name)
                         }
-                        this.state.rebuild_fs_entries();
-                    } else {
-                        this.state.preview_file_path = Some(path.clone());
-                        this.state.preview_file_text =
-                            Some(match hermes_host::read_text_preview(&path, 256 * 1024) {
-                                Ok(t) => t,
-                                Err(e) => e,
-                            });
-                    }
-                    cx.notify();
-                }))
-                .child(
+                    });
+                let is_dir = item
+                    .get("is_dir")
+                    .and_then(serde_json::Value::as_bool)
+                    .or_else(|| item.get("type").and_then(|t| t.as_str()).map(|s| s == "dir" || s == "directory"))
+                    .unwrap_or(false);
+                let prof_c = profile.clone();
+                let path_c = entry_path.clone();
+                tree = tree.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(14.0))
+                        .id(SharedString::from(format!("rfs-{idx}")))
+                        .cursor_pointer()
                         .flex_shrink_0()
-                        .when(is_dir, |d| {
-                            d.child(render_icon(
-                                if expanded {
-                                    PortalIcon::ChevronDown
-                                } else {
-                                    PortalIcon::ChevronRight
-                                },
-                                10.0,
-                                p.text_quaternary,
-                            ))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(TYPE_META))
-                        .text_color(to_hsla(if is_dir {
-                            p.text_primary
-                        } else {
-                            p.text_secondary
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(3.0))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            if is_dir {
+                                let _ = this.cmd_tx.send(crate::bridge::AppCommand::ListRemoteFs {
+                                    profile: prof_c.clone(),
+                                    path: path_c.clone(),
+                                });
+                            } else {
+                                let _ =
+                                    this.cmd_tx.send(crate::bridge::AppCommand::ReadRemoteFile {
+                                        profile: prof_c.clone(),
+                                        path: path_c.clone(),
+                                    });
+                            }
+                            cx.notify();
                         }))
-                        .child(entry.name.clone()),
-                ),
-        );
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_quaternary))
+                                .child(if is_dir { "▸" } else { "·" }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(if is_dir {
+                                    p.text_primary
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .child(name),
+                        ),
+                );
+            }
+        }
+    } else {
+        for (idx, entry) in view.state.fs_entries.iter().enumerate() {
+            let indent = 8.0 + (entry.depth as f32) * 14.0;
+            let path = entry.path.clone();
+            let is_dir = entry.is_dir;
+            let expanded = is_dir && view.state.fs_expanded.contains(&path);
+            let selected = view.state.preview_file_path.as_ref() == Some(&path);
+            tree = tree.child(
+                div()
+                    .id(SharedString::from(format!("fs-{idx}")))
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .pl(px(indent))
+                    .pr(px(10.0))
+                    .py(px(3.0))
+                    .bg(to_hsla(if selected {
+                        p.surface_brand_selected
+                    } else {
+                        p.sidebar
+                    }))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        if is_dir {
+                            if this.state.fs_expanded.contains(&path) {
+                                this.state.fs_expanded.remove(&path);
+                            } else {
+                                this.state.fs_expanded.insert(path.clone());
+                            }
+                            this.state.rebuild_fs_entries();
+                        } else {
+                            this.state.fs_editing_file = false;
+                            this.state.fs_confirm_delete = None;
+                            this.state.preview_file_path = Some(path.clone());
+                            this.state.preview_file_text =
+                                Some(match hermes_host::read_text_preview(&path, 256 * 1024) {
+                                    Ok(t) => t,
+                                    Err(e) => e,
+                                });
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(14.0))
+                            .flex_shrink_0()
+                            .when(is_dir, |d| {
+                                d.child(render_icon(
+                                    if expanded {
+                                        PortalIcon::ChevronDown
+                                    } else {
+                                        PortalIcon::ChevronRight
+                                    },
+                                    10.0,
+                                    p.text_quaternary,
+                                ))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(if is_dir {
+                                p.text_primary
+                            } else {
+                                p.text_secondary
+                            }))
+                            .child(entry.name.clone()),
+                    ),
+            );
+        }
     }
 
+    let new_focused = view.fs_new_name_input.read(cx).focus_handle.is_focused(window);
+    let new_fh = view.fs_new_name_input.read(cx).focus_handle.clone();
+    let edit_focused = view.fs_edit_input.read(cx).focus_handle.is_focused(window);
+    let edit_fh = view.fs_edit_input.read(cx).focus_handle.clone();
+
     let preview_pane = view.state.preview_file_text.as_ref().map(|content| {
-        let name = view
-            .state
-            .preview_file_path
+        let cur_path = view.state.preview_file_path.clone();
+        let name = cur_path
             .as_ref()
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .unwrap_or("file")
             .to_string();
-        let path_copy = view
-            .state
-            .preview_file_path
+        let path_copy = cur_path
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
+        let path_save = cur_path.clone();
+        let path_ren = cur_path.clone();
+        let path_del = cur_path.clone();
+        let content_for_edit = content.clone();
+        let confirm_del = view.state.fs_confirm_delete.as_ref() == cur_path.as_ref()
+            && cur_path.is_some();
+        let editing = view.state.fs_editing_file;
+        let prof_save = profile.clone();
+        let prof_del = profile.clone();
+
         div()
             .flex()
             .flex_col()
             .w_full()
-            .h(px(260.0))
+            .h(px(270.0))
             .flex_shrink_0()
             .border_t_1()
             .border_color(to_hsla(p.stroke_divider))
@@ -460,6 +568,7 @@ fn render_files_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .gap(px(4.0))
                     .px(px(10.0))
                     .py(px(4.0))
                     .border_b_1()
@@ -474,29 +583,221 @@ fn render_files_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                             .text_color(to_hsla(p.text_secondary))
                             .child(name),
                     )
-                    .child(
-                        div()
-                            .id("file-copy-path")
-                            .cursor_pointer()
-                            .text_size(px(11.0))
-                            .text_color(to_hsla(p.text_brand))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    path_copy.clone(),
-                                ));
-                            })
-                            .child("Copy path"),
-                    ),
+                    .when(editing, |d| {
+                        d.child(
+                            div()
+                                .id("file-edit-save")
+                                .cursor_pointer()
+                                .px(px(5.0))
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    let new_text = this.fs_edit_input.read(cx).text.clone();
+                                    if let Some(ref pth) = path_save {
+                                        if this.state.fs_remote_mode {
+                                            let _ = this.cmd_tx.send(
+                                                crate::bridge::AppCommand::WriteRemoteFile {
+                                                    profile: prof_save.clone(),
+                                                    path: pth.display().to_string(),
+                                                    content: new_text.clone(),
+                                                },
+                                            );
+                                            this.state.preview_file_text = Some(new_text);
+                                        } else {
+                                            match hermes_host::write_text_file(pth, &new_text) {
+                                                Ok(()) => {
+                                                    this.state.preview_file_text = Some(new_text);
+                                                    this.state.fs_notice =
+                                                        Some("File saved.".to_string());
+                                                }
+                                                Err(e) => {
+                                                    this.state.fs_notice = Some(e);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    this.state.fs_editing_file = false;
+                                    cx.notify();
+                                }))
+                                .child("Save"),
+                        )
+                        .child(
+                            div()
+                                .id("file-edit-cancel")
+                                .cursor_pointer()
+                                .px(px(5.0))
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.fs_editing_file = false;
+                                    cx.notify();
+                                }))
+                                .child("Cancel"),
+                        )
+                    })
+                    .when(!editing, |d| {
+                        d.child(
+                            div()
+                                .id("file-edit-start")
+                                .cursor_pointer()
+                                .px(px(4.0))
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .on_click(cx.listener(move |this, _, win, cx| {
+                                    this.fs_edit_input
+                                        .update(cx, |i, cx| i.set_text(content_for_edit.clone(), cx));
+                                    this.state.fs_editing_file = true;
+                                    let h = this.fs_edit_input.read(cx).focus_handle.clone();
+                                    win.focus(&h, cx);
+                                    cx.notify();
+                                }))
+                                .child("Edit"),
+                        )
+                        .when(!remote, |d| {
+                            d.child(
+                                div()
+                                    .id("file-rename-btn")
+                                    .cursor_pointer()
+                                    .px(px(4.0))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        let new_name = this
+                                            .fs_new_name_input
+                                            .read(cx)
+                                            .text
+                                            .trim()
+                                            .to_string();
+                                        if new_name.is_empty() {
+                                            this.state.fs_notice = Some(
+                                                "Type target name in the input box above to rename."
+                                                    .to_string(),
+                                            );
+                                            cx.notify();
+                                            return;
+                                        }
+                                        if let Some(ref old_path) = path_ren {
+                                            let dest = old_path
+                                                .parent()
+                                                .unwrap_or(&this.state.workspace_root)
+                                                .join(&new_name);
+                                            match hermes_host::rename_entry(old_path, &dest) {
+                                                Ok(()) => {
+                                                    this.fs_new_name_input
+                                                        .update(cx, |i, cx| i.clear(cx));
+                                                    this.state.preview_file_path = Some(dest);
+                                                    this.state.fs_notice =
+                                                        Some(format!("Renamed to {new_name}"));
+                                                    this.state.rebuild_fs_entries();
+                                                }
+                                                Err(e) => {
+                                                    this.state.fs_notice = Some(e);
+                                                }
+                                            }
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("Rename"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("file-delete-btn")
+                                .cursor_pointer()
+                                .px(px(4.0))
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(if confirm_del {
+                                    p.text_danger
+                                } else {
+                                    p.text_tertiary
+                                }))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    let Some(ref pth) = path_del else {
+                                        return;
+                                    };
+                                    if !confirm_del {
+                                        this.state.fs_confirm_delete = Some(pth.clone());
+                                        cx.notify();
+                                        return;
+                                    }
+                                    if this.state.fs_remote_mode {
+                                        let _ = this.cmd_tx.send(
+                                            crate::bridge::AppCommand::DeleteRemoteFsEntry {
+                                                profile: prof_del.clone(),
+                                                path: pth.display().to_string(),
+                                            },
+                                        );
+                                        this.state.preview_file_path = None;
+                                        this.state.preview_file_text = None;
+                                    } else {
+                                        match hermes_host::delete_entry(pth) {
+                                            Ok(()) => {
+                                                this.state.preview_file_path = None;
+                                                this.state.preview_file_text = None;
+                                                this.state.fs_notice = Some("Deleted.".to_string());
+                                                this.state.rebuild_fs_entries();
+                                            }
+                                            Err(e) => {
+                                                this.state.fs_notice = Some(e);
+                                            }
+                                        }
+                                    }
+                                    this.state.fs_confirm_delete = None;
+                                    cx.notify();
+                                }))
+                                .child(if confirm_del { "Confirm?" } else { "Del" }),
+                        )
+                        .child(
+                            div()
+                                .id("file-copy-path")
+                                .cursor_pointer()
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        path_copy.clone(),
+                                    ));
+                                })
+                                .child("Copy"),
+                        )
+                    }),
             )
-            .child(
+            .child(if editing {
+                div()
+                    .id("file-edit-box")
+                    .cursor_text()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p(px(8.0))
+                    .track_focus(&edit_fh)
+                    .on_click(cx.listener(|this, _, win, cx| {
+                        let h = this.fs_edit_input.read(cx).focus_handle.clone();
+                        win.focus(&h, cx);
+                    }))
+                    .on_key_down(cx.listener(|this, ev, win, cx| {
+                        this.fs_edit_input
+                            .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                    }))
+                    .child(crate::primitives::TextInput::interactive_box(
+                        &view.fs_edit_input,
+                        p,
+                        edit_focused,
+                        cx,
+                    ))
+            } else {
                 div()
                     .id("file-preview-scroll")
                     .flex_1()
                     .overflow_y_scroll()
                     .p(px(8.0))
-                    .child(render_highlighted_code(content, p)),
-            )
+                    .child(render_highlighted_code(content, p))
+            })
     });
+
+    let prof_tog = profile.clone();
+    let prof_ref = profile.clone();
+    let prof_mkf = profile.clone();
+    let prof_mkd = profile.clone();
 
     div()
         .flex()
@@ -510,7 +811,7 @@ fn render_files_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(6.0))
+                .gap(px(5.0))
                 .px(px(10.0))
                 .py(px(6.0))
                 .border_b_1()
@@ -523,43 +824,237 @@ fn render_files_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                         .font_family(FONT_MONO)
                         .text_size(px(11.0))
                         .text_color(to_hsla(p.text_tertiary))
-                        .child(view.state.workspace_root.display().to_string()),
+                        .child(if remote {
+                            view.state.fs_remote_path.clone()
+                        } else {
+                            view.state.workspace_root.display().to_string()
+                        }),
                 )
                 .child(
                     div()
-                        .id("files-open-folder")
-                        .cursor_pointer()
-                        .flex_shrink_0()
-                        .px(px(7.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(11.0))
-                        .text_color(to_hsla(p.text_secondary))
-                        .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(|this, _, _win, cx| {
-                            this.prompt_workspace_folder(cx);
-                        }))
-                        .child("Open"),
-                )
-                .child(
-                    div()
-                        .id("files-refresh")
+                        .id("files-mode-toggle")
                         .cursor_pointer()
                         .flex_shrink_0()
                         .px(px(6.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
+                        .bg(to_hsla(if remote {
+                            p.surface_brand_selected
+                        } else {
+                            p.surface_keycap
+                        }))
+                        .text_size(px(10.0))
+                        .text_color(to_hsla(if remote {
+                            p.text_brand
+                        } else {
+                            p.text_secondary
+                        }))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.state.fs_remote_mode = !this.state.fs_remote_mode;
+                            this.state.fs_editing_file = false;
+                            this.state.fs_confirm_delete = None;
+                            if this.state.fs_remote_mode {
+                                let pth = this.state.fs_remote_path.clone();
+                                let _ = this.cmd_tx.send(crate::bridge::AppCommand::ListRemoteFs {
+                                    profile: prof_tog.clone(),
+                                    path: pth,
+                                });
+                            }
+                            cx.notify();
+                        }))
+                        .child(if remote { "Remote" } else { "Local" }),
+                )
+                .when(!remote, |d| {
+                    d.child(
+                        div()
+                            .id("files-open-folder")
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_size(px(10.0))
+                            .text_color(to_hsla(p.text_secondary))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                this.prompt_workspace_folder(cx);
+                            }))
+                            .child("Open"),
+                    )
+                })
+                .child(
+                    div()
+                        .id("files-refresh")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
                         .text_size(px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(|this, _, _win, cx| {
-                            this.state.rebuild_fs_entries();
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            if this.state.fs_remote_mode {
+                                let pth = this.state.fs_remote_path.clone();
+                                let _ = this.cmd_tx.send(crate::bridge::AppCommand::ListRemoteFs {
+                                    profile: prof_ref.clone(),
+                                    path: pth,
+                                });
+                            } else {
+                                this.state.rebuild_fs_entries();
+                            }
                             cx.notify();
                         }))
                         .child("↻"),
                 ),
         )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(8.0))
+                .py(px(5.0))
+                .border_b_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .id("fs-new-name-box")
+                        .cursor_text()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(if new_focused {
+                            p.stroke_brand
+                        } else {
+                            p.stroke_field
+                        }))
+                        .track_focus(&new_fh)
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            let h = this.fs_new_name_input.read(cx).focus_handle.clone();
+                            win.focus(&h, cx);
+                        }))
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.fs_new_name_input
+                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                        }))
+                        .child(crate::primitives::TextInput::interactive_box(
+                            &view.fs_new_name_input,
+                            p,
+                            new_focused,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("fs-mkfile")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .text_size(px(10.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            let name = this.fs_new_name_input.read(cx).text.trim().to_string();
+                            if name.is_empty() {
+                                return;
+                            }
+                            if this.state.fs_remote_mode {
+                                let base = this.state.fs_remote_path.trim_end_matches('/');
+                                let target = if base.is_empty() || base == "." {
+                                    name
+                                } else {
+                                    format!("{base}/{name}")
+                                };
+                                let _ = this.cmd_tx.send(
+                                    crate::bridge::AppCommand::CreateRemoteFsEntry {
+                                        profile: prof_mkf.clone(),
+                                        path: target,
+                                        is_dir: false,
+                                    },
+                                );
+                            } else {
+                                let target = this.state.workspace_root.join(&name);
+                                match hermes_host::create_file(&target) {
+                                    Ok(()) => {
+                                        this.state.fs_notice = Some(format!("Created {name}"));
+                                        this.state.rebuild_fs_entries();
+                                    }
+                                    Err(e) => this.state.fs_notice = Some(e),
+                                }
+                            }
+                            this.fs_new_name_input.update(cx, |i, cx| i.clear(cx));
+                            cx.notify();
+                        }))
+                        .child("+File"),
+                )
+                .child(
+                    div()
+                        .id("fs-mkdir")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .text_size(px(10.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            let name = this.fs_new_name_input.read(cx).text.trim().to_string();
+                            if name.is_empty() {
+                                return;
+                            }
+                            if this.state.fs_remote_mode {
+                                let base = this.state.fs_remote_path.trim_end_matches('/');
+                                let target = if base.is_empty() || base == "." {
+                                    name
+                                } else {
+                                    format!("{base}/{name}")
+                                };
+                                let _ = this.cmd_tx.send(
+                                    crate::bridge::AppCommand::CreateRemoteFsEntry {
+                                        profile: prof_mkd.clone(),
+                                        path: target,
+                                        is_dir: true,
+                                    },
+                                );
+                            } else {
+                                let target = this.state.workspace_root.join(&name);
+                                match hermes_host::create_dir(&target) {
+                                    Ok(()) => {
+                                        this.state.fs_notice = Some(format!("Created {name}/"));
+                                        this.state.rebuild_fs_entries();
+                                    }
+                                    Err(e) => this.state.fs_notice = Some(e),
+                                }
+                            }
+                            this.fs_new_name_input.update(cx, |i, cx| i.clear(cx));
+                            cx.notify();
+                        }))
+                        .child("+Dir"),
+                ),
+        )
+        .when_some(view.state.fs_notice.clone(), |d, note| {
+            d.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .text_size(px(10.0))
+                    .text_color(to_hsla(p.text_secondary))
+                    .child(note),
+            )
+        })
         .child(tree)
         .children(preview_pane)
 }
@@ -574,10 +1069,29 @@ fn render_review_tab(
     let commit_focused = view.commit_input.read(cx).focus_handle.is_focused(window);
     let commit_fh = view.commit_input.read(cx).focus_handle.clone();
 
-    let (branch, files, wt_count) = match &view.state.git_snapshot {
-        Some(snap) => (snap.branch.clone(), snap.files.clone(), snap.worktrees.len()),
-        None => ("—".to_string(), Vec::new(), 0),
+    let (branch, branches, files, worktrees) = match &view.state.git_snapshot {
+        Some(snap) => (
+            snap.branch.clone(),
+            snap.branches.clone(),
+            snap.files.clone(),
+            snap.worktrees.clone(),
+        ),
+        None => ("—".to_string(), Vec::new(), Vec::new(), Vec::new()),
     };
+    let wt_count = worktrees.len();
+    let in_git = view.state.git_snapshot.is_some();
+    let br_focused = view
+        .git_branch_input
+        .read(cx)
+        .focus_handle
+        .is_focused(window);
+    let br_fh = view.git_branch_input.read(cx).focus_handle.clone();
+    let pr_focused = view
+        .git_pr_title_input
+        .read(cx)
+        .focus_handle
+        .is_focused(window);
+    let pr_fh = view.git_pr_title_input.read(cx).focus_handle.clone();
 
     let mut list = div()
         .id("git-files-scroll")
@@ -734,21 +1248,79 @@ fn render_review_tab(
                         .gap(px(6.0))
                         .child(
                             div()
+                                .id("git-branch-pill")
+                                .cursor_pointer()
                                 .px(px(7.0))
                                 .py(px(2.0))
                                 .rounded(px(4.0))
-                                .bg(to_hsla(p.surface_brand_selected))
+                                .bg(to_hsla(if view.state.git_branches_open {
+                                    p.surface_brand
+                                } else {
+                                    p.surface_brand_selected
+                                }))
                                 .font_family(FONT_MONO)
                                 .text_size(px(11.0))
-                                .text_color(to_hsla(p.text_brand))
-                                .child(branch),
+                                .text_color(to_hsla(if view.state.git_branches_open {
+                                    p.text_on_brand
+                                } else {
+                                    p.text_brand
+                                }))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.git_branches_open = !this.state.git_branches_open;
+                                    this.state.git_worktrees_open = false;
+                                    this.state.git_prs_open = false;
+                                    cx.notify();
+                                }))
+                                .child(branch.clone()),
                         )
-                        .when(wt_count > 1, |d| {
+                        .when(in_git, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(to_hsla(p.text_quaternary))
+                                    .id("git-wt-pill")
+                                    .cursor_pointer()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(if view.state.git_worktrees_open {
+                                        p.surface_brand_selected
+                                    } else {
+                                        p.surface_keycap
+                                    }))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        this.state.git_worktrees_open =
+                                            !this.state.git_worktrees_open;
+                                        this.state.git_branches_open = false;
+                                        this.state.git_prs_open = false;
+                                        cx.notify();
+                                    }))
                                     .child(format!("{wt_count} wt")),
+                            )
+                            .child(
+                                div()
+                                    .id("git-pr-pill")
+                                    .cursor_pointer()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(if view.state.git_prs_open {
+                                        p.surface_brand_selected
+                                    } else {
+                                        p.surface_keycap
+                                    }))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        this.state.git_prs_open = !this.state.git_prs_open;
+                                        this.state.git_branches_open = false;
+                                        this.state.git_worktrees_open = false;
+                                        if this.state.git_prs_open {
+                                            this.refresh_git_prs(cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("PRs"),
                             )
                         }),
                 )
@@ -797,6 +1369,376 @@ fn render_review_tab(
                         ),
                 ),
         )
+        .when(view.state.git_branches_open, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .p(px(8.0))
+                    .border_b_1()
+                    .border_color(to_hsla(p.stroke_divider))
+                    .bg(to_hsla(p.surface_machine))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .id("git-br-input")
+                                    .cursor_text()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .border_1()
+                                    .border_color(to_hsla(if br_focused {
+                                        p.stroke_brand
+                                    } else {
+                                        p.stroke_field
+                                    }))
+                                    .track_focus(&br_fh)
+                                    .on_click(cx.listener(|this, _, win, cx| {
+                                        let h = this.git_branch_input.read(cx).focus_handle.clone();
+                                        win.focus(&h, cx);
+                                    }))
+                                    .on_key_down(cx.listener(|this, ev, win, cx| {
+                                        this.git_branch_input
+                                            .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                                    }))
+                                    .child(crate::primitives::TextInput::interactive_box(
+                                        &view.git_branch_input,
+                                        p,
+                                        br_focused,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("git-br-new")
+                                    .cursor_pointer()
+                                    .px(px(7.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_brand))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_on_brand))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        let name = this
+                                            .git_branch_input
+                                            .read(cx)
+                                            .text
+                                            .trim()
+                                            .to_string();
+                                        if name.is_empty() {
+                                            return;
+                                        }
+                                        this.git_branch_input.update(cx, |i, cx| i.clear(cx));
+                                        this.git_checkout_branch(name, true, cx);
+                                    }))
+                                    .child("New branch"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(4.0))
+                            .children(branches.iter().enumerate().map(|(bi, bname)| {
+                                let is_cur = bname == &branch;
+                                let b_click = bname.clone();
+                                div()
+                                    .id(SharedString::from(format!("git-br-{bi}")))
+                                    .cursor_pointer()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(if is_cur {
+                                        p.surface_brand_selected
+                                    } else {
+                                        p.surface_keycap
+                                    }))
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(if is_cur {
+                                        p.text_brand
+                                    } else {
+                                        p.text_secondary
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        if !is_cur {
+                                            this.git_checkout_branch(b_click.clone(), false, cx);
+                                        }
+                                    }))
+                                    .child(bname.clone())
+                            })),
+                    ),
+            )
+        })
+        .when(view.state.git_worktrees_open, |d| {
+            let main_root = view
+                .state
+                .git_snapshot
+                .as_ref()
+                .map(|s| s.repo_root.display().to_string())
+                .unwrap_or_default();
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .p(px(8.0))
+                    .border_b_1()
+                    .border_color(to_hsla(p.stroke_divider))
+                    .bg(to_hsla(p.surface_machine))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .id("git-wt-input")
+                                    .cursor_text()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .border_1()
+                                    .border_color(to_hsla(if br_focused {
+                                        p.stroke_brand
+                                    } else {
+                                        p.stroke_field
+                                    }))
+                                    .track_focus(&br_fh)
+                                    .on_click(cx.listener(|this, _, win, cx| {
+                                        let h = this.git_branch_input.read(cx).focus_handle.clone();
+                                        win.focus(&h, cx);
+                                    }))
+                                    .on_key_down(cx.listener(|this, ev, win, cx| {
+                                        this.git_branch_input
+                                            .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                                    }))
+                                    .child(crate::primitives::TextInput::interactive_box(
+                                        &view.git_branch_input,
+                                        p,
+                                        br_focused,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("git-wt-add")
+                                    .cursor_pointer()
+                                    .px(px(7.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_brand))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_on_brand))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        let name = this
+                                            .git_branch_input
+                                            .read(cx)
+                                            .text
+                                            .trim()
+                                            .to_string();
+                                        if name.is_empty() {
+                                            return;
+                                        }
+                                        this.git_branch_input.update(cx, |i, cx| i.clear(cx));
+                                        this.git_add_worktree(name, cx);
+                                    }))
+                                    .child("+ Worktree"),
+                            ),
+                    )
+                    .children(worktrees.iter().enumerate().map(|(wi, wt)| {
+                        let wt_path = wt.path.clone();
+                        let wt_rm = wt.path.clone();
+                        let is_main = wi == 0 || wt.path == main_root;
+                        let wt_lbl = wt
+                            .branch
+                            .clone()
+                            .unwrap_or_else(|| "detached".to_string());
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.canvas))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("git-wt-open-{wi}")))
+                                    .cursor_pointer()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_primary))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.state.workspace_root =
+                                            std::path::PathBuf::from(&wt_path);
+                                        this.state.rebuild_fs_entries();
+                                        this.refresh_git_review(cx);
+                                        cx.notify();
+                                    }))
+                                    .child(format!("{wt_lbl} · {}", wt.path)),
+                            )
+                            .when(!is_main, |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("git-wt-rm-{wi}")))
+                                        .cursor_pointer()
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(p.text_danger))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.git_remove_worktree(wt_rm.clone(), cx);
+                                        }))
+                                        .child("Remove"),
+                                )
+                            })
+                    })),
+            )
+        })
+        .when(view.state.git_prs_open, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .p(px(8.0))
+                    .border_b_1()
+                    .border_color(to_hsla(p.stroke_divider))
+                    .bg(to_hsla(p.surface_machine))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .id("git-pr-input")
+                                    .cursor_text()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .border_1()
+                                    .border_color(to_hsla(if pr_focused {
+                                        p.stroke_brand
+                                    } else {
+                                        p.stroke_field
+                                    }))
+                                    .track_focus(&pr_fh)
+                                    .on_click(cx.listener(|this, _, win, cx| {
+                                        let h =
+                                            this.git_pr_title_input.read(cx).focus_handle.clone();
+                                        win.focus(&h, cx);
+                                    }))
+                                    .on_key_down(cx.listener(|this, ev, win, cx| {
+                                        this.git_pr_title_input
+                                            .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                                    }))
+                                    .child(crate::primitives::TextInput::interactive_box(
+                                        &view.git_pr_title_input,
+                                        p,
+                                        pr_focused,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("git-pr-create")
+                                    .cursor_pointer()
+                                    .px(px(7.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_brand))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_on_brand))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        let title = this
+                                            .git_pr_title_input
+                                            .read(cx)
+                                            .text
+                                            .trim()
+                                            .to_string();
+                                        if title.is_empty() {
+                                            return;
+                                        }
+                                        this.git_pr_title_input.update(cx, |i, cx| i.clear(cx));
+                                        this.create_git_pr(title, cx);
+                                    }))
+                                    .child("Create PR"),
+                            ),
+                    )
+                    .when_some(view.state.git_pr_error.clone(), |d, e| {
+                        d.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_danger))
+                                .child(e),
+                        )
+                    })
+                    .when(view.state.git_prs.is_empty() && view.state.git_pr_error.is_none(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child("No open PRs found."),
+                        )
+                    })
+                    .children(view.state.git_prs.iter().enumerate().map(|(pi, pr)| {
+                        let url = pr.url.clone();
+                        div()
+                            .id(SharedString::from(format!("git-pr-row-{pi}")))
+                            .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.canvas))
+                            .on_click(move |_, _, _| {
+                                if !url.is_empty() {
+                                    let _ = hermes_host::open_external_url(&url);
+                                }
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_primary))
+                                    .child(format!("#{} {}", pr.number, pr.title)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(9.0))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .child(pr.head_ref.clone()),
+                            )
+                    })),
+            )
+        })
         .when(
             view.state.rollback_diff_stat.is_some()
                 || view.state.rollback_diff_text.is_some()

@@ -187,6 +187,37 @@ pub fn render_config_routing_tab(
         .and_then(|t| t.get("timeout"))
         .and_then(Value::as_u64)
         .unwrap_or(120);
+    let term_backend = cfg
+        .and_then(|v| v.get("terminal"))
+        .and_then(|t| t.get("backend"))
+        .and_then(Value::as_str)
+        .unwrap_or("local")
+        .to_ascii_lowercase();
+    let moa_enabled = cfg
+        .and_then(|v| v.get("moa"))
+        .and_then(|m| m.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let aux_vision_cur = cfg
+        .and_then(|v| v.get("auxiliary"))
+        .and_then(|a| a.get("vision"))
+        .and_then(|x| x.get("model").or(Some(x)))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let aux_comp_cur = cfg
+        .and_then(|v| v.get("auxiliary"))
+        .and_then(|a| a.get("compression"))
+        .and_then(|x| x.get("model").or(Some(x)))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let moa_agg_cur = cfg
+        .and_then(|v| v.get("moa"))
+        .and_then(|m| m.get("aggregator_model"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let auto_archive_days = cfg
         .and_then(|v| v.get("sessions"))
         .and_then(|s| s.get("auto_archive_days"))
@@ -287,6 +318,65 @@ pub fn render_config_routing_tab(
                                 }))
                                 .child(mode)
                         })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child("Terminal backend"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(5.0))
+                        .children(
+                            ["local", "docker", "ssh", "modal", "singularity"]
+                                .into_iter()
+                                .map(|backend| {
+                                    let active = term_backend == backend;
+                                    let prof = profile.clone();
+                                    div()
+                                        .id(SharedString::from(format!("cfg-tb-{backend}")))
+                                        .cursor_pointer()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(5.0))
+                                        .bg(to_hsla(if active {
+                                            p.surface_brand_selected
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .border_1()
+                                        .border_color(to_hsla(if active {
+                                            p.stroke_brand
+                                        } else {
+                                            p.stroke_hairline
+                                        }))
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(if active {
+                                            p.text_brand
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _win, _cx| {
+                                            let _ = this.cmd_tx.send(AppCommand::UpdateConfigPatch {
+                                                profile: prof.clone(),
+                                                patch: json!({ "terminal": { "backend": backend } }),
+                                            });
+                                        }))
+                                        .child(backend)
+                                }),
+                        ),
                 ),
         )
         .child(
@@ -678,7 +768,371 @@ pub fn render_config_routing_tab(
                     .text_color(to_hsla(p.text_tertiary))
                     .child(format!("Profile routes: {}", profile_routes.join(", "))),
             )
+        })
+        .child({
+            let rn_focused = view
+                .cfg_route_name_input
+                .read(cx)
+                .focus_handle
+                .is_focused(window);
+            let rn_fh = view.cfg_route_name_input.read(cx).focus_handle.clone();
+            let rm_focused = view
+                .cfg_route_model_input
+                .read(cx)
+                .focus_handle
+                .is_focused(window);
+            let rm_fh = view.cfg_route_model_input.read(cx).focus_handle.clone();
+            let prof_rt = profile.clone();
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .id("cfg-rt-name")
+                        .cursor_text()
+                        .w(px(130.0))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(if rn_focused {
+                            p.stroke_brand
+                        } else {
+                            p.stroke_field
+                        }))
+                        .track_focus(&rn_fh)
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            let h = this.cfg_route_name_input.read(cx).focus_handle.clone();
+                            win.focus(&h, cx);
+                        }))
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.cfg_route_name_input
+                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                        }))
+                        .child(crate::primitives::TextInput::interactive_box(
+                            &view.cfg_route_name_input,
+                            p,
+                            rn_focused,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("cfg-rt-model")
+                        .cursor_text()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(if rm_focused {
+                            p.stroke_brand
+                        } else {
+                            p.stroke_field
+                        }))
+                        .track_focus(&rm_fh)
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            let h = this.cfg_route_model_input.read(cx).focus_handle.clone();
+                            win.focus(&h, cx);
+                        }))
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.cfg_route_model_input
+                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                        }))
+                        .child(crate::primitives::TextInput::interactive_box(
+                            &view.cfg_route_model_input,
+                            p,
+                            rm_focused,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("cfg-rt-add")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_brand))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_on_brand))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            let alias = this
+                                .cfg_route_name_input
+                                .read(cx)
+                                .text
+                                .trim()
+                                .to_string();
+                            let model = this
+                                .cfg_route_model_input
+                                .read(cx)
+                                .text
+                                .trim()
+                                .to_string();
+                            if alias.is_empty() || model.is_empty() {
+                                return;
+                            }
+                            this.cfg_route_name_input.update(cx, |i, cx| i.clear(cx));
+                            this.cfg_route_model_input.update(cx, |i, cx| i.clear(cx));
+                            let _ = this.cmd_tx.send(AppCommand::UpdateConfigPatch {
+                                profile: prof_rt.clone(),
+                                patch: json!({ "delegation": { "model_map": { alias: model } } }),
+                            });
+                            cx.notify();
+                        }))
+                        .child("Add route"),
+                )
         });
+
+    let av_focused = view
+        .cfg_aux_vision_input
+        .read(cx)
+        .focus_handle
+        .is_focused(window);
+    let av_fh = view.cfg_aux_vision_input.read(cx).focus_handle.clone();
+    let ac_focused = view
+        .cfg_aux_compression_input
+        .read(cx)
+        .focus_handle
+        .is_focused(window);
+    let ac_fh = view
+        .cfg_aux_compression_input
+        .read(cx)
+        .focus_handle
+        .clone();
+    let ma_focused = view
+        .cfg_moa_aggregator_input
+        .read(cx)
+        .focus_handle
+        .is_focused(window);
+    let ma_fh = view
+        .cfg_moa_aggregator_input
+        .read(cx)
+        .focus_handle
+        .clone();
+    let prof_moa = profile.clone();
+    let prof_aux = profile.clone();
+
+    let aux_moa_card = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .p(px(14.0))
+        .rounded(px(8.0))
+        .bg(to_hsla(p.surface_machine))
+        .border_1()
+        .border_color(to_hsla(p.stroke_hairline))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(TYPE_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Auxiliary & Mixture-of-Agents (MoA)"),
+                )
+                .child(
+                    div()
+                        .id("cfg-moa-toggle")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(3.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(if moa_enabled {
+                            p.surface_brand
+                        } else {
+                            p.surface_keycap
+                        }))
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(if moa_enabled {
+                            p.text_on_brand
+                        } else {
+                            p.text_secondary
+                        }))
+                        .on_click(cx.listener(move |this, _, _win, _cx| {
+                            let _ = this.cmd_tx.send(AppCommand::UpdateConfigPatch {
+                                profile: prof_moa.clone(),
+                                patch: json!({ "moa": { "enabled": !moa_enabled } }),
+                            });
+                        }))
+                        .child(if moa_enabled { "MoA: On" } else { "MoA: Off" }),
+                ),
+        )
+        .when(
+            !aux_vision_cur.is_empty() || !aux_comp_cur.is_empty() || !moa_agg_cur.is_empty(),
+            |d| {
+                d.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child(format!(
+                            "vision: {} · compression: {} · aggregator: {}",
+                            if aux_vision_cur.is_empty() { "default" } else { &aux_vision_cur },
+                            if aux_comp_cur.is_empty() { "default" } else { &aux_comp_cur },
+                            if moa_agg_cur.is_empty() { "default" } else { &moa_agg_cur },
+                        )),
+                )
+            },
+        )
+        .child(
+            div()
+                .id("cfg-aux-vision")
+                .cursor_text()
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(5.0))
+                .bg(to_hsla(p.surface_keycap))
+                .border_1()
+                .border_color(to_hsla(if av_focused {
+                    p.stroke_brand
+                } else {
+                    p.stroke_field
+                }))
+                .track_focus(&av_fh)
+                .on_click(cx.listener(|this, _, win, cx| {
+                    let h = this.cfg_aux_vision_input.read(cx).focus_handle.clone();
+                    win.focus(&h, cx);
+                }))
+                .on_key_down(cx.listener(|this, ev, win, cx| {
+                    this.cfg_aux_vision_input
+                        .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                }))
+                .child(crate::primitives::TextInput::interactive_box(
+                    &view.cfg_aux_vision_input,
+                    p,
+                    av_focused,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .id("cfg-aux-comp")
+                .cursor_text()
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(5.0))
+                .bg(to_hsla(p.surface_keycap))
+                .border_1()
+                .border_color(to_hsla(if ac_focused {
+                    p.stroke_brand
+                } else {
+                    p.stroke_field
+                }))
+                .track_focus(&ac_fh)
+                .on_click(cx.listener(|this, _, win, cx| {
+                    let h = this.cfg_aux_compression_input.read(cx).focus_handle.clone();
+                    win.focus(&h, cx);
+                }))
+                .on_key_down(cx.listener(|this, ev, win, cx| {
+                    this.cfg_aux_compression_input
+                        .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                }))
+                .child(crate::primitives::TextInput::interactive_box(
+                    &view.cfg_aux_compression_input,
+                    p,
+                    ac_focused,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .id("cfg-moa-agg")
+                        .cursor_text()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(if ma_focused {
+                            p.stroke_brand
+                        } else {
+                            p.stroke_field
+                        }))
+                        .track_focus(&ma_fh)
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            let h = this.cfg_moa_aggregator_input.read(cx).focus_handle.clone();
+                            win.focus(&h, cx);
+                        }))
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.cfg_moa_aggregator_input
+                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                        }))
+                        .child(crate::primitives::TextInput::interactive_box(
+                            &view.cfg_moa_aggregator_input,
+                            p,
+                            ma_focused,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("cfg-aux-save")
+                        .cursor_pointer()
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_brand))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_on_brand))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            let vision = this
+                                .cfg_aux_vision_input
+                                .read(cx)
+                                .text
+                                .trim()
+                                .to_string();
+                            let comp = this
+                                .cfg_aux_compression_input
+                                .read(cx)
+                                .text
+                                .trim()
+                                .to_string();
+                            let agg = this
+                                .cfg_moa_aggregator_input
+                                .read(cx)
+                                .text
+                                .trim()
+                                .to_string();
+                            let mut patch = serde_json::Map::new();
+                            let mut aux = serde_json::Map::new();
+                            if !vision.is_empty() {
+                                aux.insert("vision".to_string(), json!({ "model": vision }));
+                            }
+                            if !comp.is_empty() {
+                                aux.insert("compression".to_string(), json!({ "model": comp }));
+                            }
+                            if !aux.is_empty() {
+                                patch.insert("auxiliary".to_string(), Value::Object(aux));
+                            }
+                            if !agg.is_empty() {
+                                patch.insert("moa".to_string(), json!({ "aggregator_model": agg }));
+                            }
+                            if !patch.is_empty() {
+                                let _ = this.cmd_tx.send(AppCommand::UpdateConfigPatch {
+                                    profile: prof_aux.clone(),
+                                    patch: Value::Object(patch),
+                                });
+                            }
+                            cx.notify();
+                        }))
+                        .child("Save models"),
+                ),
+        );
 
     div()
         .flex()
@@ -699,6 +1153,7 @@ pub fn render_config_routing_tab(
         .child(policy_card)
         .child(fallback_card)
         .child(deleg_card)
+        .child(aux_moa_card)
 }
 
 pub fn render_env_endpoints_tab(
@@ -1550,6 +2005,135 @@ pub fn render_backup_import_tab(
                         ),
                 ),
         )
+        .child({
+            let prof_list = profile.clone();
+            let prof_res = profile.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Restore from backup archive"),
+                        )
+                        .child(
+                            div()
+                                .id("bk-list-btn")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::FetchBackupArchives {
+                                        profile: prof_list.clone(),
+                                    });
+                                }))
+                                .child("Refresh"),
+                        ),
+                )
+                .when(view.state.backup_archives.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child("No backup archives listed. Click Refresh to check."),
+                    )
+                })
+                .children(
+                    view.state
+                        .backup_archives
+                        .iter()
+                        .enumerate()
+                        .map(|(ai, item)| {
+                            let archive = item
+                                .as_str()
+                                .or_else(|| {
+                                    item.get("archive")
+                                        .or_else(|| item.get("name"))
+                                        .or_else(|| item.get("path"))
+                                        .and_then(Value::as_str)
+                                })
+                                .unwrap_or("")
+                                .to_string();
+                            let confirming = view.state.backup_confirm_restore.as_deref()
+                                == Some(archive.as_str());
+                            let arc_c = archive.clone();
+                            let prof_c = prof_res.clone();
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.canvas))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(p.text_primary))
+                                        .child(archive),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("bk-rest-{ai}")))
+                                        .cursor_pointer()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(if confirming {
+                                            p.danger_tint
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(if confirming {
+                                            p.text_danger
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            if !confirming {
+                                                this.state.backup_confirm_restore =
+                                                    Some(arc_c.clone());
+                                                cx.notify();
+                                                return;
+                                            }
+                                            this.state.backup_confirm_restore = None;
+                                            let _ = this.cmd_tx.send(
+                                                AppCommand::RestoreProfileBackup {
+                                                    profile: prof_c.clone(),
+                                                    archive: arc_c.clone(),
+                                                },
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .child(if confirming { "Confirm?" } else { "Restore" }),
+                                )
+                        }),
+                )
+        })
 }
 
 pub fn render_memory_learning_tab(

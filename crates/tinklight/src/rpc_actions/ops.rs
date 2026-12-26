@@ -864,9 +864,329 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     });
                 });
             }
+            AppCommand::ListRemoteFs { profile, path } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::RemoteFsList {
+                            path,
+                            entries: Vec::new(),
+                            error: Some("Not connected to gateway.".to_string()),
+                        });
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&path);
+                    let res = match http
+                        .get_json(&ep, Some(&profile), &format!("/api/fs/list?path={enc}"))
+                        .await
+                    {
+                        Ok(v) => Ok(v),
+                        Err(_) => {
+                            http.get_json(&ep, Some(&profile), &format!("/api/files?path={enc}"))
+                                .await
+                        }
+                    };
+                    match res {
+                        Ok(val) => {
+                            let entries = val
+                                .as_array()
+                                .or_else(|| val.get("entries").and_then(Value::as_array))
+                                .or_else(|| val.get("files").and_then(Value::as_array))
+                                .cloned()
+                                .unwrap_or_default();
+                            let _ = tx.send(GatewayUiUpdate::RemoteFsList {
+                                path,
+                                entries,
+                                error: None,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::RemoteFsList {
+                                path,
+                                entries: Vec::new(),
+                                error: Some(format!("Remote fs unavailable: {e}")),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::ReadRemoteFile { profile, path } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&path);
+                    match http
+                        .get_json(&ep, Some(&profile), &format!("/api/fs/read?path={enc}"))
+                        .await
+                    {
+                        Ok(val) => {
+                            let content = val
+                                .get("content")
+                                .or_else(|| val.get("text"))
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string)
+                                .or_else(|| serde_json::to_string_pretty(&val).ok());
+                            let _ = tx.send(GatewayUiUpdate::RemoteFileContent {
+                                path,
+                                content,
+                                error: None,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::RemoteFileContent {
+                                path,
+                                content: None,
+                                error: Some(format!("Remote read failed: {e}")),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::WriteRemoteFile {
+                profile,
+                path,
+                content,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .put_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/fs/write",
+                            json!({ "path": path, "content": content }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Saved remote file {path}"),
+                        Err(e) => format!("Remote save failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::RemoteFsNotice(msg));
+                });
+            }
+            AppCommand::CreateRemoteFsEntry {
+                profile,
+                path,
+                is_dir,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let res = if is_dir {
+                        http.post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/fs/mkdir",
+                            json!({ "path": path }),
+                        )
+                        .await
+                    } else {
+                        http.put_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/fs/write",
+                            json!({ "path": path, "content": "" }),
+                        )
+                        .await
+                    };
+                    let msg = match res {
+                        Ok(_) => format!("Created {path}"),
+                        Err(e) => format!("Create failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::RemoteFsNotice(msg));
+                });
+            }
+            AppCommand::DeleteRemoteFsEntry { profile, path } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = hermes_gateway::encode_uri_component(&path);
+                    let msg = match http
+                        .delete_json(&ep, Some(&profile), &format!("/api/fs/entry?path={enc}"))
+                        .await
+                    {
+                        Ok(_) => format!("Deleted {path}"),
+                        Err(e) => format!("Delete failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::RemoteFsNotice(msg));
+                });
+            }
+            AppCommand::RunOpsDoctor { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::OpsDiagnosticResult {
+                            kind: "Doctor".to_string(),
+                            output: "Not connected to gateway.".to_string(),
+                            ok: false,
+                        });
+                        return;
+                    };
+                    let res = match http
+                        .post_json(&ep, Some(&profile), "/api/ops/doctor", json!({}))
+                        .await
+                    {
+                        Ok(v) => Ok(v),
+                        Err(_) => http.get_json(&ep, Some(&profile), "/api/ops/doctor").await,
+                    };
+                    let (output, ok) = format_diag_result(res);
+                    let _ = tx.send(GatewayUiUpdate::OpsDiagnosticResult {
+                        kind: "Doctor".to_string(),
+                        output,
+                        ok,
+                    });
+                });
+            }
+            AppCommand::RunSecurityAudit { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::OpsDiagnosticResult {
+                            kind: "Security Audit".to_string(),
+                            output: "Not connected to gateway.".to_string(),
+                            ok: false,
+                        });
+                        return;
+                    };
+                    let res = match http
+                        .post_json(&ep, Some(&profile), "/api/ops/security-audit", json!({}))
+                        .await
+                    {
+                        Ok(v) => Ok(v),
+                        Err(_) => {
+                            http.get_json(&ep, Some(&profile), "/api/ops/security-audit")
+                                .await
+                        }
+                    };
+                    let (output, ok) = format_diag_result(res);
+                    let _ = tx.send(GatewayUiUpdate::OpsDiagnosticResult {
+                        kind: "Security Audit".to_string(),
+                        output,
+                        ok,
+                    });
+                });
+            }
+            AppCommand::GenerateDebugShare { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::OpsDiagnosticResult {
+                            kind: "Debug Bundle".to_string(),
+                            output: "Not connected to gateway.".to_string(),
+                            ok: false,
+                        });
+                        return;
+                    };
+                    let res = http
+                        .post_json(&ep, Some(&profile), "/api/ops/debug-share", json!({}))
+                        .await;
+                    let (output, ok) = format_diag_result(res);
+                    let _ = tx.send(GatewayUiUpdate::OpsDiagnosticResult {
+                        kind: "Debug Bundle".to_string(),
+                        output,
+                        ok,
+                    });
+                });
+            }
+            AppCommand::FetchBackupArchives { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let res = match http
+                        .get_json(&ep, Some(&profile), "/api/ops/transfer/backups")
+                        .await
+                    {
+                        Ok(v) => Ok(v),
+                        Err(_) => {
+                            http.get_json(&ep, Some(&profile), "/api/ops/transfer/list")
+                                .await
+                        }
+                    };
+                    let archives = res
+                        .ok()
+                        .and_then(|v| {
+                            v.as_array()
+                                .or_else(|| v.get("archives").and_then(Value::as_array))
+                                .or_else(|| v.get("backups").and_then(Value::as_array))
+                                .cloned()
+                        })
+                        .unwrap_or_default();
+                    let _ = tx.send(GatewayUiUpdate::BackupArchives(archives));
+                });
+            }
+            AppCommand::RestoreProfileBackup { profile, archive } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/ops/transfer/restore",
+                            json!({ "archive": archive, "profile": profile }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Restored backup: {archive}"),
+                        Err(e) => format!("Restore failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::BackupTransferNotice(msg));
+                });
+            }
         other => return Some(other),
     }
     None
+}
+
+fn format_diag_result(
+    res: Result<Value, hermes_gateway::GatewayHttpError>,
+) -> (String, bool) {
+    match res {
+        Ok(val) => {
+            if let Some(s) = val.get("output").or_else(|| val.get("report")).and_then(Value::as_str) {
+                let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                (s.to_string(), ok)
+            } else {
+                let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+                (text, ok)
+            }
+        }
+        Err(e) => (format!("Request failed: {e}"), false),
+    }
 }
 
 async fn fetch_inbox(
