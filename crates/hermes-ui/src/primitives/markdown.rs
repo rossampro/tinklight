@@ -4,13 +4,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, FontStyle, FontWeight, HighlightStyle, Image, ImageFormat,
-    ImageSource, InteractiveText, ObjectFit, SharedString, StrikethroughStyle, StyledText,
-    UnderlineStyle, Window, div, img, prelude::*, px, rgb,
+    AnyElement, App, ClipboardItem, FontStyle, FontWeight, HighlightStyle, Hsla, Image,
+    ImageFormat, ImageSource, InteractiveText, ObjectFit, SharedString, StrikethroughStyle,
+    StyledText, UnderlineStyle, Window, div, img, prelude::*, px, rgb,
 };
 use hermes_protocol::decode_base64;
 use hermes_theme::{FONT_MONO, PortalPalette, TYPE_COMPACT, TYPE_META, ThemeMode, to_hsla};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+use crate::primitives::selectable_text::{
+    SelectFocusCallback, SharedChatSelection, render_selectable_text,
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct SpanStyle {
@@ -774,12 +778,36 @@ fn flush_text(
     }
 }
 
-fn render_rich_text(rt: RichText, palette: &PortalPalette, id: String) -> AnyElement {
+#[allow(clippy::too_many_arguments)]
+fn render_rich_text(
+    rt: RichText,
+    palette: &PortalPalette,
+    id: String,
+    font_size: f32,
+    line_height: f32,
+    default_color: Hsla,
+    selection: Option<(&SharedChatSelection, &SelectFocusCallback)>,
+) -> AnyElement {
     let highlights: Vec<(Range<usize>, HighlightStyle)> = rt
         .spans
         .into_iter()
         .map(|(r, st)| (r, st.to_highlight(palette)))
         .collect();
+    if let Some((sel, on_focus)) = selection {
+        return render_selectable_text(
+            id,
+            rt.text,
+            highlights,
+            rt.links,
+            font_size,
+            line_height,
+            default_color,
+            to_hsla(palette.surface_brand_selected),
+            false,
+            std::rc::Rc::clone(sel),
+            std::rc::Rc::clone(on_focus),
+        );
+    }
     let styled = if highlights.is_empty() {
         StyledText::new(SharedString::from(rt.text))
     } else {
@@ -796,6 +824,81 @@ fn render_rich_text(rt: RichText, palette: &PortalPalette, id: String) -> AnyEle
             }
         })
         .into_any_element()
+}
+
+fn syntax_highlights(code: &str, palette: &PortalPalette) -> Vec<(Range<usize>, HighlightStyle)> {
+    let (kw_col, _str_col, comment_col, num_col) = syntax_colors(palette.mode);
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    for chunk in code.split_inclusive('\n') {
+        let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") || trimmed.starts_with('#') {
+            if !line.is_empty() {
+                out.push((
+                    offset..(offset + line.len()),
+                    HighlightStyle {
+                        color: Some(to_hsla(comment_col)),
+                        ..Default::default()
+                    },
+                ));
+            }
+        } else {
+            let mut tok_start: Option<usize> = None;
+            for (bi, ch) in line.char_indices() {
+                if ch.is_alphanumeric() || ch == '_' || ch == '.' {
+                    if tok_start.is_none() {
+                        tok_start = Some(bi);
+                    }
+                } else if let Some(s) = tok_start.take() {
+                    let tok = &line[s..bi];
+                    if KEYWORDS.contains(&tok) {
+                        out.push((
+                            (offset + s)..(offset + bi),
+                            HighlightStyle {
+                                color: Some(to_hsla(kw_col)),
+                                ..Default::default()
+                            },
+                        ));
+                    } else if tok.chars().all(|c| c.is_ascii_digit() || c == '.')
+                        && tok.chars().any(|c| c.is_ascii_digit())
+                    {
+                        out.push((
+                            (offset + s)..(offset + bi),
+                            HighlightStyle {
+                                color: Some(to_hsla(num_col)),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                }
+            }
+            if let Some(s) = tok_start {
+                let tok = &line[s..];
+                if KEYWORDS.contains(&tok) {
+                    out.push((
+                        (offset + s)..(offset + line.len()),
+                        HighlightStyle {
+                            color: Some(to_hsla(kw_col)),
+                            ..Default::default()
+                        },
+                    ));
+                } else if tok.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    && tok.chars().any(|c| c.is_ascii_digit())
+                {
+                    out.push((
+                        (offset + s)..(offset + line.len()),
+                        HighlightStyle {
+                            color: Some(to_hsla(num_col)),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+        }
+        offset += chunk.len();
+    }
+    out
 }
 
 const KEYWORDS: &[&str] = &[
@@ -1138,11 +1241,14 @@ pub fn render_markdown(
     on_copy: Option<CopyCallback>,
     on_image: Option<ImageClickCallback>,
     on_video: Option<VideoClickCallback>,
+    selection: Option<(&SharedChatSelection, &SelectFocusCallback)>,
 ) -> AnyElement {
     let blocks = parse_blocks(text);
     let line_h = (body_size * 1.5).round();
     let table_size = (body_size - 2.0).max(10.0);
+    let table_lh = (table_size * 1.45).round();
     let code_size = (body_size - 1.0).max(10.0);
+    let code_lh = (code_size * 1.55).round();
     let mut container = div().flex().flex_col().gap(px(8.0)).w_full();
 
     for (idx, block) in blocks.into_iter().enumerate() {
@@ -1162,6 +1268,10 @@ pub fn render_markdown(
                         content,
                         palette,
                         format!("md-h-{msg_id}-{idx}"),
+                        size,
+                        (size * 1.35).round(),
+                        to_hsla(palette.text_primary),
+                        selection,
                     ))
                     .into_any_element()
             }
@@ -1180,6 +1290,10 @@ pub fn render_markdown(
                         content,
                         palette,
                         format!("md-p-{msg_id}-{idx}"),
+                        body_size,
+                        line_h,
+                        to_hsla(palette.text_primary),
+                        selection,
                     ));
                 if let Some(url) = single_video_url {
                     let lbl = url
@@ -1225,21 +1339,63 @@ pub fn render_markdown(
                     content,
                     palette,
                     format!("md-li-{msg_id}-{idx}"),
+                    body_size,
+                    line_h,
+                    to_hsla(palette.text_primary),
+                    selection,
                 )))
                 .into_any_element(),
-            Block::Quote(content) => div()
-                .pl(px(12.0))
-                .border_l_2()
-                .border_color(to_hsla(palette.stroke_brand))
-                .text_size(px(body_size))
-                .line_height(px(line_h))
-                .text_color(to_hsla(palette.text_secondary))
-                .child(render_rich_text(
-                    content,
-                    palette,
-                    format!("md-q-{msg_id}-{idx}"),
-                ))
-                .into_any_element(),
+            Block::Quote(content) => {
+                let copy_q = content.text.clone();
+                let copy_key = format!("quote-{msg_id}-{idx}");
+                let is_copied = copied_feedback == Some(copy_key.as_str());
+                let on_copy_q = on_copy.clone();
+                let hover = to_hsla(palette.surface_hover);
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(8.0))
+                    .pl(px(12.0))
+                    .border_l_2()
+                    .border_color(to_hsla(palette.stroke_brand))
+                    .text_size(px(body_size))
+                    .line_height(px(line_h))
+                    .text_color(to_hsla(palette.text_secondary))
+                    .child(div().flex_1().min_w_0().child(render_rich_text(
+                        content,
+                        palette,
+                        format!("md-q-{msg_id}-{idx}"),
+                        body_size,
+                        line_h,
+                        to_hsla(palette.text_secondary),
+                        selection,
+                    )))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("copy-quote-{msg_id}-{idx}")))
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(if is_copied {
+                                palette.status_online
+                            } else {
+                                palette.text_tertiary
+                            }))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(move |_ev, _win, cx: &mut App| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_q.clone()));
+                                if let Some(cb) = &on_copy_q {
+                                    cb(copy_key.clone(), cx);
+                                }
+                            })
+                            .child(if is_copied { "Copied ✓" } else { "Copy" }),
+                    )
+                    .into_any_element()
+            }
             Block::Table { headers, rows } => {
                 let mut tbl = div()
                     .flex()
@@ -1275,6 +1431,10 @@ pub fn render_markdown(
                                     cell,
                                     palette,
                                     format!("md-th-{msg_id}-{idx}-{ci}"),
+                                    table_size,
+                                    table_lh,
+                                    to_hsla(palette.text_primary),
+                                    selection,
                                 )),
                         );
                     }
@@ -1305,6 +1465,10 @@ pub fn render_markdown(
                                     cell,
                                     palette,
                                     format!("md-td-{msg_id}-{idx}-{ri}-{ci}"),
+                                    table_size,
+                                    table_lh,
+                                    to_hsla(palette.text_secondary),
+                                    selection,
                                 )),
                         );
                     }
@@ -1504,9 +1668,24 @@ pub fn render_markdown(
                                     .child(if is_copied { "Copied ✓" } else { "Copy" }),
                             ),
                     )
-                    .child(div().p(px(10.0)).child(render_highlighted_code_sized(
-                        &code, palette, code_size,
-                    )))
+                    .child(div().p(px(10.0)).child(if let Some((sel, on_focus)) = selection {
+                        let hi = syntax_highlights(&code, palette);
+                        render_selectable_text(
+                            format!("md-code-{msg_id}-{idx}"),
+                            code,
+                            hi,
+                            Vec::new(),
+                            code_size,
+                            code_lh,
+                            to_hsla(palette.text_primary),
+                            to_hsla(palette.surface_brand_selected),
+                            true,
+                            std::rc::Rc::clone(sel),
+                            std::rc::Rc::clone(on_focus),
+                        )
+                    } else {
+                        render_highlighted_code_sized(&code, palette, code_size).into_any_element()
+                    }))
                     .into_any_element()
             }
         };

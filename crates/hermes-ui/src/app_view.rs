@@ -114,6 +114,8 @@ pub struct HermesAppView {
     pub audio_recorder: Option<hermes_host::NativeAudioRecorder>,
     pub webview: Option<EmbeddedWebView>,
     pub video_webview: Option<EmbeddedWebView>,
+    pub chat_selection: crate::primitives::SharedChatSelection,
+    pub chat_selection_focus: FocusHandle,
     pub cmd_tx: UnboundedSender<AppCommand>,
     pub main_hwnd: isize,
     pub resizing_right_sidebar: bool,
@@ -810,6 +812,8 @@ impl HermesAppView {
             audio_recorder: None,
             webview: None,
             video_webview: None,
+            chat_selection: crate::primitives::ChatSelection::new(),
+            chat_selection_focus: cx.focus_handle(),
             cmd_tx,
             main_hwnd: 0,
             resizing_right_sidebar: false,
@@ -2092,7 +2096,41 @@ impl HermesAppView {
         }
     }
 
+    pub fn copy_chat_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.chat_selection.borrow().selected_text() else {
+            return false;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.mark_copied("chat-selection".to_string(), cx);
+        true
+    }
+
+    pub fn quote_chat_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.chat_selection.borrow().selected_text() else {
+            return;
+        };
+        let quoted: String = text
+            .lines()
+            .map(|l| format!("> {l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let existing = self.composer_input.read(cx).text.clone();
+        let next = if existing.trim().is_empty() {
+            format!("{quoted}\n\n")
+        } else {
+            format!("{existing}\n\n{quoted}\n\n")
+        };
+        self.composer_input.update(cx, |inp, cx| {
+            inp.set_text(next, cx);
+        });
+        self.chat_selection.borrow_mut().clear_selection();
+        let fh = self.composer_input.read(cx).focus_handle.clone();
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
     pub fn open_page(&mut self, page: ActivePage, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_selection.borrow_mut().clear_selection();
         self.state.active_page = page;
         match page {
             ActivePage::Agents => {
@@ -3165,6 +3203,7 @@ impl HermesAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.chat_selection.borrow_mut().clear_selection();
         self.state.overlay = overlay;
         self.state.overlay_selected = 0;
         self.state.reasoning_menu_open = false;
@@ -3244,6 +3283,7 @@ impl HermesAppView {
         if idx < self.state.tabs.len() {
             let changed = self.state.active_tab != Some(idx);
             if changed {
+                self.chat_selection.borrow_mut().clear_selection();
                 self.save_active_draft(cx);
             }
             self.state.active_tab = Some(idx);
@@ -4338,6 +4378,9 @@ impl HermesAppView {
         let ctrl = ks.modifiers.control || ks.modifiers.platform;
         if ctrl {
             match ks.key.as_str() {
+                "c" if self.chat_selection.borrow().has_selection() => {
+                    self.copy_chat_selection(cx);
+                }
                 "k" => self.open_overlay(ActiveOverlay::CommandPalette, window, cx),
                 "p" => self.open_overlay(ActiveOverlay::SessionPicker, window, cx),
                 "n" => {
@@ -4425,6 +4468,9 @@ impl HermesAppView {
                 self.state.sidebar_filter.clear();
                 self.search_input.update(cx, |i, cx| i.clear(cx));
                 cx.notify();
+            } else if self.chat_selection.borrow().has_selection() {
+                self.chat_selection.borrow_mut().clear_selection();
+                cx.notify();
             } else if self.state.selecting_message_id.is_some() {
                 self.state.selecting_message_id = None;
                 let fh = self.composer_input.read(cx).focus_handle.clone();
@@ -4441,6 +4487,7 @@ impl HermesAppView {
 
 impl Render for HermesAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.chat_selection.borrow_mut().begin_frame();
         if let Some(url) = self.pending_preview_load.take() {
             self.load_preview_url(url, window, cx);
         }
@@ -4481,6 +4528,92 @@ impl Render for HermesAppView {
             .state
             .reasoning_menu_open
             .then(|| crate::chat_views::render_reasoning_menu(self, cx));
+        let has_chat_sel = self.chat_selection.borrow().has_selection();
+        let sel_copied = self.state.copied_feedback.as_deref() == Some("chat-selection");
+        let sel_bar = has_chat_sel.then(|| {
+            let p = &self.state.palette;
+            let hover = to_hsla(p.surface_hover);
+            div()
+                .flex()
+                .flex_row()
+                .justify_center()
+                .w_full()
+                .px(px(16.0))
+                .pb(px(4.0))
+                .child(
+                    div()
+                        .id("chat-selection-bar")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(8.0))
+                        .bg(to_hsla(p.elevated))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_brand))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            div()
+                                .id("chat-sel-copy")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(if sel_copied {
+                                    p.status_online
+                                } else {
+                                    p.surface_brand
+                                }))
+                                .text_size(px(11.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(to_hsla(p.text_on_brand))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.copy_chat_selection(cx);
+                                }))
+                                .child(if sel_copied {
+                                    "Copied ✓"
+                                } else {
+                                    "Copy selection (Ctrl+C)"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("chat-sel-quote")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, win, cx| {
+                                    this.quote_chat_selection(win, cx);
+                                }))
+                                .child("Quote"),
+                        )
+                        .child(
+                            div()
+                                .id("chat-sel-clear")
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(5.0))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.chat_selection.borrow_mut().clear_selection();
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                )
+        });
         let primary_chat = div()
             .relative()
             .flex()
@@ -4508,6 +4641,7 @@ impl Render for HermesAppView {
             )
             .child(render_transcript(self, window, cx))
             .children(server_reqs)
+            .children(sel_bar)
             .child(render_composer(self, window, cx))
             .children(reasoning_menu);
 
@@ -4569,6 +4703,7 @@ impl Render for HermesAppView {
 
         div()
             .id("hermes-root")
+            .track_focus(&self.chat_selection_focus)
             .relative()
             .flex()
             .flex_col()
@@ -4581,11 +4716,19 @@ impl Render for HermesAppView {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _win, cx| {
+                    let mut changed = false;
+                    if this.chat_selection.borrow().has_selection() {
+                        this.chat_selection.borrow_mut().clear_selection();
+                        changed = true;
+                    }
                     if this.state.context_menu_session.is_some()
                         || this.state.confirm_delete_session.is_some()
                     {
                         this.state.context_menu_session = None;
                         this.state.confirm_delete_session = None;
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
@@ -4614,6 +4757,17 @@ impl Render for HermesAppView {
                 }
             }))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, win, cx| {
+                let left = ev.pressed_button == Some(gpui::MouseButton::Left);
+                if this.chat_selection.borrow().dragging {
+                    if this
+                        .chat_selection
+                        .borrow_mut()
+                        .handle_mouse_move(ev.position, left)
+                    {
+                        cx.notify();
+                    }
+                    return;
+                }
                 if !this.resizing_right_sidebar && !this.resizing_split_pane {
                     return;
                 }
@@ -4658,6 +4812,12 @@ impl Render for HermesAppView {
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _win, cx| {
+                    if this.chat_selection.borrow().dragging {
+                        if let Some(url) = this.chat_selection.borrow_mut().handle_mouse_up() {
+                            let _ = hermes_host::open_external_url(&url);
+                        }
+                        cx.notify();
+                    }
                     if this.resizing_right_sidebar {
                         this.resizing_right_sidebar = false;
                         this.state.prefs.save();

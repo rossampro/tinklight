@@ -8,8 +8,9 @@ use serde_json::json;
 
 use crate::app_view::HermesAppView;
 use crate::primitives::{
-    ImageClickCallback, PortalIcon, VideoClickCallback, render_icon, render_image_card,
-    render_markdown, render_video_card, resolve_image_source,
+    ImageClickCallback, PortalIcon, SelectFocusCallback, VideoClickCallback, render_icon,
+    render_image_card, render_markdown, render_selectable_text, render_video_card,
+    resolve_image_source,
 };
 use crate::state::{ChatMessage, MessageRole, PendingRequest, extract_html_code_block};
 
@@ -314,6 +315,17 @@ fn render_message_row(
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> gpui::Div {
+    let chat_selection = view_entity.read(cx).chat_selection.clone();
+    let on_sel_focus: SelectFocusCallback = {
+        let ve = view_entity.clone();
+        std::rc::Rc::new(move |win, cx| {
+            ve.update(cx, |this, cx| {
+                let fh = this.chat_selection_focus.clone();
+                win.focus(&fh, cx);
+                cx.notify();
+            });
+        })
+    };
     let ve_copy_cb = view_entity.clone();
     let on_copy: crate::primitives::CopyCallback =
         std::rc::Rc::new(move |key: String, cx: &mut gpui::App| {
@@ -414,7 +426,19 @@ fn render_message_row(
                     .text_size(px(chat_font_size))
                     .line_height(px((chat_font_size * 1.5).round()))
                     .text_color(to_hsla(p.text_primary))
-                    .child(msg.text.clone())
+                    .child(render_selectable_text(
+                        format!("user-msg-{}", msg.id),
+                        msg.text.clone(),
+                        Vec::new(),
+                        Vec::new(),
+                        chat_font_size,
+                        (chat_font_size * 1.5).round(),
+                        to_hsla(p.text_primary),
+                        to_hsla(p.surface_brand_selected),
+                        false,
+                        chat_selection.clone(),
+                        on_sel_focus.clone(),
+                    ))
                     .into_any_element()
             };
             outer.child(
@@ -621,6 +645,7 @@ fn render_message_row(
                             Some(on_copy.clone()),
                             Some(on_img_n),
                             Some(on_vid_n),
+                            Some((&chat_selection, &on_sel_focus)),
                         )),
                 );
             }
@@ -847,6 +872,7 @@ fn render_message_row(
                     Some(on_copy.clone()),
                     Some(on_img_a.clone()),
                     Some(on_vid_a.clone()),
+                    Some((&chat_selection, &on_sel_focus)),
                 ));
             } else if msg.streaming {
                 body = body.child(
