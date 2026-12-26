@@ -5,7 +5,9 @@ use hermes_theme::{FONT_MONO, TYPE_BODY, TYPE_META, to_hsla};
 
 use crate::app_view::HermesAppView;
 use crate::pages::page_header;
-use crate::primitives::{extract_remote_image_urls, render_image_card, resolve_image_source};
+use crate::primitives::{
+    ImageClickCallback, extract_remote_image_urls, render_image_card, resolve_image_source,
+};
 use crate::state::{ActivePage, AppState, LibraryFilter, SessionKey, extract_html_code_block};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -360,10 +362,25 @@ pub fn render_library_page(
             let val_open = item.value.clone();
             let html_opt = item.html_code.clone();
             let kind = item.kind;
+            let ve_img = cx.entity().clone();
+            let on_img: ImageClickCallback =
+                std::rc::Rc::new(move |source, label, local_path, remote_url, win, cx| {
+                    ve_img.update(cx, |this, cx| {
+                        this.open_image_lightbox(source, label, local_path, remote_url, win, cx);
+                    });
+                });
             let img_preview = if kind == LibraryKind::Image {
                 resolve_image_source(&item.value)
                     .map(|(src, local_path, label)| {
-                        render_image_card(src, label, local_path, p, format!("lib-img-{idx}"))
+                        render_image_card(
+                            src,
+                            label,
+                            local_path,
+                            None,
+                            p,
+                            format!("lib-img-{idx}"),
+                            Some(on_img.clone()),
+                        )
                     })
                     .or_else(|| {
                         view.state.remote_images.get(&item.value).cloned().map(|src| {
@@ -371,14 +388,20 @@ pub fn render_library_page(
                                 src,
                                 item.title.clone(),
                                 None,
+                                Some(item.value.clone()),
                                 p,
                                 format!("lib-rimg-{idx}"),
+                                Some(on_img.clone()),
                             )
                         })
                     })
             } else {
                 None
             };
+            let is_video_item = matches!(kind, LibraryKind::Link | LibraryKind::File)
+                && hermes_host::is_video_ext(&item.value);
+            let val_play = item.value.clone();
+            let title_play = item.title.clone();
 
             list = list.child(
                 div()
@@ -450,6 +473,39 @@ pub fn render_library_page(
                                                     this.preview_html_artifact(html.clone(), win, cx);
                                                 }))
                                                 .child("Preview"),
+                                        )
+                                    })
+                                    .when(is_video_item, |d| {
+                                        d.child(
+                                            div()
+                                                .id(SharedString::from(format!("lib-play-{idx}")))
+                                                .cursor_pointer()
+                                                .px(px(8.0))
+                                                .py(px(3.0))
+                                                .rounded(px(4.0))
+                                                .bg(to_hsla(p.surface_brand))
+                                                .text_size(px(11.0))
+                                                .text_color(to_hsla(p.text_on_brand))
+                                                .on_click(cx.listener(move |this, _, win, cx| {
+                                                    let (lp, ru) = if kind == LibraryKind::Link {
+                                                        (None, Some(val_play.clone()))
+                                                    } else {
+                                                        (
+                                                            Some(std::path::PathBuf::from(
+                                                                &val_play,
+                                                            )),
+                                                            None,
+                                                        )
+                                                    };
+                                                    this.open_video_player(
+                                                        title_play.clone(),
+                                                        lp,
+                                                        ru,
+                                                        win,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child("Play"),
                                         )
                                     })
                                     .when(

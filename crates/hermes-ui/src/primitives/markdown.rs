@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, ClipboardItem, FontStyle, FontWeight, HighlightStyle, Image, ImageFormat,
     ImageSource, InteractiveText, ObjectFit, SharedString, StrikethroughStyle, StyledText,
-    UnderlineStyle, div, img, prelude::*, px, rgb,
+    UnderlineStyle, Window, div, img, prelude::*, px, rgb,
 };
 use hermes_protocol::decode_base64;
 use hermes_theme::{FONT_MONO, PortalPalette, TYPE_COMPACT, TYPE_META, ThemeMode, to_hsla};
@@ -813,15 +813,54 @@ fn syntax_colors(mode: ThemeMode) -> (gpui::Rgba, gpui::Rgba, gpui::Rgba, gpui::
     }
 }
 
-/// Render an inline image attachment card with optional local `Open` action.
+pub type ImageClickCallback = std::rc::Rc<
+    dyn Fn(ImageSource, String, Option<PathBuf>, Option<String>, &mut Window, &mut App),
+>;
+pub type VideoClickCallback =
+    std::rc::Rc<dyn Fn(String, Option<PathBuf>, Option<String>, &mut Window, &mut App)>;
+
+/// Render an inline image attachment card: clicking the image zooms in-app; footer has secondary `Open`.
 pub fn render_image_card(
     source: ImageSource,
     label: String,
     local_path: Option<PathBuf>,
+    remote_url: Option<String>,
     palette: &PortalPalette,
     id: String,
+    on_open: Option<ImageClickCallback>,
 ) -> AnyElement {
     let hover = to_hsla(palette.surface_hover);
+    let img_click_src = source.clone();
+    let img_click_lbl = label.clone();
+    let img_click_local = local_path.clone();
+    let img_click_remote = remote_url.clone();
+    let img_box = div()
+        .id(SharedString::from(format!("{id}-zoom")))
+        .cursor_pointer()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when_some(on_open, |d, cb| {
+            d.on_click(move |_, win, cx| {
+                cb(
+                    img_click_src.clone(),
+                    img_click_lbl.clone(),
+                    img_click_local.clone(),
+                    img_click_remote.clone(),
+                    win,
+                    cx,
+                );
+            })
+        })
+        .child(
+            img(source)
+                .w_full()
+                .max_h(px(400.0))
+                .object_fit(ObjectFit::Contain),
+        );
+
+    let has_external = local_path.is_some() || remote_url.is_some();
     div()
         .flex()
         .flex_col()
@@ -832,18 +871,14 @@ pub fn render_image_card(
         .border_color(to_hsla(palette.stroke_hairline))
         .bg(to_hsla(palette.code_bg))
         .overflow_hidden()
-        .child(
-            img(source)
-                .w_full()
-                .max_h(px(400.0))
-                .object_fit(ObjectFit::Contain),
-        )
+        .child(img_box)
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .px(px(10.0))
                 .py(px(5.0))
                 .border_t_1()
@@ -856,11 +891,12 @@ pub fn render_image_card(
                         .truncate()
                         .child(label),
                 )
-                .when_some(local_path, |d, path| {
+                .when(has_external, |d| {
                     d.child(
                         div()
                             .id(SharedString::from(id))
                             .cursor_pointer()
+                            .flex_shrink_0()
                             .px(px(6.0))
                             .py(px(2.0))
                             .rounded(px(4.0))
@@ -868,7 +904,125 @@ pub fn render_image_card(
                             .text_color(to_hsla(palette.text_secondary))
                             .hover(move |s| s.bg(hover))
                             .on_click(move |_, _, _| {
-                                let _ = hermes_host::open_local_file(&path);
+                                if let Some(ref path) = local_path {
+                                    let _ = hermes_host::open_local_file(path);
+                                } else if let Some(ref url) = remote_url {
+                                    let _ = hermes_host::open_external_url(url);
+                                }
+                            })
+                            .child("Open"),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+/// Render an inline video attachment card that launches the in-app WebView2 player modal.
+pub fn render_video_card(
+    label: String,
+    local_path: Option<PathBuf>,
+    remote_url: Option<String>,
+    palette: &PortalPalette,
+    id: String,
+    on_play: Option<VideoClickCallback>,
+) -> AnyElement {
+    let hover = to_hsla(palette.surface_hover);
+    let play_lbl = label.clone();
+    let play_local = local_path.clone();
+    let play_remote = remote_url.clone();
+    let has_external = local_path.is_some() || remote_url.is_some();
+
+    let stage = div()
+        .id(SharedString::from(format!("{id}-play")))
+        .cursor_pointer()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .w_full()
+        .h(px(128.0))
+        .bg(rgb(0x0b0c12))
+        .hover(move |s| s.bg(rgb(0x131520)))
+        .when_some(on_play, |d, cb| {
+            d.on_click(move |_, win, cx| {
+                cb(
+                    play_lbl.clone(),
+                    play_local.clone(),
+                    play_remote.clone(),
+                    win,
+                    cx,
+                );
+            })
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(44.0))
+                .h(px(44.0))
+                .rounded_full()
+                .bg(to_hsla(palette.surface_brand))
+                .text_size(px(18.0))
+                .text_color(to_hsla(palette.text_on_brand))
+                .child("▶"),
+        )
+        .child(
+            div()
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(palette.text_secondary))
+                .child("Play video in Tinklight"),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .max_w(px(460.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(to_hsla(palette.stroke_hairline))
+        .bg(to_hsla(palette.code_bg))
+        .overflow_hidden()
+        .child(stage)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .border_t_1()
+                .border_color(to_hsla(palette.stroke_hairline))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(palette.text_tertiary))
+                        .truncate()
+                        .child(label),
+                )
+                .when(has_external, |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("{id}-ext")))
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(palette.text_secondary))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(move |_, _, _| {
+                                if let Some(ref path) = local_path {
+                                    let _ = hermes_host::open_local_file(path);
+                                } else if let Some(ref url) = remote_url {
+                                    let _ = hermes_host::open_external_url(url);
+                                }
                             })
                             .child("Open"),
                     )
@@ -982,6 +1136,8 @@ pub fn render_markdown(
     remote_images: &HashMap<String, ImageSource>,
     copied_feedback: Option<&str>,
     on_copy: Option<CopyCallback>,
+    on_image: Option<ImageClickCallback>,
+    on_video: Option<VideoClickCallback>,
 ) -> AnyElement {
     let blocks = parse_blocks(text);
     let line_h = (body_size * 1.5).round();
@@ -1009,16 +1165,49 @@ pub fn render_markdown(
                     ))
                     .into_any_element()
             }
-            Block::Paragraph(content) => div()
-                .text_size(px(body_size))
-                .line_height(px(line_h))
-                .text_color(to_hsla(palette.text_primary))
-                .child(render_rich_text(
-                    content,
-                    palette,
-                    format!("md-p-{msg_id}-{idx}"),
-                ))
-                .into_any_element(),
+            Block::Paragraph(content) => {
+                let single_video_url = if content.links.len() == 1 {
+                    let url = &content.links[0].1;
+                    hermes_host::is_video_ext(url).then(|| url.clone())
+                } else {
+                    None
+                };
+                let p_el = div()
+                    .text_size(px(body_size))
+                    .line_height(px(line_h))
+                    .text_color(to_hsla(palette.text_primary))
+                    .child(render_rich_text(
+                        content,
+                        palette,
+                        format!("md-p-{msg_id}-{idx}"),
+                    ));
+                if let Some(url) = single_video_url {
+                    let lbl = url
+                        .split(['?', '#'])
+                        .next()
+                        .unwrap_or(&url)
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("video")
+                        .to_string();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(p_el)
+                        .child(render_video_card(
+                            lbl,
+                            None,
+                            Some(url),
+                            palette,
+                            format!("md-pvid-{msg_id}-{idx}"),
+                            on_video.clone(),
+                        ))
+                        .into_any_element()
+                } else {
+                    p_el.into_any_element()
+                }
+            }
             Block::Bullet(content) => div()
                 .flex()
                 .flex_row()
@@ -1124,7 +1313,30 @@ pub fn render_markdown(
                 tbl.into_any_element()
             }
             Block::Image { alt, dest } => {
-                if let Some((source, local_path, fallback_label)) = resolve_image_source(&dest) {
+                if hermes_host::is_video_ext(&dest) {
+                    let local_path = normalize_local_media_path(&dest).filter(|p| p.is_file());
+                    let remote_url = local_path.is_none().then(|| dest.trim().to_string());
+                    let lbl = if alt.trim().is_empty() {
+                        local_path
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_else(|| dest.trim())
+                            .to_string()
+                    } else {
+                        alt
+                    };
+                    render_video_card(
+                        lbl,
+                        local_path,
+                        remote_url,
+                        palette,
+                        format!("md-vid-{msg_id}-{idx}"),
+                        on_video.clone(),
+                    )
+                } else if let Some((source, local_path, fallback_label)) =
+                    resolve_image_source(&dest)
+                {
                     let lbl = if alt.trim().is_empty() {
                         fallback_label
                     } else {
@@ -1134,8 +1346,10 @@ pub fn render_markdown(
                         source,
                         lbl,
                         local_path,
+                        None,
                         palette,
                         format!("md-img-open-{msg_id}-{idx}"),
+                        on_image.clone(),
                     )
                 } else if let Some(remote_src) = remote_images.get(dest.trim()).cloned() {
                     let lbl = if alt.trim().is_empty() {
@@ -1147,8 +1361,10 @@ pub fn render_markdown(
                         remote_src,
                         lbl,
                         None,
+                        Some(dest.trim().to_string()),
                         palette,
                         format!("md-rimg-{msg_id}-{idx}"),
+                        on_image.clone(),
                     )
                 } else {
                     div()
@@ -1172,6 +1388,16 @@ pub fn render_markdown(
             Block::MediaFile { label, path } => {
                 let hover = to_hsla(palette.surface_hover);
                 let exists = path.is_file();
+                if exists && hermes_host::is_video_ext(&path.to_string_lossy()) {
+                    render_video_card(
+                        label,
+                        Some(path),
+                        None,
+                        palette,
+                        format!("md-vid-file-{msg_id}-{idx}"),
+                        on_video.clone(),
+                    )
+                } else {
                 div()
                     .flex()
                     .flex_row()
@@ -1211,6 +1437,7 @@ pub fn render_markdown(
                         )
                     })
                     .into_any_element()
+                }
             }
             Block::Code { lang, code } => {
                 let lang_label = if lang.is_empty() {

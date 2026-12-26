@@ -160,6 +160,12 @@ pub fn render_overlay(
             Some(render_session_picker(view, window, cx).into_any_element())
         }
         ActiveOverlay::FindBar => Some(render_find_bar(view, window, cx).into_any_element()),
+        ActiveOverlay::ImageLightbox => {
+            Some(render_image_lightbox(view, window, cx).into_any_element())
+        }
+        ActiveOverlay::VideoPlayer => {
+            Some(render_video_player_modal(view, window, cx).into_any_element())
+        }
     }
 }
 
@@ -851,6 +857,405 @@ fn render_session_picker(
         )
 }
 
+/// Deterministic centered geometry `(x, y, width, height)` for the embedded video player modal.
+pub fn video_modal_rect(vp_w: f32, vp_h: f32) -> (f32, f32, f32, f32) {
+    let w = (vp_w * 0.84)
+        .clamp(360.0, 1120.0)
+        .min((vp_w - 24.0).max(200.0));
+    let h = (vp_h * 0.80)
+        .clamp(260.0, 760.0)
+        .min((vp_h - 24.0).max(160.0));
+    let x = ((vp_w - w) * 0.5).max(0.0);
+    let y = ((vp_h - h) * 0.5).max(0.0);
+    (x, y, w, h)
+}
+
+fn render_image_lightbox(
+    view: &HermesAppView,
+    _window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Stateful<gpui::Div> {
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let Some(lb) = view.state.image_lightbox.clone() else {
+        return div().id("img-lightbox-empty");
+    };
+    let zoom = lb.zoom;
+    let zoom_label = lb.zoom_label();
+    let local_ext = lb.local_path.clone();
+    let remote_ext = lb.remote_url.clone();
+    let has_ext = local_ext.is_some() || remote_ext.is_some();
+
+    let stage = if zoom <= 0.0 {
+        div()
+            .id("img-lb-stage-fit")
+            .flex_1()
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _win, cx| {
+                cx.stop_propagation();
+                if let Some(ref mut s) = this.state.image_lightbox {
+                    s.zoom = 1.5;
+                }
+                cx.notify();
+            }))
+            .child(
+                gpui::img(lb.source)
+                    .max_w_full()
+                    .max_h_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+    } else {
+        let w = (920.0 * zoom).clamp(220.0, 3680.0);
+        let h = (640.0 * zoom).clamp(160.0, 2560.0);
+        div()
+            .id("img-lb-stage-zoom")
+            .flex_1()
+            .w_full()
+            .h_full()
+            .overflow_scroll()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _win, cx| {
+                cx.stop_propagation();
+                if let Some(ref mut s) = this.state.image_lightbox {
+                    s.reset_fit();
+                }
+                cx.notify();
+            }))
+            .child(
+                gpui::img(lb.source)
+                    .w(px(w))
+                    .h(px(h))
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+    };
+
+    div()
+        .id("img-lightbox-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h_full()
+        .flex()
+        .flex_col()
+        .bg(gpui::rgba(0x000000d4))
+        .on_click(cx.listener(|this, _, win, cx| {
+            this.close_overlay(win, cx);
+        }))
+        .child(
+            div()
+                .id("img-lb-toolbar")
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .w_full()
+                .h(px(44.0))
+                .px(px(14.0))
+                .bg(to_hsla(p.elevated))
+                .border_b_1()
+                .border_color(to_hsla(p.stroke_divider))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(FONT_MONO)
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_primary))
+                        .child(lb.label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .id("img-lb-out")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    if let Some(ref mut s) = this.state.image_lightbox {
+                                        s.step_zoom_out();
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("−"),
+                        )
+                        .child(
+                            div()
+                                .id("img-lb-fit")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(if zoom <= 0.0 {
+                                    p.surface_brand_selected
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(if zoom <= 0.0 {
+                                    p.text_brand
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    if let Some(ref mut s) = this.state.image_lightbox {
+                                        s.reset_fit();
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("Fit"),
+                        )
+                        .child(
+                            div()
+                                .id("img-lb-100")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(if (zoom - 1.0).abs() < 0.01 {
+                                    p.surface_brand_selected
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_secondary))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    if let Some(ref mut s) = this.state.image_lightbox {
+                                        s.zoom = 1.0;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("100%"),
+                        )
+                        .child(
+                            div()
+                                .id("img-lb-in")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    if let Some(ref mut s) = this.state.image_lightbox {
+                                        s.step_zoom_in();
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("+"),
+                        )
+                        .child(
+                            div()
+                                .px(px(7.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_machine))
+                                .font_family(FONT_MONO)
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child(zoom_label),
+                        )
+                        .when(has_ext, |d| {
+                            d.child(
+                                div()
+                                    .id("img-lb-ext")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(move |_, _, _| {
+                                        if let Some(ref path) = local_ext {
+                                            let _ = hermes_host::open_local_file(path);
+                                        } else if let Some(ref url) = remote_ext {
+                                            let _ = hermes_host::open_external_url(url);
+                                        }
+                                    })
+                                    .child("Open"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("img-lb-close")
+                                .cursor_pointer()
+                                .px(px(9.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, win, cx| {
+                                    this.close_overlay(win, cx);
+                                }))
+                                .child("×"),
+                        ),
+                ),
+        )
+        .child(stage)
+}
+
+fn render_video_player_modal(
+    view: &HermesAppView,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Stateful<gpui::Div> {
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let Some(vp_state) = view.state.video_player.clone() else {
+        return div().id("vid-modal-empty");
+    };
+    let vp = window.viewport_size();
+    let (mx, my, mw, mh) = video_modal_rect(f32::from(vp.width), f32::from(vp.height));
+    let local_ext = vp_state.local_path.clone();
+    let remote_ext = vp_state.remote_url.clone();
+    let has_ext = local_ext.is_some() || remote_ext.is_some();
+
+    div()
+        .id("vid-modal-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h_full()
+        .bg(gpui::rgba(0x000000cc))
+        .on_click(cx.listener(|this, _, win, cx| {
+            this.close_overlay(win, cx);
+        }))
+        .child(
+            div()
+                .id("vid-modal-frame")
+                .absolute()
+                .left(px(mx))
+                .top(px(my))
+                .w(px(mw))
+                .h(px(mh))
+                .flex()
+                .flex_col()
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(to_hsla(p.stroke_divider))
+                .bg(gpui::rgb(0x000000))
+                .overflow_hidden()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .w_full()
+                        .h(px(44.0))
+                        .flex_shrink_0()
+                        .px(px(14.0))
+                        .bg(to_hsla(p.elevated))
+                        .border_b_1()
+                        .border_color(to_hsla(p.stroke_divider))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(FONT_MONO)
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .child(vp_state.label),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .flex_shrink_0()
+                                .when(has_ext, |d| {
+                                    d.child(
+                                        div()
+                                            .id("vid-modal-ext")
+                                            .cursor_pointer()
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(to_hsla(p.surface_keycap))
+                                            .text_size(px(TYPE_META))
+                                            .text_color(to_hsla(p.text_brand))
+                                            .hover(move |s| s.bg(hover))
+                                            .on_click(move |_, _, _| {
+                                                if let Some(ref path) = local_ext {
+                                                    let _ = hermes_host::open_local_file(path);
+                                                } else if let Some(ref url) = remote_ext {
+                                                    let _ = hermes_host::open_external_url(url);
+                                                }
+                                            })
+                                            .child("Open externally"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("vid-modal-close")
+                                        .cursor_pointer()
+                                        .px(px(9.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(p.surface_keycap))
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(p.text_primary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(|this, _, win, cx| {
+                                            this.close_overlay(win, cx);
+                                        }))
+                                        .child("×"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui::rgb(0x000000))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child(if cfg!(windows) {
+                            "Loading video player…"
+                        } else {
+                            "Embedded WebView2 video playback is Windows-only. Click Open externally."
+                        }),
+                ),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,5 +1272,29 @@ mod tests {
         assert_eq!(model_picker_scroll_index(&flat, &ranked, "", 1), 2);
         assert_eq!(model_picker_scroll_index(&flat, &ranked, "", 2), 4);
         assert_eq!(model_picker_scroll_index(&flat, &ranked, "gpt", 2), 2);
+    }
+
+    #[test]
+    fn image_lightbox_zoom_stepping_and_video_modal_rect() {
+        let mut lb = crate::state::ImageLightboxState {
+            source: gpui::ImageSource::from(std::path::PathBuf::from("demo.png")),
+            label: "demo.png".into(),
+            local_path: None,
+            remote_url: None,
+            zoom: 0.0,
+        };
+        assert_eq!(lb.zoom_label(), "Fit");
+        lb.step_zoom_in();
+        assert_eq!(lb.zoom_label(), "125%");
+        lb.step_zoom_out();
+        assert_eq!(lb.zoom_label(), "100%");
+        lb.reset_fit();
+        assert_eq!(lb.zoom_label(), "Fit");
+
+        let (x, y, w, h) = video_modal_rect(1280.0, 720.0);
+        assert!((360.0..=1120.0).contains(&w));
+        assert!((260.0..=760.0).contains(&h));
+        assert!((x + w * 0.5 - 640.0).abs() < 1.0);
+        assert!((y + h * 0.5 - 360.0).abs() < 1.0);
     }
 }

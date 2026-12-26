@@ -113,6 +113,7 @@ pub struct HermesAppView {
     pub pty: NativePtyManager,
     pub audio_recorder: Option<hermes_host::NativeAudioRecorder>,
     pub webview: Option<EmbeddedWebView>,
+    pub video_webview: Option<EmbeddedWebView>,
     pub cmd_tx: UnboundedSender<AppCommand>,
     pub main_hwnd: isize,
     pub resizing_right_sidebar: bool,
@@ -808,6 +809,7 @@ impl HermesAppView {
             pty: NativePtyManager::new(),
             audio_recorder: None,
             webview: None,
+            video_webview: None,
             cmd_tx,
             main_hwnd: 0,
             resizing_right_sidebar: false,
@@ -2741,45 +2743,138 @@ impl HermesAppView {
     }
 
     /// Hide child WebView2 whenever Preview tab is inactive or any modal overlay is open,
-    /// so the native HWND never z-occludes GPUI dialogs.
+    /// so the native HWND never z-occludes GPUI dialogs. Also manages the embedded video modal WebView2.
     pub fn sync_preview_webview(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
-        let should_show = self.state.right_open
+        let should_show_preview = self.state.right_open
             && self.state.right_tab == RightPaneTab::Preview
             && self.state.active_page == ActivePage::Chat
             && self.state.overlay == ActiveOverlay::None;
 
-        if !should_show {
+        if !should_show_preview {
             if let Some(wv) = &self.webview {
                 wv.set_visible(false);
             }
-            return;
-        }
-
-        let vp = window.viewport_size();
-        let pane_w = crate::right_sidebar::right_pane_width(
-            self.state.right_tab,
-            self.state.right_wide,
-            self.state.prefs.right_width,
-        );
-        let top_y = (TITLEBAR_HEIGHT + 44.0) as f64;
-        let x = (f32::from(vp.width) - pane_w).max(0.0) as f64;
-        let h = (f32::from(vp.height) - top_y as f32 - STATUSBAR_HEIGHT).max(120.0) as f64;
-
-        if let Some(wv) = &self.webview {
-            wv.set_bounds(x, top_y, pane_w as f64, h);
-            wv.set_visible(true);
         } else {
-            let init_url = (!self.state.preview_url.is_empty()).then_some(self.state.preview_url.as_str());
-            match EmbeddedWebView::create_child(window, x, top_y, pane_w as f64, h, init_url) {
-                Ok(wv) => {
-                    self.webview = Some(wv);
-                    self.state.preview_error = None;
-                }
-                Err(e) => {
-                    self.state.preview_error = Some(e);
+            let vp = window.viewport_size();
+            let pane_w = crate::right_sidebar::right_pane_width(
+                self.state.right_tab,
+                self.state.right_wide,
+                self.state.prefs.right_width,
+            );
+            let top_y = (TITLEBAR_HEIGHT + 44.0) as f64;
+            let x = (f32::from(vp.width) - pane_w).max(0.0) as f64;
+            let h = (f32::from(vp.height) - top_y as f32 - STATUSBAR_HEIGHT).max(120.0) as f64;
+
+            if let Some(wv) = &self.webview {
+                wv.set_bounds(x, top_y, pane_w as f64, h);
+                wv.set_visible(true);
+            } else {
+                let init_url =
+                    (!self.state.preview_url.is_empty()).then_some(self.state.preview_url.as_str());
+                match EmbeddedWebView::create_child(window, x, top_y, pane_w as f64, h, init_url) {
+                    Ok(wv) => {
+                        self.webview = Some(wv);
+                        self.state.preview_error = None;
+                    }
+                    Err(e) => {
+                        self.state.preview_error = Some(e);
+                    }
                 }
             }
         }
+
+        // Embedded video modal WebView2
+        if self.state.overlay == ActiveOverlay::VideoPlayer
+            && let Some(ref vp_state) = self.state.video_player
+        {
+            let vp = window.viewport_size();
+            let (mx, my, mw, mh) =
+                crate::overlays::video_modal_rect(f32::from(vp.width), f32::from(vp.height));
+            let vx = (mx + 1.0) as f64;
+            let vy = (my + 44.0) as f64;
+            let vw = (mw - 2.0).max(10.0) as f64;
+            let vh = (mh - 45.0).max(10.0) as f64;
+            if let Some(wv) = &self.video_webview {
+                if wv.url().as_deref() != Some(vp_state.player_url.as_str()) {
+                    let _ = wv.load_url(&vp_state.player_url);
+                }
+                wv.set_bounds(vx, vy, vw, vh);
+                wv.set_visible(true);
+            } else if let Ok(wv) = EmbeddedWebView::create_child(
+                window,
+                vx,
+                vy,
+                vw,
+                vh,
+                Some(&vp_state.player_url),
+            ) {
+                self.video_webview = Some(wv);
+            }
+        } else if let Some(wv) = &self.video_webview {
+            wv.set_visible(false);
+        }
+    }
+
+    pub fn open_image_lightbox(
+        &mut self,
+        source: gpui::ImageSource,
+        label: String,
+        local_path: Option<std::path::PathBuf>,
+        remote_url: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.image_lightbox = Some(crate::state::ImageLightboxState {
+            source,
+            label,
+            local_path,
+            remote_url,
+            zoom: 0.0,
+        });
+        self.open_overlay(ActiveOverlay::ImageLightbox, window, cx);
+    }
+
+    pub fn open_video_player(
+        &mut self,
+        label: String,
+        local_path: Option<std::path::PathBuf>,
+        remote_url: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let srv = match hermes_host::LocalMediaServer::global() {
+            Ok(s) => s,
+            Err(_) => {
+                if let Some(ref p) = local_path {
+                    let _ = hermes_host::open_local_file(p);
+                } else if let Some(ref u) = remote_url {
+                    let _ = hermes_host::open_external_url(u);
+                }
+                return;
+            }
+        };
+        let reg = if let Some(ref p) = local_path {
+            srv.register_local_video(p)
+        } else if let Some(ref u) = remote_url {
+            srv.register_remote_video(u)
+        } else {
+            return;
+        };
+        let Ok(player_url) = reg else {
+            if let Some(ref p) = local_path {
+                let _ = hermes_host::open_local_file(p);
+            } else if let Some(ref u) = remote_url {
+                let _ = hermes_host::open_external_url(u);
+            }
+            return;
+        };
+        self.state.video_player = Some(crate::state::VideoPlayerState {
+            label,
+            player_url,
+            local_path,
+            remote_url,
+        });
+        self.open_overlay(ActiveOverlay::VideoPlayer, window, cx);
     }
 
     fn try_handle_desktop_bridge_request(
@@ -3089,7 +3184,7 @@ impl HermesAppView {
                 Some(self.session_picker_input.read(cx).focus_handle.clone())
             }
             ActiveOverlay::FindBar => Some(self.find_input.read(cx).focus_handle.clone()),
-            ActiveOverlay::None => None,
+            ActiveOverlay::ImageLightbox | ActiveOverlay::VideoPlayer | ActiveOverlay::None => None,
         };
         if let Some(h) = fh {
             window.focus(&h, cx);
@@ -3099,6 +3194,15 @@ impl HermesAppView {
     }
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.overlay == ActiveOverlay::VideoPlayer
+            && let Some(wv) = &self.video_webview
+        {
+            // Stop video & audio immediately on close.
+            let _ = wv.load_url("about:blank");
+            wv.set_visible(false);
+        }
+        self.state.image_lightbox = None;
+        self.state.video_player = None;
         self.state.overlay = ActiveOverlay::None;
         self.state.model_picker_for_bot = false;
         self.state.find_matches.clear();
@@ -4275,6 +4379,18 @@ impl HermesAppView {
                 }
                 _ => {}
             }
+        } else if self.state.overlay == ActiveOverlay::ImageLightbox
+            && matches!(ks.key.as_str(), "+" | "=" | "-" | "0")
+        {
+            if let Some(ref mut lb) = self.state.image_lightbox {
+                match ks.key.as_str() {
+                    "+" | "=" => lb.step_zoom_in(),
+                    "-" => lb.step_zoom_out(),
+                    "0" => lb.reset_fit(),
+                    _ => {}
+                }
+                cx.notify();
+            }
         } else if ks.key == "escape" {
             if self.state.overlay != ActiveOverlay::None {
                 self.close_overlay(window, cx);
@@ -4342,7 +4458,9 @@ impl Render for HermesAppView {
         );
         if self.last_viewport != Some(vp_key) {
             self.last_viewport = Some(vp_key);
-            if self.state.right_open {
+            if self.state.overlay == ActiveOverlay::VideoPlayer {
+                self.sync_preview_webview(window, cx);
+            } else if self.state.right_open {
                 match self.state.right_tab {
                     RightPaneTab::Preview => self.sync_preview_webview(window, cx),
                     RightPaneTab::Terminal => self.sync_terminal_size(window),

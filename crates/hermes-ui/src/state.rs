@@ -1143,6 +1143,50 @@ pub enum ActiveOverlay {
     ModelPicker,
     SessionPicker,
     FindBar,
+    ImageLightbox,
+    VideoPlayer,
+}
+
+#[derive(Clone)]
+pub struct ImageLightboxState {
+    pub source: gpui::ImageSource,
+    pub label: String,
+    pub local_path: Option<PathBuf>,
+    pub remote_url: Option<String>,
+    /// `0.0` = Fit to window; otherwise explicit zoom multiplier (`0.25..=4.0`).
+    pub zoom: f32,
+}
+
+impl ImageLightboxState {
+    pub fn step_zoom_in(&mut self) {
+        let base = if self.zoom <= 0.0 { 1.0 } else { self.zoom };
+        self.zoom = (base + 0.25).clamp(0.25, 4.0);
+    }
+
+    pub fn step_zoom_out(&mut self) {
+        let base = if self.zoom <= 0.0 { 1.0 } else { self.zoom };
+        self.zoom = (base - 0.25).clamp(0.25, 4.0);
+    }
+
+    pub fn reset_fit(&mut self) {
+        self.zoom = 0.0;
+    }
+
+    pub fn zoom_label(&self) -> String {
+        if self.zoom <= 0.0 {
+            "Fit".to_string()
+        } else {
+            format!("{}%", (self.zoom * 100.0).round() as u32)
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct VideoPlayerState {
+    pub label: String,
+    pub player_url: String,
+    pub local_path: Option<PathBuf>,
+    pub remote_url: Option<String>,
 }
 
 pub struct AppState {
@@ -1377,6 +1421,8 @@ pub struct AppState {
     pub webapp_access: Option<Value>,
     pub webapp_notice: Option<String>,
     pub live_voice_active: bool,
+    pub image_lightbox: Option<ImageLightboxState>,
+    pub video_player: Option<VideoPlayerState>,
 }
 
 impl Default for AppState {
@@ -1623,6 +1669,8 @@ impl AppState {
             webapp_access: None,
             webapp_notice: None,
             live_voice_active: false,
+            image_lightbox: None,
+            video_player: None,
         };
         st.rebuild_fs_entries();
         st.refresh_saved_token_flags();

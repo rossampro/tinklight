@@ -4,6 +4,7 @@ pub mod external;
 pub mod files;
 pub mod fs_tree;
 pub mod git;
+pub mod media_server;
 pub mod paths;
 pub mod pty;
 pub mod single_instance;
@@ -28,6 +29,7 @@ pub use git::{
     git_stage, git_status, git_unstage, git_worktree_add, git_worktree_remove, parse_gh_prs_json,
     parse_porcelain_status, parse_worktrees,
 };
+pub use media_server::{LocalMediaServer, is_video_ext, parse_byte_range, video_mime_for_ext};
 pub use paths::{
     connections_path, desktop_state_dir, migrate_legacy_state, display_hermes_home, hermes_home, hermes_root,
     log_file_path, preferences_path, profile_avatar_in_dir, profile_avatar_path,

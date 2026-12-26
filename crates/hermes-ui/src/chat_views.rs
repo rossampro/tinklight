@@ -8,7 +8,8 @@ use serde_json::json;
 
 use crate::app_view::HermesAppView;
 use crate::primitives::{
-    PortalIcon, render_icon, render_image_card, render_markdown, resolve_image_source,
+    ImageClickCallback, PortalIcon, VideoClickCallback, render_icon, render_image_card,
+    render_markdown, render_video_card, resolve_image_source,
 };
 use crate::state::{ChatMessage, MessageRole, PendingRequest, extract_html_code_block};
 
@@ -337,15 +338,65 @@ fn render_message_row(
             );
             let mut extra_media = div().flex().flex_col().items_end().gap(px(6.0));
             let mut has_media = false;
+            let on_img_u: ImageClickCallback = {
+                let ve = view_entity.clone();
+                std::rc::Rc::new(move |source, label, local_path, remote_url, win, cx| {
+                    ve.update(cx, |this, cx| {
+                        this.open_image_lightbox(source, label, local_path, remote_url, win, cx);
+                    });
+                })
+            };
+            let on_vid_u: VideoClickCallback = {
+                let ve = view_entity.clone();
+                std::rc::Rc::new(move |label, local_path, remote_url, win, cx| {
+                    ve.update(cx, |this, cx| {
+                        this.open_video_player(label, local_path, remote_url, win, cx);
+                    });
+                })
+            };
             for (mi, raw_media) in msg.media_paths.iter().enumerate() {
-                if let Some((src, local_path, label)) = resolve_image_source(raw_media) {
+                if hermes_host::is_video_ext(raw_media) {
+                    let pth = std::path::PathBuf::from(raw_media);
+                    let (local_path, remote_url, label) = if pth.is_file() {
+                        let lbl = pth
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("video")
+                            .to_string();
+                        (Some(pth), None, lbl)
+                    } else if raw_media.starts_with("http://") || raw_media.starts_with("https://")
+                    {
+                        let lbl = raw_media
+                            .split(['?', '#'])
+                            .next()
+                            .unwrap_or(raw_media)
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or("video")
+                            .to_string();
+                        (None, Some(raw_media.clone()), lbl)
+                    } else {
+                        continue;
+                    };
+                    has_media = true;
+                    extra_media = extra_media.child(render_video_card(
+                        label,
+                        local_path,
+                        remote_url,
+                        p,
+                        format!("user-vid-{}-{mi}", msg.id),
+                        Some(on_vid_u.clone()),
+                    ));
+                } else if let Some((src, local_path, label)) = resolve_image_source(raw_media) {
                     has_media = true;
                     extra_media = extra_media.child(render_image_card(
                         src,
                         label,
                         local_path,
+                        None,
                         p,
                         format!("user-img-open-{}-{mi}", msg.id),
+                        Some(on_img_u.clone()),
                     ));
                 }
             }
@@ -535,6 +586,22 @@ fn render_message_row(
                 );
 
             if msg.notice_expanded && !msg.text.is_empty() {
+                let on_img_n: ImageClickCallback = {
+                    let ve = view_entity.clone();
+                    std::rc::Rc::new(move |source, label, local_path, remote_url, win, cx| {
+                        ve.update(cx, |this, cx| {
+                            this.open_image_lightbox(source, label, local_path, remote_url, win, cx);
+                        });
+                    })
+                };
+                let on_vid_n: VideoClickCallback = {
+                    let ve = view_entity.clone();
+                    std::rc::Rc::new(move |label, local_path, remote_url, win, cx| {
+                        ve.update(cx, |this, cx| {
+                            this.open_video_player(label, local_path, remote_url, win, cx);
+                        });
+                    })
+                };
                 card = card.child(
                     div()
                         .w_full()
@@ -552,6 +619,8 @@ fn render_message_row(
                             remote_images,
                             copied_feedback,
                             Some(on_copy.clone()),
+                            Some(on_img_n),
+                            Some(on_vid_n),
                         )),
                 );
             }
@@ -742,6 +811,22 @@ fn render_message_row(
                 body = body.child(card);
             }
 
+            let on_img_a: ImageClickCallback = {
+                let ve = view_entity.clone();
+                std::rc::Rc::new(move |source, label, local_path, remote_url, win, cx| {
+                    ve.update(cx, |this, cx| {
+                        this.open_image_lightbox(source, label, local_path, remote_url, win, cx);
+                    });
+                })
+            };
+            let on_vid_a: VideoClickCallback = {
+                let ve = view_entity.clone();
+                std::rc::Rc::new(move |label, local_path, remote_url, win, cx| {
+                    ve.update(cx, |this, cx| {
+                        this.open_video_player(label, local_path, remote_url, win, cx);
+                    });
+                })
+            };
             if is_selecting && !msg.text.is_empty() {
                 body = body.child(render_select_box(
                     msg.id.clone(),
@@ -760,6 +845,8 @@ fn render_message_row(
                     remote_images,
                     copied_feedback,
                     Some(on_copy.clone()),
+                    Some(on_img_a.clone()),
+                    Some(on_vid_a.clone()),
                 ));
             } else if msg.streaming {
                 body = body.child(
@@ -771,16 +858,50 @@ fn render_message_row(
             }
 
             for (mi, raw_media) in msg.media_paths.iter().enumerate() {
-                if !msg.text.contains(raw_media.as_str())
-                    && let Some((src, local_path, label)) = resolve_image_source(raw_media)
-                {
-                    body = body.child(render_image_card(
-                        src,
-                        label,
-                        local_path,
-                        p,
-                        format!("asst-img-open-{}-{mi}", msg.id),
-                    ));
+                if !msg.text.contains(raw_media.as_str()) {
+                    if hermes_host::is_video_ext(raw_media) {
+                        let pth = std::path::PathBuf::from(raw_media);
+                        let (local_path, remote_url, label) = if pth.is_file() {
+                            let lbl = pth
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("video")
+                                .to_string();
+                            (Some(pth), None, lbl)
+                        } else if raw_media.starts_with("http://")
+                            || raw_media.starts_with("https://")
+                        {
+                            let lbl = raw_media
+                                .split(['?', '#'])
+                                .next()
+                                .unwrap_or(raw_media)
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or("video")
+                                .to_string();
+                            (None, Some(raw_media.clone()), lbl)
+                        } else {
+                            continue;
+                        };
+                        body = body.child(render_video_card(
+                            label,
+                            local_path,
+                            remote_url,
+                            p,
+                            format!("asst-vid-{}-{mi}", msg.id),
+                            Some(on_vid_a.clone()),
+                        ));
+                    } else if let Some((src, local_path, label)) = resolve_image_source(raw_media) {
+                        body = body.child(render_image_card(
+                            src,
+                            label,
+                            local_path,
+                            None,
+                            p,
+                            format!("asst-img-open-{}-{mi}", msg.id),
+                            Some(on_img_a.clone()),
+                        ));
+                    }
                 }
             }
 
