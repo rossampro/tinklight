@@ -56,10 +56,25 @@ pub fn recent_logs() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Dispatch `open::that_detached` on a dedicated OS thread so Win32 `ShellExecuteExW`
+/// never pumps a nested message loop on GPUI's UI thread (which re-enters `WndProc`
+/// and panics with `RefCell already borrowed`).
+fn spawn_open_detached(target: std::ffi::OsString) -> std::io::Result<()> {
+    let label = target.to_string_lossy().into_owned();
+    std::thread::Builder::new()
+        .name("tinklight-open".into())
+        .spawn(move || {
+            if let Err(e) = open::that_detached(&target) {
+                log_line("WARN", &format!("failed to open {label}: {e}"));
+            }
+        })
+        .map(|_| ())
+}
+
 pub fn open_logs_dir() -> std::io::Result<()> {
     let dir = desktop_state_dir();
     fs::create_dir_all(&dir)?;
-    open::that_detached(&dir)
+    spawn_open_detached(dir.into_os_string())
 }
 
 const SAFE_OPEN_EXTENSIONS: &[&str] = &[
@@ -92,7 +107,7 @@ pub fn open_local_file(path: &std::path::Path) -> std::io::Result<()> {
             "blocked opening potentially executable file type",
         ));
     }
-    open::that_detached(path)
+    spawn_open_detached(path.as_os_str().to_os_string())
 }
 
 #[cfg(test)]
@@ -117,7 +132,7 @@ mod tests {
 
     #[test]
     fn safe_open_local_path_allows_media_docs_and_blocks_executables() {
-        for safe in ["shot.png", "clip.MP4", "report.pdf", "notes.md", "track.mp3"] {
+        for safe in ["shot.png", "clip.MP4", "report.pdf", "notes.md", "track.mp3", "data.csv"] {
             assert!(is_safe_open_local_path(Path::new(safe)), "expected safe: {safe}");
         }
         for unsafe_path in [
@@ -136,5 +151,21 @@ mod tests {
                 "expected blocked: {unsafe_path}"
             );
         }
+    }
+
+    #[test]
+    fn open_local_file_validates_synchronously_before_spawning() {
+        let missing = std::env::temp_dir().join("tinklight_nonexistent_open_test.csv");
+        let _ = fs::remove_file(&missing);
+        assert_eq!(
+            open_local_file(&missing).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+
+        let unsafe_file = std::env::temp_dir().join(format!("tinklight_unsafe_{}.exe", std::process::id()));
+        fs::write(&unsafe_file, b"nope").unwrap();
+        let err = open_local_file(&unsafe_file).unwrap_err();
+        let _ = fs::remove_file(&unsafe_file);
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }

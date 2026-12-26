@@ -21,5 +21,14 @@ pub fn validate_external_url(raw: &str) -> Result<Url, ExternalUrlError> {
 
 pub fn open_external_url(raw: &str) -> Result<(), ExternalUrlError> {
     let url = validate_external_url(raw)?;
-    open::that_detached(url.as_str()).map_err(|e| ExternalUrlError::Launch(e.to_string()))
+    let url_str = url.to_string();
+    std::thread::Builder::new()
+        .name("tinklight-open-url".into())
+        .spawn(move || {
+            if let Err(e) = open::that_detached(&url_str) {
+                crate::files::log_line("WARN", &format!("failed to open URL {url_str}: {e}"));
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| ExternalUrlError::Launch(e.to_string()))
 }
