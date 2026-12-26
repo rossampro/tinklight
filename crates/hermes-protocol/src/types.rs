@@ -472,6 +472,8 @@ pub struct PromptSubmitParams {
     pub attachments: Option<Vec<PromptAttachmentRef>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_resume: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1029,6 +1031,16 @@ pub struct SlashExecResult {
     pub message: Option<String>,
     #[serde(default)]
     pub target: Option<String>,
+    #[serde(default)]
+    pub notice: Option<String>,
+    #[serde(default)]
+    pub goal_resume: Option<String>,
+    #[serde(default)]
+    pub display: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1051,6 +1063,16 @@ pub struct CommandDispatchResult {
     pub message: Option<String>,
     #[serde(default)]
     pub target: Option<String>,
+    #[serde(default)]
+    pub notice: Option<String>,
+    #[serde(default)]
+    pub goal_resume: Option<String>,
+    #[serde(default)]
+    pub display: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 /// Standard RFC 4648 base64 encoder with `=` padding (zero extra dependencies).

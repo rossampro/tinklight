@@ -61,6 +61,10 @@ pub enum AppCommand {
         revision: u64,
         generation: u64,
     },
+    CreateSessionAndSlash {
+        profile: String,
+        command: String,
+    },
     SubmitPrompt {
         profile: String,
         session_id: String,
@@ -68,6 +72,7 @@ pub enum AppCommand {
         attachments: Vec<PendingAttachment>,
         queued: bool,
         reply_to: Option<Value>,
+        goal_resume: Option<String>,
     },
     SteerQueued {
         profile: String,
@@ -940,10 +945,18 @@ pub enum GatewayUiUpdate {
         session_id: String,
         output: String,
     },
-    SkillPrompt {
+    SlashSendPrompt {
         profile: String,
         session_id: String,
         message: String,
+        display: Option<String>,
+        notice: Option<String>,
+        goal_resume: Option<String>,
+    },
+    SlashPrefill {
+        session_id: String,
+        message: String,
+        notice: Option<String>,
     },
     Event(GatewayEventEnvelope),
     ServerRequest(InboundServerRequest),

@@ -231,6 +231,7 @@ mod tests {
                     mime: "image/png".into(),
                 }]),
                 reply_to: Some(json!({ "message_id": "m1", "preview": "hello" })),
+                goal_resume: Some("goal-1".into()),
             })
             .unwrap(),
         );
@@ -434,5 +435,32 @@ mod tests {
             })
             .unwrap(),
         );
+    }
+
+    #[test]
+    fn slash_exec_result_deserializes_send_and_prefill_directives() {
+        let send: SlashExecResult = serde_json::from_value(json!({
+            "type": "send",
+            "message": "Start working on the goal now.",
+            "display": "/goal Ship parity",
+            "notice": "Goal set (max 15 turns).",
+            "goal_resume": "g-123"
+        }))
+        .unwrap();
+        assert_eq!(send.kind.as_deref(), Some("send"));
+        assert_eq!(send.message.as_deref(), Some("Start working on the goal now."));
+        assert_eq!(send.display.as_deref(), Some("/goal Ship parity"));
+        assert_eq!(send.notice.as_deref(), Some("Goal set (max 15 turns)."));
+        assert_eq!(send.goal_resume.as_deref(), Some("g-123"));
+
+        let prefill: SlashExecResult = serde_json::from_value(json!({
+            "type": "prefill",
+            "message": "draft text",
+            "notice": "Ready to edit"
+        }))
+        .unwrap();
+        assert_eq!(prefill.kind.as_deref(), Some("prefill"));
+        assert_eq!(prefill.message.as_deref(), Some("draft text"));
+        assert_eq!(prefill.notice.as_deref(), Some("Ready to edit"));
     }
 }

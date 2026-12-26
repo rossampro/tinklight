@@ -1396,19 +1396,65 @@ impl HermesAppView {
                 tr.messages.push(ChatMessage::system_note(output));
                 self.sync_transcript_list_len();
             }
-            GatewayUiUpdate::SkillPrompt {
+            GatewayUiUpdate::SlashSendPrompt {
                 profile,
                 session_id,
                 message,
+                display,
+                notice,
+                goal_resume,
             } => {
+                let key = SessionKey::new(
+                    self.state.connection_id.clone(),
+                    profile.clone(),
+                    session_id.clone(),
+                );
+                let is_running = {
+                    let tr = self.state.transcripts.entry(key).or_default();
+                    if let Some(note) = notice.filter(|s| !s.trim().is_empty()) {
+                        tr.messages.push(ChatMessage::system_note(note));
+                    }
+                    let running = tr.running;
+                    if !running {
+                        let shown = display
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| message.clone());
+                        tr.messages.push(ChatMessage::user(shown));
+                        tr.running = true;
+                    }
+                    running
+                };
+                if !is_running {
+                    self.ensure_spinner_running(cx);
+                }
+                self.sync_transcript_list_len();
                 let _ = self.cmd_tx.send(AppCommand::SubmitPrompt {
                     profile,
                     session_id,
                     text: message,
                     attachments: Vec::new(),
-                    queued: false,
+                    queued: is_running,
                     reply_to: None,
+                    goal_resume,
                 });
+            }
+            GatewayUiUpdate::SlashPrefill {
+                session_id,
+                message,
+                notice,
+            } => {
+                if let Some(note) = notice.filter(|s| !s.trim().is_empty()) {
+                    let key = SessionKey::new(
+                        self.state.connection_id.clone(),
+                        self.state.active_profile.clone(),
+                        session_id,
+                    );
+                    let tr = self.state.transcripts.entry(key).or_default();
+                    tr.messages.push(ChatMessage::system_note(note));
+                    self.sync_transcript_list_len();
+                }
+                self.composer_input
+                    .update(cx, |inp, cx| inp.set_text(message, cx));
             }
             GatewayUiUpdate::Event(env) => {
                 match &env.event {
@@ -2050,6 +2096,7 @@ impl HermesAppView {
             attachments: Vec::new(),
             queued: false,
             reply_to: None,
+            goal_resume: None,
         });
         cx.notify();
     }
@@ -4260,9 +4307,14 @@ impl HermesAppView {
                             session_id: key.session_id,
                             command: trimmed,
                         });
-                        cx.notify();
-                        return;
+                    } else {
+                        let _ = self.cmd_tx.send(AppCommand::CreateSessionAndSlash {
+                            profile: self.state.active_profile.clone(),
+                            command: trimmed,
+                        });
                     }
+                    cx.notify();
+                    return;
                 }
             }
         }
@@ -4364,6 +4416,7 @@ impl HermesAppView {
             attachments,
             queued: is_running,
             reply_to,
+            goal_resume: None,
         });
         cx.notify();
     }

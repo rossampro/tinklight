@@ -64,6 +64,7 @@ AppCommand::CreateSession {
                                     attachments,
                                     false,
                                     reply_to,
+                                    None,
                                 )
                                 .await;
                             }
@@ -183,6 +184,39 @@ AppCommand::CreateSession {
                     fetch_sessions(&cl, &profile, &tx).await;
                 });
             }
+            AppCommand::CreateSessionAndSlash { profile, command } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let mut params = SessionCreateParams::desktop(Some(profile.clone()));
+                    params.request_id = Some(uuid_like_id());
+                    match cl
+                        .call::<_, SessionCreateResult>("session.create", &params)
+                        .await
+                    {
+                        Ok(result) => {
+                            let sid = result.session_id.clone();
+                            let _ = tx.send(GatewayUiUpdate::SessionCreated {
+                                profile: profile.clone(),
+                                result,
+                                initial_prompt: None,
+                            });
+                            run_slash_command(&cl, &tx, &profile, &sid, &command).await;
+                            fetch_sessions(&cl, &profile, &tx).await;
+                        }
+                        Err(e) => {
+                            log_line(
+                                "WARN",
+                                &format!("session.create failed profile={profile}: {e}"),
+                            );
+                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                session_id: None,
+                                message: format!("Could not create session: {e}"),
+                            });
+                        }
+                    }
+                });
+            }
             AppCommand::SubmitPrompt {
                 profile,
                 session_id,
@@ -190,12 +224,23 @@ AppCommand::CreateSession {
                 attachments,
                 queued,
                 reply_to,
+                goal_resume,
             } => {
                 let cl = client.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
-                    submit_prompt(&cl, &tx, &profile, &session_id, text, attachments, queued, reply_to)
-                        .await;
+                    submit_prompt(
+                        &cl,
+                        &tx,
+                        &profile,
+                        &session_id,
+                        text,
+                        attachments,
+                        queued,
+                        reply_to,
+                        goal_resume,
+                    )
+                    .await;
                 });
             }
             AppCommand::SteerQueued {
@@ -386,6 +431,7 @@ AppCommand::CreateSession {
                                     Vec::new(),
                                     true,
                                     None,
+                                    None,
                                 )
                                 .await;
                             }
@@ -400,6 +446,7 @@ AppCommand::CreateSession {
                                 text,
                                 Vec::new(),
                                 true,
+                                None,
                                 None,
                             )
                             .await;
@@ -1191,68 +1238,7 @@ AppCommand::CreateSession {
                 let cl = client.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
-                    let params = SlashExecParams {
-                        session_id: session_id.clone(),
-                        command: command.clone(),
-                        profile: Some(profile.clone()),
-                    };
-                    match cl.call::<_, SlashExecResult>("slash.exec", &params).await {
-                        Ok(res) => {
-                            if res.kind.as_deref() == Some("skill")
-                                && let Some(msg) = res.message
-                            {
-                                let _ = tx.send(GatewayUiUpdate::SkillPrompt {
-                                    profile,
-                                    session_id,
-                                    message: msg,
-                                });
-                            } else if let Some(out) = res.output.or(res.warning) {
-                                let _ = tx.send(GatewayUiUpdate::SlashOutput {
-                                    session_id,
-                                    output: out,
-                                });
-                            }
-                        }
-                        Err(_) => {
-                            let mut parts = command.trim_start_matches('/').splitn(2, ' ');
-                            let name = parts.next().unwrap_or("").to_string();
-                            let arg = parts.next().unwrap_or("").to_string();
-                            let dparams = CommandDispatchParams {
-                                session_id: session_id.clone(),
-                                name,
-                                arg,
-                                profile: Some(profile.clone()),
-                            };
-                            match cl
-                                .call::<_, CommandDispatchResult>("command.dispatch", &dparams)
-                                .await
-                            {
-                                Ok(res) if res.kind.as_deref() == Some("skill") => {
-                                    if let Some(msg) = res.message {
-                                        let _ = tx.send(GatewayUiUpdate::SkillPrompt {
-                                            profile,
-                                            session_id,
-                                            message: msg,
-                                        });
-                                    }
-                                }
-                                Ok(res) => {
-                                    if let Some(out) = res.output {
-                                        let _ = tx.send(GatewayUiUpdate::SlashOutput {
-                                            session_id,
-                                            output: out,
-                                        });
-                                    }
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(GatewayUiUpdate::ErrorNotice {
-                                        session_id: Some(session_id),
-                                        message: format!("Slash command failed: {e}"),
-                                    });
-                                }
-                            }
-                        }
-                    }
+                    run_slash_command(&cl, &tx, &profile, &session_id, &command).await;
                 });
             }
             AppCommand::FetchArchivedSessions { profile } => {
@@ -1685,6 +1671,122 @@ async fn stage_attachments(
     (refs, fallback_notes)
 }
 
+async fn run_slash_command(
+    cl: &GatewayWsClient,
+    tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+    profile: &str,
+    session_id: &str,
+    initial_command: &str,
+) {
+    let mut current = initial_command.to_string();
+    for _ in 0..3 {
+        let params = SlashExecParams {
+            session_id: session_id.to_string(),
+            command: current.clone(),
+            profile: Some(profile.to_string()),
+        };
+        let normalized = match cl.call::<_, SlashExecResult>("slash.exec", &params).await {
+            Ok(res) => Ok(res),
+            Err(_) => {
+                let mut parts = current.trim_start_matches('/').splitn(2, ' ');
+                let name = parts.next().unwrap_or("").to_string();
+                let arg = parts.next().unwrap_or("").to_string();
+                let dparams = CommandDispatchParams {
+                    session_id: session_id.to_string(),
+                    name,
+                    arg,
+                    profile: Some(profile.to_string()),
+                };
+                cl.call::<_, CommandDispatchResult>("command.dispatch", &dparams)
+                    .await
+                    .map(|d| SlashExecResult {
+                        kind: d.kind,
+                        output: d.output,
+                        warning: None,
+                        message: d.message,
+                        target: d.target,
+                        notice: d.notice,
+                        goal_resume: d.goal_resume,
+                        display: d.display,
+                        name: d.name,
+                        status: d.status,
+                    })
+            }
+        };
+        let res = match normalized {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                    session_id: Some(session_id.to_string()),
+                    message: format!("Slash command failed: {e}"),
+                });
+                return;
+            }
+        };
+
+        match res.kind.as_deref() {
+            Some("send") | Some("skill") => {
+                if let Some(msg) = res.message.filter(|s| !s.trim().is_empty()) {
+                    let _ = tx.send(GatewayUiUpdate::SlashSendPrompt {
+                        profile: profile.to_string(),
+                        session_id: session_id.to_string(),
+                        message: msg,
+                        display: res.display,
+                        notice: res.notice.or(res.output).or(res.warning),
+                        goal_resume: res.goal_resume,
+                    });
+                    return;
+                }
+                if let Some(out) = res.notice.or(res.output).or(res.warning)
+                    && !out.trim().is_empty()
+                {
+                    let _ = tx.send(GatewayUiUpdate::SlashOutput {
+                        session_id: session_id.to_string(),
+                        output: out,
+                    });
+                }
+                return;
+            }
+            Some("prefill") => {
+                if let Some(msg) = res.message {
+                    let _ = tx.send(GatewayUiUpdate::SlashPrefill {
+                        session_id: session_id.to_string(),
+                        message: msg,
+                        notice: res.notice.or(res.output).or(res.warning),
+                    });
+                }
+                return;
+            }
+            Some("alias") => {
+                if let Some(target) = res.target.filter(|s| !s.trim().is_empty()) {
+                    let trailing = current
+                        .split_once(char::is_whitespace)
+                        .map(|(_, rest)| rest.trim())
+                        .unwrap_or("");
+                    current = if !target.contains(char::is_whitespace) && !trailing.is_empty() {
+                        format!("{target} {trailing}")
+                    } else {
+                        target
+                    };
+                    continue;
+                }
+                return;
+            }
+            _ => {
+                if let Some(out) = res.output.or(res.notice).or(res.warning)
+                    && !out.trim().is_empty()
+                {
+                    let _ = tx.send(GatewayUiUpdate::SlashOutput {
+                        session_id: session_id.to_string(),
+                        output: out,
+                    });
+                }
+                return;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn submit_prompt(
     client: &GatewayWsClient,
@@ -1695,6 +1797,7 @@ async fn submit_prompt(
     attachments: Vec<PendingAttachment>,
     queued: bool,
     reply_to: Option<Value>,
+    goal_resume: Option<String>,
 ) {
     let staged_refs = if attachments.is_empty() {
         Vec::new()
@@ -1737,6 +1840,7 @@ async fn submit_prompt(
         queued: queued.then_some(true),
         attachments: has_attachments.then_some(staged_refs),
         reply_to,
+        goal_resume,
     };
     match client.call_typed_raw("prompt.submit", &params, 120_000).await {
         Ok(val) => {
