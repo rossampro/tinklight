@@ -169,6 +169,7 @@ pub enum SettingsTab {
     LocalModels,
     ConfigRouting,
     EnvEndpoints,
+    MemoryLearning,
     Voice,
     BackupImport,
 }
@@ -177,6 +178,7 @@ pub enum SettingsTab {
 pub enum CapabilitiesTab {
     #[default]
     Skills,
+    Hub,
     Mcp,
     Toolsets,
     Plugins,
@@ -1132,6 +1134,7 @@ pub enum ActiveOverlay {
     None,
     CommandPalette,
     ModelPicker,
+    SessionPicker,
     FindBar,
 }
 
@@ -1318,6 +1321,28 @@ pub struct AppState {
     pub kanban_slug: String,
     pub kanban_assignee: String,
     pub kanban_status_msg: Option<String>,
+
+    // Wave 2: Skills Hub, OAuth, Server Search, Rollback Diff, Memory & Learning
+    pub skill_hub_official: Vec<Value>,
+    pub skill_hub_search_results: Vec<Value>,
+    pub skill_hub_updates: Vec<Value>,
+    pub skill_hub_preview: Option<(String, String)>,
+    pub skill_hub_scan: Option<(String, String)>,
+    pub skill_hub_notice: Option<String>,
+    pub oauth_providers: Vec<Value>,
+    pub oauth_active_flow: Option<(String, String, Option<String>, Option<String>)>,
+    pub oauth_notice: Option<String>,
+    pub mcp_oauth_notice: Option<String>,
+    pub session_search_results: Vec<SessionListRow>,
+    pub session_search_loading: bool,
+    pub rollback_diff_stat: Option<String>,
+    pub rollback_diff_text: Option<String>,
+    pub rollback_diff_error: Option<String>,
+    pub memory_data: Option<Value>,
+    pub curator_data: Option<Value>,
+    pub learning_graph: Option<Value>,
+    pub selected_learning_node: Option<(String, String, String)>,
+    pub memory_notice: Option<String>,
 }
 
 impl Default for AppState {
@@ -1519,6 +1544,26 @@ impl AppState {
             kanban_slug: String::new(),
             kanban_assignee: String::new(),
             kanban_status_msg: None,
+            skill_hub_official: Vec::new(),
+            skill_hub_search_results: Vec::new(),
+            skill_hub_updates: Vec::new(),
+            skill_hub_preview: None,
+            skill_hub_scan: None,
+            skill_hub_notice: None,
+            oauth_providers: Vec::new(),
+            oauth_active_flow: None,
+            oauth_notice: None,
+            mcp_oauth_notice: None,
+            session_search_results: Vec::new(),
+            session_search_loading: false,
+            rollback_diff_stat: None,
+            rollback_diff_text: None,
+            rollback_diff_error: None,
+            memory_data: None,
+            curator_data: None,
+            learning_graph: None,
+            selected_learning_node: None,
+            memory_notice: None,
         };
         st.rebuild_fs_entries();
         st.refresh_saved_token_flags();
@@ -3965,5 +4010,15 @@ mod tests {
         assert_eq!(tr.todos[0].content, "Ship Wave 1");
         assert!(!tr.control.is_empty());
         assert_eq!(tr.prompt_suggestion.as_deref(), Some("Run tests next"));
+    }
+
+    #[test]
+    fn wave2_state_defaults_and_node_parsing() {
+        let st = AppState::default();
+        assert!(st.skill_hub_official.is_empty());
+        assert!(st.oauth_providers.is_empty());
+        assert!(st.session_search_results.is_empty());
+        assert!(st.memory_data.is_none());
+        assert!(st.rollback_diff_text.is_none());
     }
 }

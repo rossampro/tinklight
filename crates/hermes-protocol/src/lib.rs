@@ -372,6 +372,24 @@ mod tests {
         );
 
         assert_schema(
+            "RollbackSessionDiffParams",
+            serde_json::to_value(RollbackSessionDiffParams {
+                session_id: "s1".into(),
+                profile: None,
+            })
+            .unwrap(),
+        );
+
+        assert_schema(
+            "ProviderAuthRefreshParams",
+            serde_json::to_value(ProviderAuthRefreshParams {
+                provider: "nous".into(),
+                profile: None,
+            })
+            .unwrap(),
+        );
+
+        assert_schema(
             "CanonicalListParams",
             serde_json::to_value(SessionListParams {
                 profile: None,

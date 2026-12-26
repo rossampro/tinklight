@@ -165,6 +165,7 @@ pub fn render_capabilities_tab_bar(
         .children(
             [
                 (CapabilitiesTab::Skills, "Skills"),
+                (CapabilitiesTab::Hub, "Skills Hub"),
                 (CapabilitiesTab::Mcp, "MCP"),
                 (CapabilitiesTab::Toolsets, "Toolsets"),
                 (CapabilitiesTab::Plugins, "Plugins"),
@@ -207,6 +208,11 @@ pub fn render_capabilities_tab_bar(
                         match tab {
                             CapabilitiesTab::Skills => {
                                 let _ = this.cmd_tx.send(AppCommand::FetchSkills {
+                                    profile: prof.clone(),
+                                });
+                            }
+                            CapabilitiesTab::Hub => {
+                                let _ = this.cmd_tx.send(AppCommand::FetchSkillsHub {
                                     profile: prof.clone(),
                                 });
                             }
@@ -576,6 +582,27 @@ pub fn render_mcp_tab(
                                     }))
                                     .child("Test"),
                             )
+                            .child({
+                                let prof_oa = profile.clone();
+                                let name_oa = srv.name.clone();
+                                div()
+                                    .id(SharedString::from(format!("mcp-oauth-{i}")))
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(cx.listener(move |this, _, _win, _cx| {
+                                        let _ = this.cmd_tx.send(AppCommand::StartMcpOAuth {
+                                            profile: prof_oa.clone(),
+                                            server_name: name_oa.clone(),
+                                        });
+                                    }))
+                                    .child("OAuth")
+                            })
                             .child(
                                 div()
                                     .id(SharedString::from(format!("mcp-tog-{i}")))
@@ -876,6 +903,347 @@ pub fn render_toolsets_or_plugins_tab(
                             });
                         }))
                         .child(if enabled { "Enabled" } else { "Disabled" }),
+                ),
+        );
+    }
+    root.child(list)
+}
+
+pub fn render_skills_hub_tab(
+    view: &HermesAppView,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Div {
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let profile = view.state.active_profile.clone();
+    let q_fh = view.skill_hub_search_input.read(cx).focus_handle.clone();
+    let q_foc = q_fh.is_focused(window);
+    let prof_search = profile.clone();
+    let prof_upd = profile.clone();
+    let prof_ref = profile.clone();
+
+    let mut root = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(render_capabilities_tab_bar(view, cx))
+        .when_some(
+            view.state
+                .skill_hub_notice
+                .clone()
+                .or_else(|| view.state.mcp_oauth_notice.clone()),
+            |d, msg| {
+                d.child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_brand))
+                        .child(msg),
+                )
+            },
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .id("hub-search-box")
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(if q_foc {
+                            p.stroke_brand
+                        } else {
+                            p.stroke_field
+                        }))
+                        .track_focus(&q_fh)
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.skill_hub_search_input
+                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                        }))
+                        .child(crate::primitives::TextInput::interactive_box(
+                            &view.skill_hub_search_input,
+                            p,
+                            q_foc,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("hub-search-btn")
+                        .cursor_pointer()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_brand))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_on_brand))
+                        .on_click(cx.listener(move |this, _, _win, _cx| {
+                            let q = this.skill_hub_search_input.read(_cx).text.trim().to_string();
+                            let _ = this.cmd_tx.send(AppCommand::SearchSkillsHub {
+                                profile: prof_search.clone(),
+                                query: q,
+                            });
+                        }))
+                        .child("Search"),
+                )
+                .child(
+                    div()
+                        .id("hub-refresh-btn")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .text_size(px(TYPE_META))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _win, _cx| {
+                            let _ = this.cmd_tx.send(AppCommand::FetchSkillsHub {
+                                profile: prof_ref.clone(),
+                            });
+                        }))
+                        .child("Check updates"),
+                )
+                .when(!view.state.skill_hub_updates.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id("hub-update-all")
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(p.badge_amber_fill))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.badge_amber_ink))
+                            .on_click(cx.listener(move |this, _, _win, _cx| {
+                                let _ = this.cmd_tx.send(AppCommand::UpdateSkillsHub {
+                                    profile: prof_upd.clone(),
+                                });
+                            }))
+                            .child(format!("Update all ({})", view.state.skill_hub_updates.len())),
+                    )
+                }),
+        );
+
+    if let Some((id, verdict)) = &view.state.skill_hub_scan {
+        root = root.child(
+            div()
+                .p(px(10.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .text_size(px(TYPE_META))
+                .child(format!("Security scan ({id}): {verdict}")),
+        );
+    }
+    if let Some((id, content)) = &view.state.skill_hub_preview {
+        let preview_txt: String = content.chars().take(1600).collect();
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.code_bg))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(TYPE_META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(id.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("hub-prev-close")
+                                .cursor_pointer()
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.skill_hub_preview = None;
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(preview_txt),
+                ),
+        );
+    }
+
+    let items: Vec<&Value> = if !view.state.skill_hub_search_results.is_empty() {
+        view.state.skill_hub_search_results.iter().collect()
+    } else {
+        view.state.skill_hub_official.iter().collect()
+    };
+    let mut list = div().flex().flex_col().gap(px(6.0));
+    if items.is_empty() {
+        list = list.child(
+            div()
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(p.text_tertiary))
+                .child("No hub skills loaded yet. Click Check updates or search above."),
+        );
+    }
+    for (i, item) in items.into_iter().take(40).enumerate() {
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("skill")
+            .to_string();
+        let ident = item
+            .get("identifier")
+            .and_then(Value::as_str)
+            .unwrap_or(&name)
+            .to_string();
+        let desc = item
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let installed = item
+            .get("installed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let p_prev = profile.clone();
+        let i_prev = ident.clone();
+        let p_scan = profile.clone();
+        let i_scan = ident.clone();
+        let p_act = profile.clone();
+        let i_act = ident.clone();
+        let n_act = name.clone();
+        list = list.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate()
+                                .child(name),
+                        )
+                        .when(!desc.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .truncate()
+                                    .child(desc),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("hub-prev-{i}")))
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(11.0))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::PreviewSkillHub {
+                                        profile: p_prev.clone(),
+                                        identifier: i_prev.clone(),
+                                    });
+                                }))
+                                .child("Preview"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("hub-scan-{i}")))
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(11.0))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::ScanSkillHub {
+                                        profile: p_scan.clone(),
+                                        identifier: i_scan.clone(),
+                                    });
+                                }))
+                                .child("Scan"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("hub-inst-{i}")))
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(if installed {
+                                    p.danger_tint
+                                } else {
+                                    p.surface_brand
+                                }))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(if installed {
+                                    p.text_danger
+                                } else {
+                                    p.text_on_brand
+                                }))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    if installed {
+                                        let _ = this.cmd_tx.send(AppCommand::UninstallSkillHub {
+                                            profile: p_act.clone(),
+                                            name: n_act.clone(),
+                                        });
+                                    } else {
+                                        let _ = this.cmd_tx.send(AppCommand::InstallSkillHub {
+                                            profile: p_act.clone(),
+                                            identifier: i_act.clone(),
+                                        });
+                                    }
+                                }))
+                                .child(if installed { "Uninstall" } else { "Install" }),
+                        ),
                 ),
         );
     }

@@ -1701,6 +1701,495 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     fetch_kanban(&http, &ep_slot, &tx, &board).await;
                 });
             }
+            AppCommand::FetchSkillsHub { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let (off, upd) = tokio::join!(
+                        http.get_json(&ep, Some(&profile), "/api/skills/hub/official"),
+                        http.get_json(&ep, Some(&profile), "/api/skills/hub/updates"),
+                    );
+                    let official = off
+                        .ok()
+                        .and_then(|v| v.get("skills").and_then(Value::as_array).cloned())
+                        .unwrap_or_default();
+                    let updates = upd
+                        .ok()
+                        .and_then(|v| v.get("updates").and_then(Value::as_array).cloned())
+                        .unwrap_or_default();
+                    let _ = tx.send(GatewayUiUpdate::SkillsHubLoaded { official, updates });
+                });
+            }
+            AppCommand::SearchSkillsHub { profile, query } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let path = format!(
+                        "/api/skills/hub/search?q={}&source=all&limit=20",
+                        encode_uri_component(&query)
+                    );
+                    match http.get_json(&ep, Some(&profile), &path).await {
+                        Ok(val) => {
+                            let items = val
+                                .get("results")
+                                .or_else(|| val.get("skills"))
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            let _ = tx.send(GatewayUiUpdate::SkillsHubSearchResults { items });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::SkillsHubNotice(format!(
+                                "Search failed: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::PreviewSkillHub {
+                profile,
+                identifier,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let path = format!(
+                        "/api/skills/hub/preview?identifier={}",
+                        encode_uri_component(&identifier)
+                    );
+                    match http.get_json(&ep, Some(&profile), &path).await {
+                        Ok(val) => {
+                            let content = val
+                                .get("content")
+                                .or_else(|| val.get("preview"))
+                                .or_else(|| val.get("markdown"))
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| {
+                                    serde_json::to_string_pretty(&val).unwrap_or_default()
+                                });
+                            let _ = tx.send(GatewayUiUpdate::SkillPreviewLoaded {
+                                id: identifier,
+                                content,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::SkillsHubNotice(format!(
+                                "Preview failed: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::ScanSkillHub {
+                profile,
+                identifier,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let path = format!(
+                        "/api/skills/hub/scan?identifier={}",
+                        encode_uri_component(&identifier)
+                    );
+                    match http.get_json(&ep, Some(&profile), &path).await {
+                        Ok(val) => {
+                            let summary = val
+                                .get("summary")
+                                .or_else(|| val.get("verdict"))
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| val.to_string());
+                            let _ = tx.send(GatewayUiUpdate::SkillScanLoaded {
+                                id: identifier,
+                                summary,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::SkillsHubNotice(format!(
+                                "Scan failed: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::FetchSkillContent { profile, name } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let path = format!(
+                        "/api/skills/content?name={}",
+                        encode_uri_component(&name)
+                    );
+                    match http.get_json(&ep, Some(&profile), &path).await {
+                        Ok(val) => {
+                            let content = val
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let _ = tx.send(GatewayUiUpdate::SkillPreviewLoaded {
+                                id: name,
+                                content,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::SkillsHubNotice(format!(
+                                "Could not load skill: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::SetSkillLocked {
+                profile,
+                name,
+                locked,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    match http
+                        .request_json(
+                            &ep,
+                            Some(&profile),
+                            reqwest::Method::PUT,
+                            "/api/skills/lock",
+                            Some(json!({ "name": name, "locked": locked })),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            let _ = tx.send(GatewayUiUpdate::SkillsNotice(format!(
+                                "{} skill {name}.",
+                                if locked { "Locked" } else { "Unlocked" }
+                            )));
+                            fetch_skills(&cl, &http, &ep_slot, &profile, &tx).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::SkillsNotice(format!(
+                                "Lock toggle failed: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::InstallSkillHub {
+                profile,
+                identifier,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/skills/hub/install",
+                            json!({ "identifier": identifier }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Install started for {identifier}."),
+                        Err(e) => format!("Install failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::SkillsHubNotice(msg));
+                    fetch_skills(&cl, &http, &ep_slot, &profile, &tx).await;
+                });
+            }
+            AppCommand::UninstallSkillHub { profile, name } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/skills/hub/uninstall",
+                            json!({ "name": name }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Uninstalled {name}."),
+                        Err(e) => format!("Uninstall failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::SkillsHubNotice(msg));
+                    fetch_skills(&cl, &http, &ep_slot, &profile, &tx).await;
+                });
+            }
+            AppCommand::UpdateSkillsHub { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .post_json(&ep, Some(&profile), "/api/skills/hub/update", json!({}))
+                        .await
+                    {
+                        Ok(_) => "Skill updates triggered.".to_string(),
+                        Err(e) => format!("Update failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::SkillsHubNotice(msg));
+                });
+            }
+            AppCommand::FetchOAuthProviders { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    if let Ok(val) = http.get_json(&ep, Some(&profile), "/api/providers/oauth").await {
+                        let list = val
+                            .get("providers")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .or_else(|| val.as_array().cloned())
+                            .unwrap_or_default();
+                        let _ = tx.send(GatewayUiUpdate::OAuthProvidersLoaded(list));
+                    }
+                });
+            }
+            AppCommand::StartOAuthLogin {
+                profile,
+                provider_id,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let enc = encode_uri_component(&provider_id);
+                    let path = format!("/api/providers/oauth/{enc}/start");
+                    match http.post_json(&ep, Some(&profile), &path, json!({})).await {
+                        Ok(val) => {
+                            let sid = val
+                                .get("session_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let auth_url = val
+                                .get("authorization_url")
+                                .or_else(|| val.get("verification_uri_complete"))
+                                .or_else(|| val.get("verification_uri"))
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                            let user_code = val
+                                .get("user_code")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                            if let Some(url) = &auth_url {
+                                let _ = hermes_host::open_external_url(url);
+                            }
+                            let _ = tx.send(GatewayUiUpdate::OAuthFlowStarted {
+                                provider_id: provider_id.clone(),
+                                session_id: sid.clone(),
+                                auth_url,
+                                user_code,
+                            });
+                            if !sid.is_empty() {
+                                let poll_path = format!(
+                                    "/api/providers/oauth/{enc}/poll/{}?wait=15",
+                                    encode_uri_component(&sid)
+                                );
+                                for _ in 0..6 {
+                                    if let Ok(pv) = http.get_json(&ep, Some(&profile), &poll_path).await {
+                                        let st = pv.get("status").and_then(Value::as_str).unwrap_or("");
+                                        if st == "complete" || st == "completed" || st == "approved" {
+                                            let _ = tx.send(GatewayUiUpdate::OAuthNotice(format!(
+                                                "Signed in to {provider_id}."
+                                            )));
+                                            if let Ok(list_val) = http
+                                                .get_json(&ep, Some(&profile), "/api/providers/oauth")
+                                                .await
+                                            {
+                                                let list = list_val
+                                                    .get("providers")
+                                                    .and_then(Value::as_array)
+                                                    .cloned()
+                                                    .unwrap_or_default();
+                                                let _ = tx.send(GatewayUiUpdate::OAuthProvidersLoaded(list));
+                                            }
+                                            break;
+                                        }
+                                        if st == "error" || st == "denied" || st == "expired" {
+                                            let _ = tx.send(GatewayUiUpdate::OAuthNotice(format!(
+                                                "OAuth ended: {st}"
+                                            )));
+                                            break;
+                                        }
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::OAuthNotice(format!(
+                                "OAuth start failed: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
+            AppCommand::SubmitOAuthCode {
+                profile,
+                provider_id,
+                session_id,
+                code,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let path = format!(
+                        "/api/providers/oauth/{}/submit",
+                        encode_uri_component(&provider_id)
+                    );
+                    let msg = match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            &path,
+                            json!({ "session_id": session_id, "code": code }),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Submitted code for {provider_id}."),
+                        Err(e) => format!("Code submit failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::OAuthNotice(msg));
+                });
+            }
+            AppCommand::DisconnectOAuth {
+                profile,
+                provider_id,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let path = format!(
+                        "/api/providers/oauth/{}",
+                        encode_uri_component(&provider_id)
+                    );
+                    let msg = match http
+                        .request_json(&ep, Some(&profile), reqwest::Method::DELETE, &path, None)
+                        .await
+                    {
+                        Ok(_) => format!("Disconnected {provider_id}."),
+                        Err(e) => format!("Disconnect failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::OAuthNotice(msg));
+                    if let Ok(val) = http.get_json(&ep, Some(&profile), "/api/providers/oauth").await {
+                        let list = val
+                            .get("providers")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let _ = tx.send(GatewayUiUpdate::OAuthProvidersLoaded(list));
+                    }
+                });
+            }
+            AppCommand::RefreshProviderAuth { profile, provider } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = hermes_protocol::ProviderAuthRefreshParams {
+                        provider: provider.clone(),
+                        profile: Some(profile),
+                    };
+                    let msg = match cl
+                        .call_typed_raw("provider.auth.refresh", &params, 15_000)
+                        .await
+                    {
+                        Ok(_) => format!("Refreshed auth for {provider}."),
+                        Err(e) => format!("Refresh failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::OAuthNotice(msg));
+                });
+            }
+            AppCommand::StartMcpOAuth {
+                profile,
+                server_name,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = json!({ "profile": profile, "server_name": server_name, "name": server_name });
+                    match cl
+                        .call_typed_raw("mcp.servers.oauth.start", &params, 30_000)
+                        .await
+                    {
+                        Ok(val) => {
+                            if let Some(url) = val.get("authorization_url").and_then(Value::as_str) {
+                                let _ = hermes_host::open_external_url(url);
+                            }
+                            let flow_id = val.get("flow_id").and_then(Value::as_str).unwrap_or("");
+                            let _ = tx.send(GatewayUiUpdate::McpOAuthNotice(format!(
+                                "Started OAuth for {server_name}{}",
+                                if flow_id.is_empty() {
+                                    ".".to_string()
+                                } else {
+                                    format!(" (flow {flow_id}).")
+                                }
+                            )));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::McpOAuthNotice(format!(
+                                "MCP OAuth failed for {server_name}: {e}"
+                            )));
+                        }
+                    }
+                });
+            }
         other => return Some(other),
     }
     None

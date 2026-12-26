@@ -156,6 +156,9 @@ pub fn render_overlay(
         ActiveOverlay::ModelPicker => {
             Some(render_model_picker(view, window, cx).into_any_element())
         }
+        ActiveOverlay::SessionPicker => {
+            Some(render_session_picker(view, window, cx).into_any_element())
+        }
         ActiveOverlay::FindBar => Some(render_find_bar(view, window, cx).into_any_element()),
     }
 }
@@ -164,6 +167,7 @@ pub fn render_overlay(
 pub enum PaletteCmd {
     NewChat,
     ModelPicker,
+    SessionPicker,
     ToggleRightSidebar,
     ToggleSplit,
     ToggleTheme,
@@ -184,6 +188,7 @@ pub enum PaletteCmd {
 pub fn palette_items() -> Vec<(String, PaletteCmd)> {
     let mut items = vec![
         ("New chat (Ctrl+N)".to_string(), PaletteCmd::NewChat),
+        ("Switch chat (Ctrl+P)".to_string(), PaletteCmd::SessionPicker),
         ("Switch model".to_string(), PaletteCmd::ModelPicker),
         (
             "Toggle right sidebar (Ctrl+\\)".to_string(),
@@ -683,6 +688,166 @@ fn render_find_bar(
                     this.close_overlay(win, cx);
                 }))
                 .child("×"),
+        )
+}
+
+fn render_session_picker(
+    view: &HermesAppView,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Stateful<gpui::Div> {
+    let p = &view.state.palette;
+    let query = view.session_picker_input.read(cx).text.trim().to_string();
+    let q_low = query.to_ascii_lowercase();
+    let focused = view
+        .session_picker_input
+        .read(cx)
+        .focus_handle
+        .is_focused(window);
+    let fh = view.session_picker_input.read(cx).focus_handle.clone();
+    let hover = to_hsla(p.surface_hover);
+
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (prof, srows) in &view.state.sessions_by_profile {
+        for r in srows {
+            let title = r.display_title().to_string();
+            if (q_low.is_empty() || title.to_ascii_lowercase().contains(&q_low))
+                && seen.insert(r.id.clone())
+            {
+                rows.push((prof.clone(), r.id.clone(), title));
+            }
+        }
+    }
+    for r in &view.state.session_search_results {
+        if seen.insert(r.id.clone()) {
+            rows.push((
+                view.state.active_profile.clone(),
+                r.id.clone(),
+                r.display_title().to_string(),
+            ));
+        }
+    }
+
+    let mut list = div()
+        .id("sp-list-scroll")
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .max_h(px(340.0))
+        .overflow_y_scroll();
+
+    if rows.is_empty() {
+        list = list.child(
+            div()
+                .px(px(12.0))
+                .py(px(10.0))
+                .text_size(px(TYPE_META))
+                .text_color(to_hsla(p.text_tertiary))
+                .child("No matching chats."),
+        );
+    }
+    for (i, (prof, sid, title)) in rows.into_iter().take(40).enumerate() {
+        let prof_click = prof.clone();
+        list = list.child(
+            div()
+                .id(SharedString::from(format!("sp-row-{i}")))
+                .cursor_pointer()
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, win, cx| {
+                    cx.stop_propagation();
+                    this.close_overlay(win, cx);
+                    this.resume_session(&prof_click, &sid, cx);
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(TYPE_BODY))
+                        .text_color(to_hsla(p.text_primary))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(10.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child(prof),
+                ),
+        );
+    }
+
+    div()
+        .id("sp-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .flex()
+        .items_start()
+        .justify_center()
+        .pt(px(88.0))
+        .bg(to_hsla(p.backdrop))
+        .on_click(cx.listener(|this, _, win, cx| {
+            this.close_overlay(win, cx);
+        }))
+        .child(
+            div()
+                .id("sp-card")
+                .w(px(540.0))
+                .max_w(px(680.0))
+                .p(px(16.0))
+                .rounded(px(10.0))
+                .bg(to_hsla(p.elevated))
+                .border_1()
+                .border_color(to_hsla(p.stroke_floating))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .font_family(FONT_DISPLAY)
+                        .text_size(px(TYPE_DISPLAY_SM))
+                        .text_color(to_hsla(p.text_primary))
+                        .child("SWITCH CHAT"),
+                )
+                .child(
+                    div()
+                        .id("sp-input-box")
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(if focused {
+                            p.stroke_brand
+                        } else {
+                            p.stroke_field
+                        }))
+                        .track_focus(&fh)
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.session_picker_input
+                                .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                        }))
+                        .child(TextInput::interactive_box(
+                            &view.session_picker_input,
+                            p,
+                            focused,
+                            cx,
+                        )),
+                )
+                .child(list),
         )
 }
 

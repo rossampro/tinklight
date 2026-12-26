@@ -560,6 +560,102 @@ pub enum AppCommand {
         user_id: String,
     },
     FetchAccountStatus,
+    // Wave 2: Skills Hub, OAuth, Server Search, Rollback Diff, Memory & Learning
+    FetchSkillsHub {
+        profile: String,
+    },
+    SearchSkillsHub {
+        profile: String,
+        query: String,
+    },
+    PreviewSkillHub {
+        profile: String,
+        identifier: String,
+    },
+    ScanSkillHub {
+        profile: String,
+        identifier: String,
+    },
+    FetchSkillContent {
+        profile: String,
+        name: String,
+    },
+    SetSkillLocked {
+        profile: String,
+        name: String,
+        locked: bool,
+    },
+    InstallSkillHub {
+        profile: String,
+        identifier: String,
+    },
+    UninstallSkillHub {
+        profile: String,
+        name: String,
+    },
+    UpdateSkillsHub {
+        profile: String,
+    },
+    FetchOAuthProviders {
+        profile: String,
+    },
+    StartOAuthLogin {
+        profile: String,
+        provider_id: String,
+    },
+    SubmitOAuthCode {
+        profile: String,
+        provider_id: String,
+        session_id: String,
+        code: String,
+    },
+    DisconnectOAuth {
+        profile: String,
+        provider_id: String,
+    },
+    RefreshProviderAuth {
+        profile: String,
+        provider: String,
+    },
+    StartMcpOAuth {
+        profile: String,
+        server_name: String,
+    },
+    SearchSessionsRemote {
+        profile: String,
+        query: String,
+    },
+    FetchRollbackDiff {
+        profile: String,
+        session_id: String,
+    },
+    FetchMemoryLearning {
+        profile: String,
+    },
+    ResetMemory {
+        profile: String,
+        target: String,
+    },
+    SetCuratorPaused {
+        profile: String,
+        paused: bool,
+    },
+    RunCuratorNow {
+        profile: String,
+    },
+    FetchLearningNode {
+        profile: String,
+        id: String,
+    },
+    SaveLearningNode {
+        profile: String,
+        id: String,
+        content: String,
+    },
+    DeleteLearningNode {
+        profile: String,
+        id: String,
+    },
     OpenCanonicalBotChat {
         profile: String,
     },
@@ -903,5 +999,47 @@ pub enum GatewayUiUpdate {
         boards: Vec<Value>,
         error: Option<String>,
     },
+    SkillsHubLoaded {
+        official: Vec<Value>,
+        updates: Vec<Value>,
+    },
+    SkillsHubSearchResults {
+        items: Vec<Value>,
+    },
+    SkillPreviewLoaded {
+        id: String,
+        content: String,
+    },
+    SkillScanLoaded {
+        id: String,
+        summary: String,
+    },
+    SkillsHubNotice(String),
+    OAuthProvidersLoaded(Vec<Value>),
+    OAuthFlowStarted {
+        provider_id: String,
+        session_id: String,
+        auth_url: Option<String>,
+        user_code: Option<String>,
+    },
+    OAuthNotice(String),
+    McpOAuthNotice(String),
+    SessionSearchResults(Vec<SessionListRow>),
+    RollbackDiffLoaded {
+        stat: Option<String>,
+        diff: Option<String>,
+        error: Option<String>,
+    },
+    MemoryLearningLoaded {
+        memory: Option<Value>,
+        curator: Option<Value>,
+        graph: Option<Value>,
+    },
+    LearningNodeLoaded {
+        id: String,
+        label: String,
+        content: String,
+    },
+    MemoryNotice(String),
     FocusQuickEntry,
 }

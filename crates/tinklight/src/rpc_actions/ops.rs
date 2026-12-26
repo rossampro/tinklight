@@ -677,6 +677,193 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     let _ = tx.send(GatewayUiUpdate::OpsNotice(msg));
                 });
             }
+            AppCommand::FetchMemoryLearning { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let (mem, cur, graph) = tokio::join!(
+                        http.get_json(&ep, Some(&profile), "/api/memory"),
+                        http.get_json(&ep, Some(&profile), "/api/curator"),
+                        http.get_json(&ep, Some(&profile), "/api/learning/graph"),
+                    );
+                    let _ = tx.send(GatewayUiUpdate::MemoryLearningLoaded {
+                        memory: mem.ok(),
+                        curator: cur.ok(),
+                        graph: graph.ok(),
+                    });
+                });
+            }
+            AppCommand::ResetMemory { profile, target } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .post_json(&ep, Some(&profile), "/api/memory/reset", json!({ "target": target }))
+                        .await
+                    {
+                        Ok(_) => format!("Reset memory ({target})."),
+                        Err(e) => format!("Memory reset failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::MemoryNotice(msg));
+                    let mem = http.get_json(&ep, Some(&profile), "/api/memory").await.ok();
+                    let cur = http.get_json(&ep, Some(&profile), "/api/curator").await.ok();
+                    let graph = http
+                        .get_json(&ep, Some(&profile), "/api/learning/graph")
+                        .await
+                        .ok();
+                    let _ = tx.send(GatewayUiUpdate::MemoryLearningLoaded {
+                        memory: mem,
+                        curator: cur,
+                        graph,
+                    });
+                });
+            }
+            AppCommand::SetCuratorPaused { profile, paused } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let _ = http
+                        .request_json(
+                            &ep,
+                            Some(&profile),
+                            reqwest::Method::PUT,
+                            "/api/curator/paused",
+                            Some(json!({ "paused": paused })),
+                        )
+                        .await;
+                    let cur = http.get_json(&ep, Some(&profile), "/api/curator").await.ok();
+                    let mem = http.get_json(&ep, Some(&profile), "/api/memory").await.ok();
+                    let graph = http
+                        .get_json(&ep, Some(&profile), "/api/learning/graph")
+                        .await
+                        .ok();
+                    let _ = tx.send(GatewayUiUpdate::MemoryLearningLoaded {
+                        memory: mem,
+                        curator: cur,
+                        graph,
+                    });
+                });
+            }
+            AppCommand::RunCuratorNow { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .post_json(&ep, Some(&profile), "/api/curator/run", json!({}))
+                        .await
+                    {
+                        Ok(_) => "Curator run triggered.".to_string(),
+                        Err(e) => format!("Curator run failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::MemoryNotice(msg));
+                });
+            }
+            AppCommand::FetchLearningNode { profile, id } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let path = format!(
+                        "/api/learning/node?id={}",
+                        hermes_gateway::encode_uri_component(&id)
+                    );
+                    if let Ok(val) = http.get_json(&ep, Some(&profile), &path).await {
+                        let label = val
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&id)
+                            .to_string();
+                        let content = val
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let _ = tx.send(GatewayUiUpdate::LearningNodeLoaded { id, label, content });
+                    }
+                });
+            }
+            AppCommand::SaveLearningNode {
+                profile,
+                id,
+                content,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .request_json(
+                            &ep,
+                            Some(&profile),
+                            reqwest::Method::PUT,
+                            "/api/learning/node",
+                            Some(json!({ "id": id, "content": content })),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Saved node {id}."),
+                        Err(e) => format!("Failed to save node: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::MemoryNotice(msg));
+                });
+            }
+            AppCommand::DeleteLearningNode { profile, id } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let msg = match http
+                        .request_json(
+                            &ep,
+                            Some(&profile),
+                            reqwest::Method::DELETE,
+                            "/api/learning/node",
+                            Some(json!({ "id": id })),
+                        )
+                        .await
+                    {
+                        Ok(_) => format!("Deleted node {id}."),
+                        Err(e) => format!("Failed to delete node: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::MemoryNotice(msg));
+                    let graph = http
+                        .get_json(&ep, Some(&profile), "/api/learning/graph")
+                        .await
+                        .ok();
+                    let mem = http.get_json(&ep, Some(&profile), "/api/memory").await.ok();
+                    let cur = http.get_json(&ep, Some(&profile), "/api/curator").await.ok();
+                    let _ = tx.send(GatewayUiUpdate::MemoryLearningLoaded {
+                        memory: mem,
+                        curator: cur,
+                        graph,
+                    });
+                });
+            }
         other => return Some(other),
     }
     None

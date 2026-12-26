@@ -597,6 +597,20 @@ pub struct ApprovalSaveRuleParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RollbackSessionDiffParams {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderAuthRefreshParams {
+    pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttachBytesParams {
     pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]

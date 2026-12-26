@@ -274,29 +274,70 @@ pub fn render_library_page(
         )
         .child(
             div()
-                .id("lib-search-box")
-                .cursor_text()
-                .w(px(220.0))
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
-                .bg(to_hsla(p.surface_keycap))
-                .border_1()
-                .border_color(to_hsla(if search_focused {
-                    p.stroke_brand
-                } else {
-                    p.stroke_field
-                }))
-                .track_focus(&search_fh)
-                .on_click(cx.listener(|this, _, win, cx| {
-                    let h = this.library_search_input.read(cx).focus_handle.clone();
-                    win.focus(&h, cx);
-                }))
-                .on_key_down(cx.listener(|this, ev, win, cx| {
-                    this.library_search_input
-                        .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
-                }))
-                .child(crate::primitives::TextInput::interactive_box(&view.library_search_input, p, search_focused, cx)),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .id("lib-search-box")
+                        .cursor_text()
+                        .w(px(220.0))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(if search_focused {
+                            p.stroke_brand
+                        } else {
+                            p.stroke_field
+                        }))
+                        .track_focus(&search_fh)
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            let h = this.library_search_input.read(cx).focus_handle.clone();
+                            win.focus(&h, cx);
+                        }))
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.library_search_input
+                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                        }))
+                        .child(crate::primitives::TextInput::interactive_box(&view.library_search_input, p, search_focused, cx)),
+                )
+                .when(!view.state.library_search.trim().is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id("lib-search-all-chats")
+                            .cursor_pointer()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_brand_selected))
+                            .border_1()
+                            .border_color(to_hsla(p.stroke_brand))
+                            .text_size(px(11.0))
+                            .text_color(to_hsla(p.text_brand))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(|this, _, win, cx| {
+                                let query = this.state.library_search.trim().to_string();
+                                let profile = this.state.active_profile.clone();
+                                this.session_picker_input
+                                    .update(cx, |i, cx| i.set_text(query.clone(), cx));
+                                this.open_overlay(
+                                    crate::state::ActiveOverlay::SessionPicker,
+                                    win,
+                                    cx,
+                                );
+                                let _ = this.cmd_tx.send(
+                                    crate::bridge::AppCommand::SearchSessionsRemote {
+                                        profile,
+                                        query,
+                                    },
+                                );
+                            }))
+                            .child("Search all chats"),
+                    )
+                }),
         );
 
     let mut list = div().flex().flex_col().gap(px(10.0));

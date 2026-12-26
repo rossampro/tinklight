@@ -5,7 +5,8 @@ use hermes_protocol::{
     CommandDispatchResult, MessageReactParams, ProcessListParams, PromptAttachmentRef,
     PromptCancelParams, PromptHistoryAddParams, PromptReplaceQueuedParams,
     PromptResolveUnknownParams, PromptResumeQueueParams, PromptSteerQueuedParams,
-    PromptSubmitParams, SessionContextBreakdownParams, SessionControlParams, SessionCreateParams,
+    PromptSubmitParams, RollbackSessionDiffParams, SessionContextBreakdownParams,
+    SessionControlParams, SessionCreateParams,
     SessionCreateResult, SessionEventsSinceParams, SessionInterruptParams, SessionListParams,
     SessionListResult, SessionMutateParams, SessionResumeParams, SessionResumeResult,
     SessionSteerParams, SessionWorkspaceMoveParams, SideAgentParams, SlashExecParams,
@@ -1393,6 +1394,95 @@ AppCommand::CreateSession {
                         });
                     }
                     fetch_subagents(&cl, &profile, &session_id, &tx).await;
+                });
+            }
+            AppCommand::SearchSessionsRemote { profile, query } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let path = format!(
+                        "/api/sessions/search?q={}",
+                        hermes_gateway::encode_uri_component(&query)
+                    );
+                    match http.get_json(&ep, Some(&profile), &path).await {
+                        Ok(val) => {
+                            let arr = val
+                                .get("sessions")
+                                .or_else(|| val.get("results"))
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .or_else(|| val.as_array().cloned())
+                                .unwrap_or_default();
+                            let rows: Vec<hermes_protocol::SessionListRow> = arr
+                                .into_iter()
+                                .filter_map(|v| serde_json::from_value(v).ok())
+                                .collect();
+                            let _ = tx.send(GatewayUiUpdate::SessionSearchResults(rows));
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("GET /api/sessions/search failed: {e}"));
+                            let _ = tx.send(GatewayUiUpdate::SessionSearchResults(Vec::new()));
+                        }
+                    }
+                });
+            }
+            AppCommand::FetchRollbackDiff {
+                profile,
+                session_id,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = RollbackSessionDiffParams {
+                        session_id,
+                        profile: Some(profile),
+                    };
+                    match cl
+                        .call_typed_raw("rollback.session_diff", &params, 20_000)
+                        .await
+                    {
+                        Ok(val) => {
+                            let stat = val
+                                .get("stat")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                            let diff = val
+                                .get("diff")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string)
+                                .or_else(|| {
+                                    val.get("diff_lines")
+                                        .and_then(Value::as_array)
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .filter_map(Value::as_str)
+                                                .collect::<Vec<_>>()
+                                                .join("\n")
+                                        })
+                                });
+                            let error = val
+                                .get("error")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string);
+                            let _ = tx.send(GatewayUiUpdate::RollbackDiffLoaded {
+                                stat,
+                                diff,
+                                error,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::RollbackDiffLoaded {
+                                stat: None,
+                                diff: None,
+                                error: Some(format!("{e}")),
+                            });
+                        }
+                    }
                 });
             }
         other => return Some(other),

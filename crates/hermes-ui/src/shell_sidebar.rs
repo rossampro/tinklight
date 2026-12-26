@@ -1317,6 +1317,43 @@ pub fn render_sidebar(
                                 cx,
                             )),
                     )
+                    .when(!view.state.sidebar_filter.trim().is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("sidebar-search-history")
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(px(26.0))
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .bg(to_hsla(p.surface_brand_selected))
+                                .border_1()
+                                .border_color(to_hsla(p.stroke_brand))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, win, cx| {
+                                    let query = this.state.sidebar_filter.trim().to_string();
+                                    let profile = this.state.active_profile.clone();
+                                    this.session_picker_input
+                                        .update(cx, |i, cx| i.set_text(query.clone(), cx));
+                                    this.open_overlay(
+                                        crate::state::ActiveOverlay::SessionPicker,
+                                        win,
+                                        cx,
+                                    );
+                                    let _ = this.cmd_tx.send(
+                                        crate::bridge::AppCommand::SearchSessionsRemote {
+                                            profile,
+                                            query,
+                                        },
+                                    );
+                                }))
+                                .child("Search history"),
+                        )
+                    })
                 }),
         )
         // Scrollable machine/agent/session list area.

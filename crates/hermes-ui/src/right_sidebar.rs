@@ -754,20 +754,127 @@ fn render_review_tab(
                 )
                 .child(
                     div()
-                        .id("git-refresh")
-                        .cursor_pointer()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .text_size(px(11.0))
-                        .text_color(to_hsla(p.text_secondary))
-                        .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(|this, _, _win, cx| {
-                            this.refresh_git_review(cx);
-                            cx.notify();
-                        }))
-                        .child("Refresh"),
+                        .flex()
+                        .flex_row()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .id("git-checkpoints")
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, _cx| {
+                                    if let Some(key) = this.state.active_key().cloned() {
+                                        let _ = this.cmd_tx.send(
+                                            crate::bridge::AppCommand::FetchRollbackDiff {
+                                                profile: key.profile,
+                                                session_id: key.session_id,
+                                            },
+                                        );
+                                    }
+                                }))
+                                .child("Checkpoints"),
+                        )
+                        .child(
+                            div()
+                                .id("git-refresh")
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.refresh_git_review(cx);
+                                    cx.notify();
+                                }))
+                                .child("Refresh"),
+                        ),
                 ),
+        )
+        .when(
+            view.state.rollback_diff_stat.is_some()
+                || view.state.rollback_diff_text.is_some()
+                || view.state.rollback_diff_error.is_some(),
+            |d| {
+                let stat = view
+                    .state
+                    .rollback_diff_stat
+                    .clone()
+                    .unwrap_or_default();
+                let diff = view
+                    .state
+                    .rollback_diff_text
+                    .clone()
+                    .unwrap_or_default();
+                let err = view.state.rollback_diff_error.clone();
+                let snippet: String = diff.lines().take(18).collect::<Vec<_>>().join("\n");
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .p(px(8.0))
+                        .border_b_1()
+                        .border_color(to_hsla(p.stroke_divider))
+                        .bg(to_hsla(p.code_bg))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(p.text_brand))
+                                        .child(if !stat.is_empty() {
+                                            format!("Session checkpoints: {stat}")
+                                        } else {
+                                            "Session checkpoints".to_string()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id("git-cp-rollback")
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(3.0))
+                                        .bg(to_hsla(p.danger_tint))
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(p.text_danger))
+                                        .on_click(cx.listener(|this, _, _win, cx| {
+                                            this.submit_text("/rollback".to_string(), cx);
+                                        }))
+                                        .child("Rollback"),
+                                ),
+                        )
+                        .when_some(err, |d, e| {
+                            d.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_danger))
+                                    .child(e),
+                            )
+                        })
+                        .when(!snippet.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .child(snippet),
+                            )
+                        }),
+                )
+            },
         )
         .child(list)
         .children(diff_view)

@@ -1552,6 +1552,350 @@ pub fn render_backup_import_tab(
         )
 }
 
+pub fn render_memory_learning_tab(
+    view: &HermesAppView,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Div {
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let profile = view.state.active_profile.clone();
+    let prof_ref = profile.clone();
+    let prof_cur = profile.clone();
+    let cur_paused = view
+        .state
+        .curator_data
+        .as_ref()
+        .and_then(|v| v.get("paused").and_then(Value::as_bool))
+        .unwrap_or(false);
+    let mem_summary = view
+        .state
+        .memory_data
+        .as_ref()
+        .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+        .map(|s| s.chars().take(600).collect::<String>())
+        .unwrap_or_else(|| "Click Refresh to load memory status.".to_string());
+
+    let mut root = div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .when_some(view.state.memory_notice.clone(), |d, msg| {
+            d.child(
+                div()
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_brand))
+                    .child(msg),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Memory"),
+                        )
+                        .child(
+                            div()
+                                .id("mem-refresh")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::FetchMemoryLearning {
+                                        profile: prof_ref.clone(),
+                                    });
+                                }))
+                                .child("Refresh"),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(mem_summary),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .children(
+                            [
+                                ("Reset MEMORY.md", "memory"),
+                                ("Reset USER.md", "user"),
+                                ("Reset All", "all"),
+                            ]
+                            .into_iter()
+                            .map(|(lbl, target)| {
+                                let pr = profile.clone();
+                                div()
+                                    .id(SharedString::from(format!("mem-rst-{target}")))
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.danger_tint))
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_danger))
+                                    .on_click(cx.listener(move |this, _, _win, _cx| {
+                                        let _ = this.cmd_tx.send(AppCommand::ResetMemory {
+                                            profile: pr.clone(),
+                                            target: target.to_string(),
+                                        });
+                                    }))
+                                    .child(lbl)
+                            }),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .text_size(px(TYPE_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!(
+                            "Curator ({})",
+                            if cur_paused { "Paused" } else { "Active" }
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child({
+                            let pr = profile.clone();
+                            div()
+                                .id("cur-toggle")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::SetCuratorPaused {
+                                        profile: pr.clone(),
+                                        paused: !cur_paused,
+                                    });
+                                }))
+                                .child(if cur_paused { "Resume" } else { "Pause" })
+                        })
+                        .child(
+                            div()
+                                .id("cur-run")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_brand))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_on_brand))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::RunCuratorNow {
+                                        profile: prof_cur.clone(),
+                                    });
+                                }))
+                                .child("Run now"),
+                        ),
+                ),
+        );
+
+    if let Some((nid, label, _)) = view.state.selected_learning_node.clone() {
+        let fh = view.learning_node_input.read(cx).focus_handle.clone();
+        let foc = fh.is_focused(window);
+        let p_save = profile.clone();
+        let id_save = nid.clone();
+        let p_del = profile.clone();
+        let id_del = nid;
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_brand))
+                .child(
+                    div()
+                        .text_size(px(TYPE_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("Edit node: {label}")),
+                )
+                .child(
+                    div()
+                        .id("ln-editor")
+                        .p(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .track_focus(&fh)
+                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                            this.learning_node_input
+                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                        }))
+                        .child(crate::primitives::TextInput::interactive_box(
+                            &view.learning_node_input,
+                            p,
+                            foc,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("ln-save")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_brand))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_on_brand))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    let txt = this.learning_node_input.read(cx).text.clone();
+                                    let _ = this.cmd_tx.send(AppCommand::SaveLearningNode {
+                                        profile: p_save.clone(),
+                                        id: id_save.clone(),
+                                        content: txt,
+                                    });
+                                }))
+                                .child("Save"),
+                        )
+                        .child(
+                            div()
+                                .id("ln-del")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.danger_tint))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_danger))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    this.state.selected_learning_node = None;
+                                    let _ = this.cmd_tx.send(AppCommand::DeleteLearningNode {
+                                        profile: p_del.clone(),
+                                        id: id_del.clone(),
+                                    });
+                                    cx.notify();
+                                }))
+                                .child("Delete"),
+                        ),
+                ),
+        );
+    }
+
+    if let Some(nodes) = view
+        .state
+        .learning_graph
+        .as_ref()
+        .and_then(|g| g.get("nodes").and_then(Value::as_array))
+        && !nodes.is_empty()
+    {
+        let mut nlist = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .p(px(12.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(p.surface_machine))
+            .child(
+                div()
+                    .text_size(px(TYPE_META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("Learning graph ({} nodes)", nodes.len())),
+            );
+        for (i, n) in nodes.iter().take(40).enumerate() {
+            let id = n
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let label = n
+                .get("label")
+                .or_else(|| n.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or(&id)
+                .to_string();
+            let kind = n
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("node")
+                .to_string();
+            let pr = profile.clone();
+            let id_click = id.clone();
+            nlist = nlist.child(
+                div()
+                    .id(SharedString::from(format!("ln-row-{i}")))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _win, _cx| {
+                        let _ = this.cmd_tx.send(AppCommand::FetchLearningNode {
+                            profile: pr.clone(),
+                            id: id_click.clone(),
+                        });
+                    }))
+                    .text_size(px(TYPE_META))
+                    .child(label)
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.0))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child(kind),
+                    ),
+            );
+        }
+        root = root.child(nlist);
+    }
+
+    root
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

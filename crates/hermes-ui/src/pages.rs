@@ -355,6 +355,10 @@ fn render_settings(
                             crate::state::SettingsTab::EnvEndpoints,
                             "Env & Endpoints",
                         ),
+                        (
+                            crate::state::SettingsTab::MemoryLearning,
+                            "Memory & Learning",
+                        ),
                         (crate::state::SettingsTab::Voice, "Voice"),
                         (
                             crate::state::SettingsTab::BackupImport,
@@ -411,6 +415,11 @@ fn render_settings(
                                             profile: this.state.active_profile.clone(),
                                         });
                                     }
+                                    crate::state::SettingsTab::MemoryLearning => {
+                                        let _ = this.cmd_tx.send(AppCommand::FetchMemoryLearning {
+                                            profile: this.state.active_profile.clone(),
+                                        });
+                                    }
                                     crate::state::SettingsTab::Voice => {
                                         let _ = this.cmd_tx.send(AppCommand::FetchVoiceStatus {
                                             profile: this.state.active_profile.clone(),
@@ -438,6 +447,11 @@ fn render_settings(
         }
         crate::state::SettingsTab::EnvEndpoints => {
             return root.child(crate::settings_extra::render_env_endpoints_tab(
+                view, window, cx,
+            ));
+        }
+        crate::state::SettingsTab::MemoryLearning => {
+            return root.child(crate::settings_extra::render_memory_learning_tab(
                 view, window, cx,
             ));
         }
@@ -803,6 +817,250 @@ fn render_settings(
                                 .child("Disconnect"),
                         ),
                 )
+        })
+        .child({
+            let prof_oa = view.state.active_profile.clone();
+            let mut oa_card = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("OAuth & CLI accounts"),
+                        )
+                        .child(
+                            div()
+                                .id("oauth-load-btn")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::FetchOAuthProviders {
+                                        profile: prof_oa.clone(),
+                                    });
+                                }))
+                                .child("Refresh"),
+                        ),
+                )
+                .when_some(view.state.oauth_notice.clone(), |d, msg| {
+                    d.child(
+                        div()
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_brand))
+                            .child(msg),
+                    )
+                });
+            if let Some((pid, sid, auth_url, user_code)) = view.state.oauth_active_flow.clone() {
+                let cfh = view.oauth_code_input.read(cx).focus_handle.clone();
+                let cfoc = cfh.is_focused(window);
+                let pr_sub = view.state.active_profile.clone();
+                oa_card = oa_card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .p(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_brand_selected))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_META))
+                                .child(format!(
+                                    "Signing in to {pid}{}{}",
+                                    user_code
+                                        .as_deref()
+                                        .map(|c| format!(" · Code: {c}"))
+                                        .unwrap_or_default(),
+                                    auth_url
+                                        .as_deref()
+                                        .map(|_| " · Browser opened")
+                                        .unwrap_or("")
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("oauth-code-box")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(p.surface_keycap))
+                                        .track_focus(&cfh)
+                                        .on_key_down(cx.listener(|this, ev, win, cx| {
+                                            this.oauth_code_input
+                                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
+                                        }))
+                                        .child(crate::primitives::TextInput::interactive_box(
+                                            &view.oauth_code_input,
+                                            p,
+                                            cfoc,
+                                            cx,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("oauth-code-sub")
+                                        .cursor_pointer()
+                                        .px(px(10.0))
+                                        .py(px(4.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(p.surface_brand))
+                                        .text_size(px(TYPE_META))
+                                        .text_color(to_hsla(p.text_on_brand))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            let code = this
+                                                .oauth_code_input
+                                                .read(cx)
+                                                .text
+                                                .trim()
+                                                .to_string();
+                                            if !code.is_empty() {
+                                                this.oauth_code_input
+                                                    .update(cx, |i, cx| i.clear(cx));
+                                                let _ = this.cmd_tx.send(
+                                                    AppCommand::SubmitOAuthCode {
+                                                        profile: pr_sub.clone(),
+                                                        provider_id: pid.clone(),
+                                                        session_id: sid.clone(),
+                                                        code,
+                                                    },
+                                                );
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child("Submit"),
+                                ),
+                        ),
+                );
+            }
+            for (oi, op) in view.state.oauth_providers.iter().enumerate() {
+                let id = op
+                    .get("id")
+                    .or_else(|| op.get("provider"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("provider")
+                    .to_string();
+                let label = op
+                    .get("label")
+                    .or_else(|| op.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_string();
+                let connected = op
+                    .get("connected")
+                    .or_else(|| op.get("logged_in"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let pr1 = view.state.active_profile.clone();
+                let pr2 = view.state.active_profile.clone();
+                let pr3 = view.state.active_profile.clone();
+                let id1 = id.clone();
+                let id2 = id.clone();
+                let id3 = id.clone();
+                oa_card = oa_card.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .py(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_META))
+                                .child(format!(
+                                    "{label} · {}",
+                                    if connected { "Connected" } else { "Not connected" }
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("oauth-start-{oi}")))
+                                        .cursor_pointer()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(p.surface_brand))
+                                        .text_size(px(11.0))
+                                        .text_color(to_hsla(p.text_on_brand))
+                                        .on_click(cx.listener(move |this, _, _win, _cx| {
+                                            let _ = this.cmd_tx.send(AppCommand::StartOAuthLogin {
+                                                profile: pr1.clone(),
+                                                provider_id: id1.clone(),
+                                            });
+                                        }))
+                                        .child(if connected { "Re-auth" } else { "Sign in" }),
+                                )
+                                .when(connected, |d| {
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!("oauth-ref-{oi}")))
+                                            .cursor_pointer()
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(to_hsla(p.surface_keycap))
+                                            .text_size(px(11.0))
+                                            .on_click(cx.listener(move |this, _, _win, _cx| {
+                                                let _ = this.cmd_tx.send(
+                                                    AppCommand::RefreshProviderAuth {
+                                                        profile: pr2.clone(),
+                                                        provider: id2.clone(),
+                                                    },
+                                                );
+                                            }))
+                                            .child("Refresh"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("oauth-disc-{oi}")))
+                                            .cursor_pointer()
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(to_hsla(p.danger_tint))
+                                            .text_size(px(11.0))
+                                            .text_color(to_hsla(p.text_danger))
+                                            .on_click(cx.listener(move |this, _, _win, _cx| {
+                                                let _ = this.cmd_tx.send(
+                                                    AppCommand::DisconnectOAuth {
+                                                        profile: pr3.clone(),
+                                                        provider_id: id3.clone(),
+                                                    },
+                                                );
+                                            }))
+                                            .child("Disconnect"),
+                                    )
+                                }),
+                        ),
+                );
+            }
+            oa_card
         })
         .when(!view.state.prompt_history_remote.is_empty(), |d| {
             let items: Vec<String> = view
@@ -2547,6 +2805,58 @@ fn render_skills(
                                 )
                             }),
                     )
+                    .child({
+                        let p_view = profile.clone();
+                        let n_view = row.name.clone();
+                        let p_lock = profile.clone();
+                        let n_lock = row.name.clone();
+                        let is_locked = row.locked;
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_shrink_0()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("skill-view-{i}")))
+                                    .cursor_pointer()
+                                    .px(px(7.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.state.capabilities_tab =
+                                            crate::state::CapabilitiesTab::Hub;
+                                        let _ = this.cmd_tx.send(AppCommand::FetchSkillContent {
+                                            profile: p_view.clone(),
+                                            name: n_view.clone(),
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child("View"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("skill-lock-{i}")))
+                                    .cursor_pointer()
+                                    .px(px(7.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(cx.listener(move |this, _, _win, _cx| {
+                                        let _ = this.cmd_tx.send(AppCommand::SetSkillLocked {
+                                            profile: p_lock.clone(),
+                                            name: n_lock.clone(),
+                                            locked: !is_locked,
+                                        });
+                                    }))
+                                    .child(if is_locked { "Unlock" } else { "Lock" }),
+                            )
+                    })
                     .when(can_toggle, |d| {
                         d.child(
                             div()
@@ -2595,6 +2905,11 @@ fn render_skills(
         .child(crate::capabilities_page::render_capabilities_tab_bar(view, cx));
 
     match view.state.capabilities_tab {
+        crate::state::CapabilitiesTab::Hub => {
+            return root.child(crate::capabilities_page::render_skills_hub_tab(
+                view, window, cx,
+            ));
+        }
         crate::state::CapabilitiesTab::Mcp => {
             return root.child(crate::capabilities_page::render_mcp_tab(view, window, cx));
         }

@@ -92,6 +92,10 @@ pub struct HermesAppView {
     pub wh_deliver_input: Entity<TextInput>,
     pub queued_edit_input: Entity<TextInput>,
     pub compact_focus_input: Entity<TextInput>,
+    pub skill_hub_search_input: Entity<TextInput>,
+    pub oauth_code_input: Entity<TextInput>,
+    pub session_picker_input: Entity<TextInput>,
+    pub learning_node_input: Entity<TextInput>,
     pub terminal_focus: FocusHandle,
     pub pty: NativePtyManager,
     pub audio_recorder: Option<hermes_host::NativeAudioRecorder>,
@@ -202,6 +206,37 @@ impl HermesAppView {
             cx.new(|cx| TextInput::new(cx, "Edit queued message…", false, false));
         let compact_focus_input =
             cx.new(|cx| TextInput::new(cx, "Optional compaction focus…", false, false));
+        let skill_hub_search_input =
+            cx.new(|cx| TextInput::new(cx, "Search Skills Hub…", false, false));
+        let oauth_code_input =
+            cx.new(|cx| TextInput::new(cx, "Paste verification code…", false, false));
+        let session_picker_input =
+            cx.new(|cx| TextInput::new(cx, "Search all chats…", false, false));
+        let learning_node_input =
+            cx.new(|cx| TextInput::new(cx, "Edit learning node content…", true, false));
+        cx.subscribe(&session_picker_input, |this, _, action: &TextInputAction, cx| {
+            match action {
+                TextInputAction::Escape => {
+                    this.state.overlay = ActiveOverlay::None;
+                    cx.notify();
+                }
+                TextInputAction::Changed(q) | TextInputAction::Submit(q) => {
+                    let trimmed = q.trim().to_string();
+                    if trimmed.len() >= 2 {
+                        this.state.session_search_loading = true;
+                        let _ = this.cmd_tx.send(AppCommand::SearchSessionsRemote {
+                            profile: this.state.active_profile.clone(),
+                            query: trimmed,
+                        });
+                    } else if trimmed.is_empty() {
+                        this.state.session_search_results.clear();
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            }
+        })
+        .detach();
         cx.subscribe(&library_search_input, |this, _, action: &TextInputAction, cx| {
             if let TextInputAction::Changed(q) = action {
                 this.state.library_search = q.clone();
@@ -716,6 +751,10 @@ impl HermesAppView {
             wh_deliver_input,
             queued_edit_input,
             compact_focus_input,
+            skill_hub_search_input,
+            oauth_code_input,
+            session_picker_input,
+            learning_node_input,
             terminal_focus,
             pty: NativePtyManager::new(),
             audio_recorder: None,
@@ -1079,6 +1118,65 @@ impl HermesAppView {
                     }
                     self.sync_transcript_list_len();
                 }
+            }
+            GatewayUiUpdate::SkillsHubLoaded { official, updates } => {
+                self.state.skill_hub_official = official;
+                self.state.skill_hub_updates = updates;
+            }
+            GatewayUiUpdate::SkillsHubSearchResults { items } => {
+                self.state.skill_hub_search_results = items;
+            }
+            GatewayUiUpdate::SkillPreviewLoaded { id, content } => {
+                self.state.skill_hub_preview = Some((id, content));
+            }
+            GatewayUiUpdate::SkillScanLoaded { id, summary } => {
+                self.state.skill_hub_scan = Some((id, summary));
+            }
+            GatewayUiUpdate::SkillsHubNotice(msg) => {
+                self.state.skill_hub_notice = Some(msg);
+            }
+            GatewayUiUpdate::OAuthProvidersLoaded(list) => {
+                self.state.oauth_providers = list;
+            }
+            GatewayUiUpdate::OAuthFlowStarted {
+                provider_id,
+                session_id,
+                auth_url,
+                user_code,
+            } => {
+                self.state.oauth_active_flow = Some((provider_id, session_id, auth_url, user_code));
+            }
+            GatewayUiUpdate::OAuthNotice(msg) => {
+                self.state.oauth_notice = Some(msg);
+            }
+            GatewayUiUpdate::McpOAuthNotice(msg) => {
+                self.state.mcp_oauth_notice = Some(msg);
+            }
+            GatewayUiUpdate::SessionSearchResults(rows) => {
+                self.state.session_search_loading = false;
+                self.state.session_search_results = rows;
+            }
+            GatewayUiUpdate::RollbackDiffLoaded { stat, diff, error } => {
+                self.state.rollback_diff_stat = stat;
+                self.state.rollback_diff_text = diff;
+                self.state.rollback_diff_error = error;
+            }
+            GatewayUiUpdate::MemoryLearningLoaded {
+                memory,
+                curator,
+                graph,
+            } => {
+                self.state.memory_data = memory;
+                self.state.curator_data = curator;
+                self.state.learning_graph = graph;
+            }
+            GatewayUiUpdate::LearningNodeLoaded { id, label, content } => {
+                self.learning_node_input
+                    .update(cx, |i, cx| i.set_text(content.clone(), cx));
+                self.state.selected_learning_node = Some((id, label, content));
+            }
+            GatewayUiUpdate::MemoryNotice(msg) => {
+                self.state.memory_notice = Some(msg);
             }
             GatewayUiUpdate::PromptSteerDisabled {
                 profile,
@@ -1926,6 +2024,11 @@ impl HermesAppView {
                         profile: self.state.active_profile.clone(),
                     });
                 }
+                crate::state::CapabilitiesTab::Hub => {
+                    let _ = self.cmd_tx.send(AppCommand::FetchSkillsHub {
+                        profile: self.state.active_profile.clone(),
+                    });
+                }
             },
             ActivePage::Messaging => {
                 let _ = self.cmd_tx.send(AppCommand::FetchMessaging {
@@ -1934,6 +2037,9 @@ impl HermesAppView {
             }
             ActivePage::Settings => {
                 let _ = self.cmd_tx.send(AppCommand::FetchAccountStatus);
+                let _ = self.cmd_tx.send(AppCommand::FetchOAuthProviders {
+                    profile: self.state.active_profile.clone(),
+                });
                 if self.state.settings_tab == crate::state::SettingsTab::LocalModels {
                     let _ = self.cmd_tx.send(AppCommand::FetchLocalModels {
                         profile: self.state.active_profile.clone(),
@@ -2652,6 +2758,11 @@ impl HermesAppView {
             ActiveOverlay::ModelPicker => {
                 self.model_input.update(cx, |inp, cx| inp.clear(cx));
                 Some(self.model_input.read(cx).focus_handle.clone())
+            }
+            ActiveOverlay::SessionPicker => {
+                self.session_picker_input.update(cx, |inp, cx| inp.clear(cx));
+                self.state.session_search_results.clear();
+                Some(self.session_picker_input.read(cx).focus_handle.clone())
             }
             ActiveOverlay::FindBar => Some(self.find_input.read(cx).focus_handle.clone()),
             ActiveOverlay::None => None,
@@ -3440,6 +3551,10 @@ impl HermesAppView {
                 self.open_overlay(ActiveOverlay::ModelPicker, window, cx);
                 return;
             }
+            PaletteCmd::SessionPicker => {
+                self.open_overlay(ActiveOverlay::SessionPicker, window, cx);
+                return;
+            }
             PaletteCmd::FindInPage => {
                 self.open_overlay(ActiveOverlay::FindBar, window, cx);
                 return;
@@ -3540,11 +3655,12 @@ impl HermesAppView {
             }
             PaletteCmd::PopOutWindow => self.pop_out_active_session(cx),
             PaletteCmd::ModelPicker => self.state.overlay = ActiveOverlay::ModelPicker,
+            PaletteCmd::SessionPicker => self.state.overlay = ActiveOverlay::SessionPicker,
             PaletteCmd::FindInPage => self.state.overlay = ActiveOverlay::FindBar,
         }
         if !matches!(
             cmd,
-            PaletteCmd::ModelPicker | PaletteCmd::FindInPage
+            PaletteCmd::ModelPicker | PaletteCmd::SessionPicker | PaletteCmd::FindInPage
         ) {
             self.state.overlay = ActiveOverlay::None;
         }
@@ -3566,6 +3682,11 @@ impl HermesAppView {
             let mut parts = trimmed.splitn(2, char::is_whitespace);
             let cmd_head = parts.next().unwrap_or("");
             let cmd_arg = parts.next().unwrap_or("").trim();
+            if cmd_head == "/resume" && cmd_arg.is_empty() {
+                self.state.overlay = ActiveOverlay::SessionPicker;
+                cx.notify();
+                return;
+            }
             if (cmd_head == "/btw" || cmd_head == "/bg")
                 && !cmd_arg.is_empty()
                 && let Some(key) = self.state.active_key().cloned()
@@ -3790,6 +3911,7 @@ impl HermesAppView {
         if ctrl {
             match ks.key.as_str() {
                 "k" => self.open_overlay(ActiveOverlay::CommandPalette, window, cx),
+                "p" => self.open_overlay(ActiveOverlay::SessionPicker, window, cx),
                 "n" => {
                     let prof = self.state.active_profile.clone();
                     self.create_session(&prof, cx);
