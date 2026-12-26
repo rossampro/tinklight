@@ -1166,6 +1166,266 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     let _ = tx.send(GatewayUiUpdate::BackupTransferNotice(msg));
                 });
             }
+            AppCommand::FetchOnboardingState { profile } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let data = cl
+                        .call_raw("onboarding.state", json!({ "profile": profile }), 10_000)
+                        .await
+                        .ok();
+                    let _ = tx.send(GatewayUiUpdate::OnboardingStateData(data));
+                });
+            }
+            AppCommand::StartOnboarding { profile } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let _ = cl
+                        .call_raw("onboarding.start", json!({ "profile": profile }), 10_000)
+                        .await;
+                    let data = cl
+                        .call_raw("onboarding.state", json!({ "profile": profile }), 10_000)
+                        .await
+                        .ok();
+                    let _ = tx.send(GatewayUiUpdate::OnboardingStateData(data));
+                });
+            }
+            AppCommand::SkipOnboarding { profile } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let _ = cl
+                        .call_raw("onboarding.skip", json!({ "profile": profile }), 10_000)
+                        .await;
+                    let data = cl
+                        .call_raw("onboarding.state", json!({ "profile": profile }), 10_000)
+                        .await
+                        .ok();
+                    let _ = tx.send(GatewayUiUpdate::OnboardingStateData(data));
+                });
+            }
+            AppCommand::FetchUpdateStatus { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let data = match http
+                        .get_json(&ep, Some(&profile), "/api/hermes/update/status")
+                        .await
+                    {
+                        Ok(v) => Some(v),
+                        Err(_) => http
+                            .get_json(&ep, Some(&profile), "/api/update/status")
+                            .await
+                            .ok(),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::UpdateStatusData { data, notice: None });
+                });
+            }
+            AppCommand::CheckForUpdates { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let res = match http
+                        .post_json(&ep, Some(&profile), "/api/hermes/update/check", json!({}))
+                        .await
+                    {
+                        Ok(v) => Ok(v),
+                        Err(_) => http
+                            .get_json(&ep, Some(&profile), "/api/hermes/update/status")
+                            .await,
+                    };
+                    match res {
+                        Ok(v) => {
+                            let avail = v
+                                .get("update_available")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let notice = if avail {
+                                "Update available.".to_string()
+                            } else {
+                                "Up to date.".to_string()
+                            };
+                            let _ = tx.send(GatewayUiUpdate::UpdateStatusData {
+                                data: Some(v),
+                                notice: Some(notice),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::UpdateStatusData {
+                                data: None,
+                                notice: Some(format!("Update check failed: {e}")),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::ApplyUpdate { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let notice = match http
+                        .post_json(&ep, Some(&profile), "/api/hermes/update/apply", json!({}))
+                        .await
+                    {
+                        Ok(_) => "Update triggered. Restart Hermes once finished.".to_string(),
+                        Err(e) => format!("Update apply failed: {e}"),
+                    };
+                    let _ = tx.send(GatewayUiUpdate::UpdateStatusData {
+                        data: None,
+                        notice: Some(notice),
+                    });
+                });
+            }
+            AppCommand::FetchWebappAccess { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let data = http
+                        .get_json(&ep, Some(&profile), "/api/webapp-access/status")
+                        .await
+                        .ok();
+                    let _ = tx.send(GatewayUiUpdate::WebappAccessData { data, notice: None });
+                });
+            }
+            AppCommand::SetWebappAccessEnabled { profile, enabled } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let path = if enabled {
+                        "/api/webapp-access/enable"
+                    } else {
+                        "/api/webapp-access/disable"
+                    };
+                    let notice = match http.post_json(&ep, Some(&profile), path, json!({})).await {
+                        Ok(_) => {
+                            if enabled {
+                                "Web access enabled.".to_string()
+                            } else {
+                                "Web access disabled.".to_string()
+                            }
+                        }
+                        Err(e) => format!("Web access toggle failed: {e}"),
+                    };
+                    let data = http
+                        .get_json(&ep, Some(&profile), "/api/webapp-access/status")
+                        .await
+                        .ok();
+                    let _ = tx.send(GatewayUiUpdate::WebappAccessData {
+                        data,
+                        notice: Some(notice),
+                    });
+                });
+            }
+            AppCommand::RotateWebappToken { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        return;
+                    };
+                    let res = match http
+                        .post_json(&ep, Some(&profile), "/api/webapp-access/rotate-token", json!({}))
+                        .await
+                    {
+                        Ok(v) => Ok(v),
+                        Err(_) => {
+                            http.post_json(&ep, Some(&profile), "/api/webapp-access/token", json!({}))
+                                .await
+                        }
+                    };
+                    let notice = match res {
+                        Ok(_) => "Web access token rotated.".to_string(),
+                        Err(e) => format!("Token rotation failed: {e}"),
+                    };
+                    let data = http
+                        .get_json(&ep, Some(&profile), "/api/webapp-access/status")
+                        .await
+                        .ok();
+                    let _ = tx.send(GatewayUiUpdate::WebappAccessData {
+                        data,
+                        notice: Some(notice),
+                    });
+                });
+            }
+            AppCommand::StartLiveVoice { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::LiveVoiceSessionState {
+                            active: false,
+                            notice: Some("Not connected to gateway.".to_string()),
+                        });
+                        return;
+                    };
+                    match http
+                        .post_json(
+                            &ep,
+                            Some(&profile),
+                            "/api/audio/voice-live/start",
+                            json!({ "profile": profile }),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            let _ = tx.send(GatewayUiUpdate::LiveVoiceSessionState {
+                                active: true,
+                                notice: Some("Live Voice session active.".to_string()),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::LiveVoiceSessionState {
+                                active: false,
+                                notice: Some(format!("Could not start Live Voice: {e}")),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::StopLiveVoice { profile } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let _ = http
+                            .post_json(
+                                &ep,
+                                Some(&profile),
+                                "/api/audio/voice-live/stop",
+                                json!({ "profile": profile }),
+                            )
+                            .await;
+                    }
+                    let _ = tx.send(GatewayUiUpdate::LiveVoiceSessionState {
+                        active: false,
+                        notice: Some("Live Voice stopped.".to_string()),
+                    });
+                });
+            }
         other => return Some(other),
     }
     None

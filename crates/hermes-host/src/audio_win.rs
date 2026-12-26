@@ -428,34 +428,141 @@ mod win_impl {
 
 #[cfg(not(windows))]
 mod win_impl {
-    pub struct NativeAudioRecorder;
+    use std::fs;
+    use std::io::Read;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::{Mutex, OnceLock};
+    use std::thread;
+
+    use super::{encode_wav_pcm16_mono, tts_temp_path};
+
+    const SAMPLE_RATE: u32 = 16_000;
+
+    fn active_player() -> &'static Mutex<Option<Child>> {
+        static PLAYER: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+        PLAYER.get_or_init(|| Mutex::new(None))
+    }
+
+    pub struct NativeAudioRecorder {
+        child: Child,
+    }
 
     impl NativeAudioRecorder {
         pub fn start() -> Result<Self, String> {
-            Err("Native audio recording is only implemented on Windows".to_string())
+            let candidates: &[(&str, &[&str])] = &[
+                (
+                    "parecord",
+                    &["--format=s16le", "--rate=16000", "--channels=1"],
+                ),
+                (
+                    "arecord",
+                    &["-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw"],
+                ),
+            ];
+            for (bin, args) in candidates {
+                if let Ok(child) = Command::new(bin)
+                    .args(*args)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    return Ok(Self { child });
+                }
+            }
+            Err("No POSIX audio recorder found (install parecord or arecord)".to_string())
         }
 
-        pub fn stop_and_encode_wav(self) -> Result<Vec<u8>, String> {
-            Err("Native audio recording is only implemented on Windows".to_string())
+        pub fn stop_and_encode_wav(mut self) -> Result<Vec<u8>, String> {
+            let _ = self.child.kill();
+            let mut raw = Vec::new();
+            if let Some(mut stdout) = self.child.stdout.take() {
+                let _ = stdout.read_to_end(&mut raw);
+            }
+            let _ = self.child.wait();
+            let mut samples = Vec::with_capacity(raw.len() / 2);
+            for chunk in raw.chunks_exact(2) {
+                samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+            Ok(encode_wav_pcm16_mono(&samples, SAMPLE_RATE))
         }
     }
 
     pub fn play_audio_bytes_with_done(
-        _bytes: Vec<u8>,
-        _ext: String,
+        bytes: Vec<u8>,
+        ext: String,
         on_done: Option<Box<dyn FnOnce() + Send>>,
     ) -> Result<(), String> {
+        stop_audio_playback();
+        let path = tts_temp_path(&ext);
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        let path_str = path.display().to_string();
+        let candidates: &[(&str, Vec<&str>)] = &[
+            ("paplay", vec![path_str.as_str()]),
+            ("aplay", vec![path_str.as_str()]),
+            (
+                "ffplay",
+                vec!["-nodisp", "-autoexit", "-loglevel", "quiet", path_str.as_str()],
+            ),
+        ];
+        for (bin, args) in candidates {
+            if let Ok(child) = Command::new(bin)
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Ok(mut guard) = active_player().lock() {
+                    *guard = Some(child);
+                }
+                if let Some(cb) = on_done {
+                    thread::spawn(move || {
+                        loop {
+                            let done = active_player()
+                                .lock()
+                                .ok()
+                                .and_then(|mut g| {
+                                    let child = g.as_mut()?;
+                                    match child.try_wait() {
+                                        Ok(Some(_)) | Err(_) => {
+                                            *g = None;
+                                            Some(true)
+                                        }
+                                        Ok(None) => Some(false),
+                                    }
+                                })
+                                .unwrap_or(true);
+                            if done {
+                                break;
+                            }
+                            thread::sleep(std::time::Duration::from_millis(120));
+                        }
+                        cb();
+                    });
+                }
+                return Ok(());
+            }
+        }
         if let Some(cb) = on_done {
             cb();
         }
-        Err("Native audio playback is only implemented on Windows".to_string())
+        Err("No POSIX audio player found (install paplay, aplay, or ffplay)".to_string())
     }
 
-    pub fn play_audio_bytes(_bytes: &[u8], _ext: &str) -> Result<(), String> {
-        Err("Native audio playback is only implemented on Windows".to_string())
+    pub fn play_audio_bytes(bytes: &[u8], ext: &str) -> Result<(), String> {
+        play_audio_bytes_with_done(bytes.to_vec(), ext.to_string(), None)
     }
 
-    pub fn stop_audio_playback() {}
+    pub fn stop_audio_playback() {
+        if let Ok(mut guard) = active_player().lock()
+            && let Some(mut child) = guard.take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 pub use win_impl::{

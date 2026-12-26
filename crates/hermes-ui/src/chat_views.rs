@@ -1425,6 +1425,113 @@ fn render_single_request(
             };
             render_secret_prompt_card(idx, req, view, p, window, cx, label, "value")
         }
+        ServerRequestKind::Connection(val) => {
+            let service = val
+                .get("provider")
+                .or_else(|| val.get("service"))
+                .or_else(|| val.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("External service")
+                .to_string();
+            let message = val
+                .get("message")
+                .or_else(|| val.get("description"))
+                .or_else(|| val.get("prompt"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Approve this connection request to continue.")
+                .to_string();
+            let auth_url = val
+                .get("auth_url")
+                .or_else(|| val.get("url"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let h_ok = req.handle.clone();
+            let h_deny = req.handle.clone();
+            let rid_ok = req.id.clone();
+            let rid_deny = req.id.clone();
+            card.child(
+                div()
+                    .text_size(px(TYPE_META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(to_hsla(p.text_primary))
+                    .child(format!("Connection request: {service}")),
+            )
+            .child(
+                div()
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(p.text_secondary))
+                    .child(message),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .when_some(auth_url, |d, u| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("conn-open-{idx}")))
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_brand))
+                                .on_click(move |_, _, _| {
+                                    let _ = hermes_host::open_external_url(&u);
+                                })
+                                .child("Open link"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("conn-ok-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                if let Some(h) = &h_ok {
+                                    let _ = h.respond(serde_json::json!({
+                                        "approved": true,
+                                        "ok": true
+                                    }));
+                                }
+                                this.remove_pending_request(&rid_ok);
+                                cx.notify();
+                            }))
+                            .child("Approve"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("conn-deny-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.danger_tint))
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_danger))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                if let Some(h) = &h_deny {
+                                    let _ = h.respond(serde_json::json!({
+                                        "approved": false,
+                                        "ok": false
+                                    }));
+                                }
+                                this.remove_pending_request(&rid_deny);
+                                cx.notify();
+                            }))
+                            .child("Deny"),
+                    ),
+            )
+        }
         _ => {
             let h = req.handle.clone();
             let rid = req.id.clone();

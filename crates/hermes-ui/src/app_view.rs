@@ -1263,6 +1263,31 @@ impl HermesAppView {
             GatewayUiUpdate::BackupArchives(archives) => {
                 self.state.backup_archives = archives;
             }
+            GatewayUiUpdate::OnboardingStateData(data) => {
+                self.state.onboarding_state = data;
+            }
+            GatewayUiUpdate::UpdateStatusData { data, notice } => {
+                if data.is_some() {
+                    self.state.update_status = data;
+                }
+                if notice.is_some() {
+                    self.state.update_notice = notice;
+                }
+            }
+            GatewayUiUpdate::WebappAccessData { data, notice } => {
+                if data.is_some() {
+                    self.state.webapp_access = data;
+                }
+                if notice.is_some() {
+                    self.state.webapp_notice = notice;
+                }
+            }
+            GatewayUiUpdate::LiveVoiceSessionState { active, notice } => {
+                self.state.live_voice_active = active;
+                if notice.is_some() {
+                    self.state.voice_notice = notice;
+                }
+            }
             GatewayUiUpdate::PromptSteerDisabled {
                 profile,
                 session_id,
@@ -2129,6 +2154,12 @@ impl HermesAppView {
                 let _ = self.cmd_tx.send(AppCommand::FetchOAuthProviders {
                     profile: self.state.active_profile.clone(),
                 });
+                let _ = self.cmd_tx.send(AppCommand::FetchOnboardingState {
+                    profile: self.state.active_profile.clone(),
+                });
+                let _ = self.cmd_tx.send(AppCommand::FetchUpdateStatus {
+                    profile: self.state.active_profile.clone(),
+                });
                 if self.state.settings_tab == crate::state::SettingsTab::LocalModels {
                     let _ = self.cmd_tx.send(AppCommand::FetchLocalModels {
                         profile: self.state.active_profile.clone(),
@@ -2138,6 +2169,11 @@ impl HermesAppView {
                         profile: self.state.active_profile.clone(),
                     });
                 }
+            }
+            ActivePage::Connections => {
+                let _ = self.cmd_tx.send(AppCommand::FetchWebappAccess {
+                    profile: self.state.active_profile.clone(),
+                });
             }
             ActivePage::Library => {
                 let urls: Vec<String> = self
@@ -2156,7 +2192,6 @@ impl HermesAppView {
             ActivePage::Chat => {
                 self.ensure_spinner_running(cx);
             }
-            _ => {}
         }
         self.sync_preview_webview(window, cx);
         cx.notify();
@@ -2823,8 +2858,44 @@ impl HermesAppView {
                 }));
                 None
             }
-            "window.read" | "tour" | "theme.pick" => {
-                let _ = req.handle.respond(serde_json::json!({ "value": "" }));
+            "window.read" => {
+                let payload = serde_json::json!({
+                    "page": self.state.active_page.label(),
+                    "profile": self.state.active_profile,
+                    "session_id": self.state.active_session_id(),
+                    "tabs": self.state.tabs.len(),
+                    "sidebar_open": self.state.sidebar_open,
+                    "right_open": self.state.right_open,
+                    "right_tab": self.state.right_tab.label(),
+                    "theme": format!("{:?}", self.state.prefs.mode).to_ascii_lowercase(),
+                    "accent": format!("{:?}", self.state.prefs.accent).to_ascii_lowercase(),
+                });
+                let _ = req.handle.respond(serde_json::json!({
+                    "value": serde_json::to_string(&payload).unwrap_or_default()
+                }));
+                None
+            }
+            "theme.pick" => {
+                let payload = serde_json::json!({
+                    "mode": format!("{:?}", self.state.prefs.mode).to_ascii_lowercase(),
+                    "accent": format!("{:?}", self.state.prefs.accent).to_ascii_lowercase(),
+                    "available_modes": ["light", "dark"],
+                    "available_accents": ["blue", "violet", "pink", "red", "orange", "yellow", "green", "cyan"],
+                });
+                let _ = req.handle.respond(serde_json::json!({
+                    "value": serde_json::to_string(&payload).unwrap_or_default()
+                }));
+                None
+            }
+            "tour" => {
+                let payload = serde_json::json!({
+                    "completed": true,
+                    "supported": false,
+                    "note": "Interactive tour acknowledged in Tinklight."
+                });
+                let _ = req.handle.respond(serde_json::json!({
+                    "value": serde_json::to_string(&payload).unwrap_or_default()
+                }));
                 None
             }
             _ => Some(req),

@@ -444,9 +444,104 @@ pub fn render_voice_tab(
                 .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Live Voice engine mode"),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Live Voice engine mode"),
+                        )
+                        .child({
+                            let prof_lv = profile.clone();
+                            let prof_wk = profile.clone();
+                            let lv_active = view.state.live_voice_active;
+                            let wake_on = view
+                                .state
+                                .config_data
+                                .as_ref()
+                                .and_then(|c| c.get("voice"))
+                                .and_then(|v| v.get("wake_word"))
+                                .and_then(|w| w.get("enabled"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("voice-wake-toggle")
+                                        .cursor_pointer()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(if wake_on {
+                                            p.surface_brand_selected
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(if wake_on {
+                                            p.text_brand
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _win, _cx| {
+                                            let _ = this.cmd_tx.send(
+                                                AppCommand::UpdateConfigPatch {
+                                                    profile: prof_wk.clone(),
+                                                    patch: serde_json::json!({
+                                                        "voice": { "wake_word": { "enabled": !wake_on } }
+                                                    }),
+                                                },
+                                            );
+                                        }))
+                                        .child(if wake_on {
+                                            "Wake word: On"
+                                        } else {
+                                            "Wake word: Off"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id("voice-live-toggle")
+                                        .cursor_pointer()
+                                        .px(px(9.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(if lv_active {
+                                            p.danger_tint
+                                        } else {
+                                            p.surface_brand
+                                        }))
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(if lv_active {
+                                            p.text_danger
+                                        } else {
+                                            p.text_on_brand
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _win, _cx| {
+                                            let cmd = if lv_active {
+                                                AppCommand::StopLiveVoice {
+                                                    profile: prof_lv.clone(),
+                                                }
+                                            } else {
+                                                AppCommand::StartLiveVoice {
+                                                    profile: prof_lv.clone(),
+                                                }
+                                            };
+                                            let _ = this.cmd_tx.send(cmd);
+                                        }))
+                                        .child(if lv_active {
+                                            "Stop Live Voice"
+                                        } else {
+                                            "Start Live Voice"
+                                        }),
+                                )
+                        }),
                 )
                 .child(
                     div()

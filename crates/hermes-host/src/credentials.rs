@@ -119,13 +119,81 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    pub fn store_secret(_target: &str, _secret: &str) -> Result<(), String> {
-        Err("Credential Manager unavailable on this platform".to_string())
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+
+    fn fallback_secret_path(target: &str) -> PathBuf {
+        let safe: String = target
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        crate::paths::desktop_state_dir().join("secrets").join(safe)
     }
-    pub fn load_secret(_target: &str) -> Option<String> {
-        None
+
+    pub fn store_secret(target: &str, secret: &str) -> Result<(), String> {
+        if let Ok(mut child) = Command::new("secret-tool")
+            .args([
+                "store",
+                "--label",
+                target,
+                "service",
+                "tinklight",
+                "target",
+                target,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(secret.as_bytes());
+            }
+            if child.wait().is_ok_and(|s| s.success()) {
+                return Ok(());
+            }
+        }
+        let path = fallback_secret_path(target);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::write(&path, secret.as_bytes()).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
     }
-    pub fn delete_secret(_target: &str) {}
+
+    pub fn load_secret(target: &str) -> Option<String> {
+        if let Ok(out) = Command::new("secret-tool")
+            .args(["lookup", "service", "tinklight", "target", target])
+            .output()
+            && out.status.success()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+        let path = fallback_secret_path(target);
+        fs::read_to_string(path).ok().map(|s| s.trim_end().to_string())
+    }
+
+    pub fn delete_secret(target: &str) {
+        let _ = Command::new("secret-tool")
+            .args(["clear", "service", "tinklight", "target", target])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let path = fallback_secret_path(target);
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 pub use imp::{delete_secret, load_secret, store_secret};

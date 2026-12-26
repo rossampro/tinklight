@@ -711,6 +711,41 @@ pub enum AppCommand {
         profile: String,
         archive: String,
     },
+    // Wave 4: Onboarding, Updates, Webapp Access, Live Voice
+    FetchOnboardingState {
+        profile: String,
+    },
+    StartOnboarding {
+        profile: String,
+    },
+    SkipOnboarding {
+        profile: String,
+    },
+    FetchUpdateStatus {
+        profile: String,
+    },
+    CheckForUpdates {
+        profile: String,
+    },
+    ApplyUpdate {
+        profile: String,
+    },
+    FetchWebappAccess {
+        profile: String,
+    },
+    SetWebappAccessEnabled {
+        profile: String,
+        enabled: bool,
+    },
+    RotateWebappToken {
+        profile: String,
+    },
+    StartLiveVoice {
+        profile: String,
+    },
+    StopLiveVoice {
+        profile: String,
+    },
     OpenCanonicalBotChat {
         profile: String,
     },
@@ -1116,5 +1151,19 @@ pub enum GatewayUiUpdate {
         ok: bool,
     },
     BackupArchives(Vec<Value>),
+    // Wave 4 updates
+    OnboardingStateData(Option<Value>),
+    UpdateStatusData {
+        data: Option<Value>,
+        notice: Option<String>,
+    },
+    WebappAccessData {
+        data: Option<Value>,
+        notice: Option<String>,
+    },
+    LiveVoiceSessionState {
+        active: bool,
+        notice: Option<String>,
+    },
     FocusQuickEntry,
 }

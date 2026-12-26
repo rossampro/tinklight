@@ -797,6 +797,147 @@ fn render_settings(
                         }),
                 ),
         )
+        .child({
+            let prof_upd = view.state.active_profile.clone();
+            let prof_chk = prof_upd.clone();
+            let prof_app = prof_upd.clone();
+            let prof_os = prof_upd.clone();
+            let prof_ok = prof_upd.clone();
+            let upd = view.state.update_status.as_ref();
+            let cur_ver = upd
+                .and_then(|v| v.get("current_version").or_else(|| v.get("version")))
+                .and_then(Value::as_str)
+                .unwrap_or(env!("CARGO_PKG_VERSION"))
+                .to_string();
+            let latest_ver = upd
+                .and_then(|v| v.get("latest_version"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let avail = upd
+                .and_then(|v| v.get("update_available"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let onb_label = view
+                .state
+                .onboarding_state
+                .as_ref()
+                .and_then(|v| v.get("status").or_else(|| v.get("step")))
+                .and_then(Value::as_str)
+                .unwrap_or("Not loaded")
+                .to_string();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .child(
+                    div()
+                        .text_size(px(TYPE_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Updates & Onboarding"),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child(if latest_ver.is_empty() {
+                            format!("Version: {cur_ver} · Onboarding: {onb_label}")
+                        } else {
+                            format!(
+                                "Version: {cur_ver} → {latest_ver} · Onboarding: {onb_label}"
+                            )
+                        }),
+                )
+                .when_some(view.state.update_notice.clone(), |d, note| {
+                    d.child(
+                        div()
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_brand))
+                            .child(note),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("set-upd-check")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::CheckForUpdates {
+                                        profile: prof_chk.clone(),
+                                    });
+                                }))
+                                .child("Check for updates"),
+                        )
+                        .when(avail, |d| {
+                            d.child(
+                                div()
+                                    .id("set-upd-apply")
+                                    .cursor_pointer()
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_brand))
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(p.text_on_brand))
+                                    .on_click(cx.listener(move |this, _, _win, _cx| {
+                                        let _ = this.cmd_tx.send(AppCommand::ApplyUpdate {
+                                            profile: prof_app.clone(),
+                                        });
+                                    }))
+                                    .child("Apply update"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("set-onb-start")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_secondary))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::StartOnboarding {
+                                        profile: prof_os.clone(),
+                                    });
+                                }))
+                                .child("Start onboarding"),
+                        )
+                        .child(
+                            div()
+                                .id("set-onb-skip")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_secondary))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::SkipOnboarding {
+                                        profile: prof_ok.clone(),
+                                    });
+                                }))
+                                .child("Skip onboarding"),
+                        ),
+                )
+        })
         .child(render_account_card(view, p, cx))
         .child({
             let key_focused = view
@@ -2060,6 +2201,155 @@ fn render_connections(
                         .child("Save & Connect"),
                 ),
         )
+        .child({
+            let prof_wa = view.state.active_profile.clone();
+            let prof_tog = prof_wa.clone();
+            let prof_rot = prof_wa.clone();
+            let wa = view.state.webapp_access.as_ref();
+            let enabled = wa
+                .and_then(|v| v.get("enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let url = wa
+                .and_then(|v| v.get("url").or_else(|| v.get("public_url")))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let url_copy = url.clone();
+            let url_open = url.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(TYPE_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Web Access & Hermes Cloud"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(to_hsla(if enabled {
+                                    p.status_online
+                                } else {
+                                    p.text_tertiary
+                                }))
+                                .child(if enabled { "Enabled" } else { "Disabled" }),
+                        ),
+                )
+                .when(!url.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .child(url),
+                            )
+                            .child(
+                                div()
+                                    .id("wa-copy-url")
+                                    .cursor_pointer()
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            url_copy.clone(),
+                                        ));
+                                    })
+                                    .child("Copy"),
+                            )
+                            .child(
+                                div()
+                                    .id("wa-open-url")
+                                    .cursor_pointer()
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .on_click(move |_, _, _| {
+                                        let _ = hermes_host::open_external_url(&url_open);
+                                    })
+                                    .child("Open"),
+                            ),
+                    )
+                })
+                .when_some(view.state.webapp_notice.clone(), |d, note| {
+                    d.child(
+                        div()
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(p.text_brand))
+                            .child(note),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("wa-toggle")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(if enabled {
+                                    p.danger_tint
+                                } else {
+                                    p.surface_brand
+                                }))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(if enabled {
+                                    p.text_danger
+                                } else {
+                                    p.text_on_brand
+                                }))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::SetWebappAccessEnabled {
+                                        profile: prof_tog.clone(),
+                                        enabled: !enabled,
+                                    });
+                                }))
+                                .child(if enabled { "Disable" } else { "Enable" }),
+                        )
+                        .child(
+                            div()
+                                .id("wa-rotate")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_secondary))
+                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::RotateWebappToken {
+                                        profile: prof_rot.clone(),
+                                    });
+                                }))
+                                .child("Rotate token"),
+                        ),
+                )
+        })
 }
 
 fn render_routines(

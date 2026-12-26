@@ -1080,6 +1080,7 @@ pub struct TranscriptState {
     pub cwd: Option<String>,
     pub context_breakdown: Option<ContextBreakdownState>,
     pub bg_processes: Vec<BgProcessItem>,
+    pub last_event_at: Option<std::time::Instant>,
 }
 
 /// Pure priority ordering helper matching DESIGN.md.
@@ -1369,6 +1370,13 @@ pub struct AppState {
     pub ops_diag_running: bool,
     pub backup_archives: Vec<Value>,
     pub backup_confirm_restore: Option<String>,
+    // Wave 4: Onboarding, Updates, Webapp Access, Live Voice
+    pub onboarding_state: Option<Value>,
+    pub update_status: Option<Value>,
+    pub update_notice: Option<String>,
+    pub webapp_access: Option<Value>,
+    pub webapp_notice: Option<String>,
+    pub live_voice_active: bool,
 }
 
 impl Default for AppState {
@@ -1609,6 +1617,12 @@ impl AppState {
             ops_diag_running: false,
             backup_archives: Vec::new(),
             backup_confirm_restore: None,
+            onboarding_state: None,
+            update_status: None,
+            update_notice: None,
+            webapp_access: None,
+            webapp_notice: None,
+            live_voice_active: false,
         };
         st.rebuild_fs_entries();
         st.refresh_saved_token_flags();
@@ -2231,6 +2245,7 @@ impl AppState {
         if let Some(sid) = env.session_id.as_deref() {
             let key = self.find_or_default_key(sid);
             if let Some(tr) = self.transcripts.get_mut(&key) {
+                tr.last_event_at = Some(std::time::Instant::now());
                 if let Some(seq) = env.seq {
                     tr.last_seq = tr.last_seq.max(seq);
                 }
@@ -2428,6 +2443,7 @@ impl AppState {
                     self.clear_remote_status_for_session(&sid);
                     let tr = self.transcripts.entry(key).or_default();
                     tr.running = false;
+                    tr.last_event_at = None;
                     tr.status_text = None;
                     if error.is_some() {
                         tr.failed = true;
@@ -4065,5 +4081,45 @@ mod tests {
         assert!(st.session_search_results.is_empty());
         assert!(st.memory_data.is_none());
         assert!(st.rollback_diff_text.is_none());
+    }
+
+    #[test]
+    fn wave4_state_and_stalled_detection() {
+        let mut st = AppState::default();
+        assert!(st.onboarding_state.is_none());
+        assert!(st.update_status.is_none());
+        assert!(st.webapp_access.is_none());
+        assert!(!st.live_voice_active);
+
+        let key = SessionKey::new(st.connection_id.clone(), "default", "s4");
+        st.transcripts.entry(key.clone()).or_default();
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.start".into(),
+            session_id: Some("s4".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageStart {
+                raw: serde_json::json!({}),
+            },
+        });
+        assert!(st.transcripts.get(&key).unwrap().last_event_at.is_some());
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.complete".into(),
+            session_id: Some("s4".into()),
+            seq: Some(2),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageComplete {
+                text: Some("done".into()),
+                reasoning: None,
+                status: None,
+                error: None,
+                usage: None,
+                raw: serde_json::json!({}),
+            },
+        });
+        assert!(st.transcripts.get(&key).unwrap().last_event_at.is_none());
     }
 }

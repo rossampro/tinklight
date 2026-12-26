@@ -358,12 +358,16 @@ pub fn render_overview_tab(
             .is_some_and(|m| m.streaming && (!m.text.is_empty() || !m.tools.is_empty()))
     });
     let background_subagents = tr.is_some_and(|t| t.subagents.iter().any(|s| s.is_live()));
+    let stalled = running
+        && tr
+            .and_then(|t| t.last_event_at)
+            .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(20));
     let status = compute_overview_status(
         reachable,
         needs_input,
         running,
         has_payload_or_tool,
-        false,
+        stalled,
         background_subagents,
     );
 
