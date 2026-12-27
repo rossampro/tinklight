@@ -492,6 +492,9 @@ impl HermesAppView {
                     } else if this.state.reasoning_menu_open {
                         this.state.reasoning_menu_open = false;
                         cx.notify();
+                    } else if this.state.tab_context_menu.is_some() {
+                        this.state.tab_context_menu = None;
+                        cx.notify();
                     } else if this.state.context_menu_session.is_some() {
                         this.state.context_menu_session = None;
                         cx.notify();
@@ -695,6 +698,14 @@ impl HermesAppView {
         })
         .detach();
 
+        cx.subscribe(&rename_input, |this, _, action: &TextInputAction, cx| {
+            match action {
+                TextInputAction::Submit(_) => this.commit_rename_session(cx),
+                TextInputAction::Escape => this.cancel_rename_session(cx),
+                _ => {}
+            }
+        })
+        .detach();
         cx.subscribe(&search_input, |this, _, action: &TextInputAction, cx| {
             if let TextInputAction::Changed(q) = action {
                 this.state.sidebar_filter = q.clone();
@@ -1157,6 +1168,19 @@ impl HermesAppView {
         self.resume_session(&prof, &child_session_id, cx);
     }
 
+    pub fn begin_rename_session_from_tab(
+        &mut self,
+        profile: String,
+        session_id: String,
+        current_title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.tab_context_menu = None;
+        self.state.renaming_from_tab = true;
+        self.begin_rename_session(profile, session_id, current_title, window, cx);
+    }
+
     pub fn begin_rename_session(
         &mut self,
         profile: String,
@@ -1175,6 +1199,7 @@ impl HermesAppView {
     }
 
     pub fn commit_rename_session(&mut self, cx: &mut Context<Self>) {
+        self.state.renaming_from_tab = false;
         let Some((profile, session_id)) = self.state.renaming_session.take() else {
             return;
         };
@@ -1201,6 +1226,7 @@ impl HermesAppView {
     }
 
     pub fn cancel_rename_session(&mut self, cx: &mut Context<Self>) {
+        self.state.renaming_from_tab = false;
         self.state.renaming_session = None;
         cx.notify();
     }
@@ -4032,6 +4058,7 @@ impl HermesAppView {
     }
 
     pub fn select_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.state.tab_context_menu = None;
         if idx < self.state.tabs.len() {
             let changed = self.state.active_tab != Some(idx);
             if changed {
@@ -4055,6 +4082,7 @@ impl HermesAppView {
     }
 
     pub fn close_tab_at(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.state.tab_context_menu = None;
         let prev_sid = self.state.active_session_id().map(ToString::to_string);
         self.save_active_draft(cx);
         self.state.close_tab(idx);
@@ -4063,6 +4091,95 @@ impl HermesAppView {
             self.state.restore_right_open_for_active();
         }
         self.sync_transcript_list_len();
+        cx.notify();
+    }
+
+    pub fn close_other_tabs_at(&mut self, keep_idx: usize, cx: &mut Context<Self>) {
+        let prev_sid = self.state.active_session_id().map(ToString::to_string);
+        self.save_active_draft(cx);
+        self.state.close_other_tabs(keep_idx);
+        if self.state.active_session_id() != prev_sid.as_deref() {
+            self.load_active_draft(cx);
+            self.state.restore_right_open_for_active();
+        }
+        self.sync_transcript_list_len();
+        cx.notify();
+    }
+
+    pub fn close_tabs_to_right_of(&mut self, keep_idx: usize, cx: &mut Context<Self>) {
+        let prev_sid = self.state.active_session_id().map(ToString::to_string);
+        self.save_active_draft(cx);
+        self.state.close_tabs_to_right(keep_idx);
+        if self.state.active_session_id() != prev_sid.as_deref() {
+            self.load_active_draft(cx);
+            self.state.restore_right_open_for_active();
+        }
+        self.sync_transcript_list_len();
+        cx.notify();
+    }
+
+    pub fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
+        let prev_sid = self.state.active_session_id().map(ToString::to_string);
+        self.save_active_draft(cx);
+        self.state.close_all_tabs();
+        if self.state.active_session_id() != prev_sid.as_deref() {
+            self.load_active_draft(cx);
+            self.state.restore_right_open_for_active();
+        }
+        self.sync_transcript_list_len();
+        cx.notify();
+    }
+
+    pub fn branch_session_for(&mut self, profile: &str, session_id: &str, cx: &mut Context<Self>) {
+        let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+        let (revision, generation) = self
+            .state
+            .transcripts
+            .get(&key)
+            .map(|t| (t.revision, t.execution_generation))
+            .unwrap_or((0, 0));
+        let _ = self.cmd_tx.send(AppCommand::MutateBranch {
+            profile: profile.to_string(),
+            session_id: session_id.to_string(),
+            through_message_id: None,
+            title: None,
+            revision,
+            generation,
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_session_unread(&mut self, profile: &str, session_id: &str, cx: &mut Context<Self>) {
+        let next_unread = !self.state.is_session_unread(profile, session_id);
+        let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+        if let Some(tr) = self.state.transcripts.get_mut(&key) {
+            tr.unread = next_unread;
+        }
+        let _ = self.cmd_tx.send(AppCommand::MarkInboxRead {
+            profile: profile.to_string(),
+            session_id: session_id.to_string(),
+            unread: next_unread,
+        });
+        cx.notify();
+    }
+
+    pub fn copy_session_id(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(session_id.to_string()));
+        self.mark_copied(format!("sid-{session_id}"), cx);
+    }
+
+    pub fn open_session_in_terminal(
+        &mut self,
+        profile: &str,
+        session_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let cwd = self.state.session_cwd(profile, session_id);
+        let _ = self.cmd_tx.send(AppCommand::OpenSessionInTerminal {
+            profile: profile.to_string(),
+            session_id: session_id.to_string(),
+            cwd,
+        });
         cx.notify();
     }
 
@@ -5228,6 +5345,9 @@ impl HermesAppView {
                     tr.prompt_suggestion = None;
                 }
                 cx.notify();
+            } else if self.state.tab_context_menu.is_some() {
+                self.state.tab_context_menu = None;
+                cx.notify();
             } else if self.state.context_menu_session.is_some() {
                 self.state.context_menu_session = None;
                 cx.notify();
@@ -5536,9 +5656,11 @@ impl Render for HermesAppView {
                     }
                     if this.state.context_menu_session.is_some()
                         || this.state.confirm_delete_session.is_some()
+                        || this.state.tab_context_menu.is_some()
                     {
                         this.state.context_menu_session = None;
                         this.state.confirm_delete_session = None;
+                        this.state.tab_context_menu = None;
                         changed = true;
                     }
                     if changed {
@@ -5659,6 +5781,8 @@ impl Render for HermesAppView {
                     .children(right_pane),
             )
             .child(render_status_bar(self, window, cx))
+            .children(crate::shell_titlebar::render_tab_context_menu(self, window, cx))
+            .children(crate::shell_titlebar::render_tab_rename_modal(self, cx))
             .children(overlay)
     }
 }

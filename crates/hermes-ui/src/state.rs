@@ -1169,6 +1169,13 @@ impl TranscriptState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabContextMenuState {
+    pub tab_idx: usize,
+    pub anchor_x: f32,
+    pub confirm_delete: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTab {
     pub key: SessionKey,
@@ -1289,6 +1296,8 @@ pub struct AppState {
     pub context_menu_session: Option<(String, String)>,
     pub confirm_delete_session: Option<(String, String)>,
     pub renaming_session: Option<(String, String)>,
+    pub tab_context_menu: Option<TabContextMenuState>,
+    pub renaming_from_tab: bool,
     pub copied_feedback: Option<String>,
     pub find_query: String,
     pub find_matches: Vec<usize>,
@@ -1558,6 +1567,8 @@ impl AppState {
             context_menu_session: None,
             confirm_delete_session: None,
             renaming_session: None,
+            tab_context_menu: None,
+            renaming_from_tab: false,
             copied_feedback: None,
             find_query: String::new(),
             find_matches: Vec::new(),
@@ -1830,6 +1841,8 @@ impl AppState {
         self.context_menu_session = None;
         self.confirm_delete_session = None;
         self.renaming_session = None;
+        self.tab_context_menu = None;
+        self.renaming_from_tab = false;
         self.copied_feedback = None;
         self.reasoning_menu_open = false;
         self.slash_suggestions = offline_slash_suggestions();
@@ -2209,6 +2222,7 @@ impl AppState {
         if idx >= self.tabs.len() {
             return;
         }
+        self.tab_context_menu = None;
         self.tabs.remove(idx);
         if self.tabs.is_empty() {
             self.active_tab = None;
@@ -2219,6 +2233,56 @@ impl AppState {
                 self.active_tab = Some(active - 1);
             }
         }
+    }
+
+    pub fn close_other_tabs(&mut self, keep_idx: usize) {
+        if keep_idx >= self.tabs.len() {
+            return;
+        }
+        let kept = self.tabs.remove(keep_idx);
+        self.tabs.clear();
+        self.tabs.push(kept);
+        self.active_tab = Some(0);
+        self.tab_context_menu = None;
+    }
+
+    pub fn close_tabs_to_right(&mut self, keep_idx: usize) {
+        if keep_idx >= self.tabs.len() {
+            return;
+        }
+        self.tabs.truncate(keep_idx + 1);
+        if let Some(active) = self.active_tab
+            && active > keep_idx
+        {
+            self.active_tab = Some(keep_idx);
+        }
+        self.tab_context_menu = None;
+    }
+
+    pub fn close_all_tabs(&mut self) {
+        self.tabs.clear();
+        self.active_tab = None;
+        self.tab_context_menu = None;
+    }
+
+    pub fn is_session_unread(&self, profile: &str, session_id: &str) -> bool {
+        let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
+        let tr_unread = self.transcripts.get(&key).is_some_and(|t| t.unread);
+        if tr_unread {
+            return true;
+        }
+        self.inbox_items.iter().any(|item| {
+            item.get("session_id").and_then(|v| v.as_str()) == Some(session_id)
+                && item.get("unread").and_then(|v| v.as_bool()) == Some(true)
+        })
+    }
+
+    pub fn session_cwd(&self, profile: &str, session_id: &str) -> Option<String> {
+        let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
+        self.transcripts
+            .get(&key)
+            .and_then(|t| t.cwd.clone())
+            .filter(|s| !s.trim().is_empty())
     }
 
     pub fn remove_session_locally(&mut self, profile: &str, session_id: &str) {
@@ -4434,5 +4498,42 @@ mod tests {
         assert!(st.close_preview_tab(0).is_none());
         assert!(st.preview_tabs.is_empty());
         assert_eq!(st.active_preview_tab, None);
+    }
+
+    #[test]
+    fn tab_bulk_close_helpers_keep_expected_tabs_and_active_index() {
+        let mut st = AppState::new(UiPreferences::default(), "default".to_string());
+        for i in 0..4 {
+            let key = SessionKey::new("local", "default", format!("s{i}"));
+            st.tabs.push(SessionTab {
+                key,
+                title: format!("Tab {i}"),
+            });
+        }
+        st.active_tab = Some(3);
+        st.tab_context_menu = Some(TabContextMenuState {
+            tab_idx: 1,
+            anchor_x: 120.0,
+            confirm_delete: false,
+        });
+
+        st.close_tabs_to_right(2);
+        assert_eq!(
+            st.tabs.iter().map(|t| t.key.session_id.as_str()).collect::<Vec<_>>(),
+            vec!["s0", "s1", "s2"]
+        );
+        assert_eq!(st.active_tab, Some(2));
+        assert!(st.tab_context_menu.is_none());
+
+        st.close_other_tabs(1);
+        assert_eq!(
+            st.tabs.iter().map(|t| t.key.session_id.as_str()).collect::<Vec<_>>(),
+            vec!["s1"]
+        );
+        assert_eq!(st.active_tab, Some(0));
+
+        st.close_all_tabs();
+        assert!(st.tabs.is_empty());
+        assert_eq!(st.active_tab, None);
     }
 }

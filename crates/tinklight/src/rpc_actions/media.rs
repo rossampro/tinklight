@@ -49,6 +49,18 @@ pub(super) async fn dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) {
                     }
                 }
             }
+            AppCommand::OpenSessionInTerminal {
+                profile,
+                session_id,
+                cwd,
+            } => {
+                if let Err(msg) = launch_session_in_terminal(&profile, &session_id, cwd.as_deref()) {
+                    log_line("WARN", &format!("open in terminal failed: {msg}"));
+                    let _ = ui_tx.send(GatewayUiUpdate::OpsNotice(format!(
+                        "Could not open terminal: {msg}"
+                    )));
+                }
+            }
             AppCommand::FetchRemoteImage { url } => {
                 if let Err(e) = hermes_host::validate_external_url(&url) {
                     log_line("WARN", &format!("blocked remote image URL: {e}"));
@@ -502,6 +514,128 @@ async fn fetch_screen_thumbnail(
             bytes,
             suppressed,
         });
+    }
+}
+
+fn has_control_chars(s: &str) -> bool {
+    s.chars().any(char::is_control)
+}
+
+fn build_tui_resume_args(session_id: &str, profile: &str) -> Result<Vec<String>, &'static str> {
+    let sid = session_id.trim();
+    if sid.is_empty() || has_control_chars(sid) {
+        return Err("invalid session id");
+    }
+    let prof = profile.trim();
+    if has_control_chars(prof) {
+        return Err("invalid profile name");
+    }
+    let mut args = Vec::new();
+    if !prof.is_empty()
+        && prof != "default"
+        && prof
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        args.push("--profile".to_string());
+        args.push(prof.to_string());
+    }
+    args.push("--tui".to_string());
+    args.push("--resume".to_string());
+    args.push(sid.to_string());
+    Ok(args)
+}
+
+fn launch_session_in_terminal(
+    profile: &str,
+    session_id: &str,
+    cwd: Option<&str>,
+) -> Result<(), String> {
+    let args = build_tui_resume_args(session_id, profile).map_err(ToString::to_string)?;
+    let valid_dir = match cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dir) if has_control_chars(dir) => {
+            return Err("invalid working directory".to_string());
+        }
+        Some(dir) => {
+            let path = std::path::PathBuf::from(dir);
+            path.is_dir().then_some(path)
+        }
+        None => None,
+    };
+    let hermes_bin =
+        hermes_gateway::find_hermes_binary().unwrap_or_else(|_| std::path::PathBuf::from("hermes"));
+
+    #[cfg(windows)]
+    {
+        let wt_exists = std::process::Command::new("where")
+            .arg("wt.exe")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        let mut cmd = if wt_exists {
+            let mut c = std::process::Command::new("wt.exe");
+            if let Some(dir) = &valid_dir {
+                c.arg("-d").arg(dir);
+            }
+            c.arg("--").arg(&hermes_bin).args(&args);
+            c
+        } else {
+            let mut c = std::process::Command::new("cmd.exe");
+            c.args(["/c", "start", ""]).arg(&hermes_bin).args(&args);
+            if let Some(dir) = &valid_dir {
+                c.current_dir(dir);
+            }
+            c
+        };
+        cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let candidates: &[(&str, &str)] = &[
+            ("x-terminal-emulator", "-e"),
+            ("wezterm", "start"),
+            ("kitty", ""),
+            ("alacritty", "-e"),
+            ("gnome-terminal", "--"),
+            ("xterm", "-e"),
+        ];
+        for (term, sep) in candidates {
+            let mut cmd = std::process::Command::new(term);
+            if !sep.is_empty() {
+                cmd.arg(sep);
+            }
+            cmd.arg(&hermes_bin).args(&args);
+            if let Some(dir) = &valid_dir {
+                cmd.current_dir(dir);
+            }
+            if cmd.spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        Err("no supported terminal emulator found".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_in_terminal_validates_control_chars_and_builds_resume_args() {
+        assert_eq!(
+            build_tui_resume_args("sess-1", "default").unwrap(),
+            vec!["--tui", "--resume", "sess-1"]
+        );
+        assert_eq!(
+            build_tui_resume_args("sess-2", "work").unwrap(),
+            vec!["--profile", "work", "--tui", "--resume", "sess-2"]
+        );
+        assert!(build_tui_resume_args("  ", "default").is_err());
+        assert!(build_tui_resume_args("bad\nid", "default").is_err());
+        assert!(build_tui_resume_args("sess-1", "bad\rprof").is_err());
     }
 }
 

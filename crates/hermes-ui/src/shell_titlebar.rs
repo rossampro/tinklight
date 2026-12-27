@@ -6,7 +6,9 @@ use hermes_theme::{FONT_MONO, TITLEBAR_HEIGHT, TYPE_KEYCAP, TYPE_META, to_hsla};
 
 use crate::app_view::HermesAppView;
 use crate::primitives::{PortalIcon, render_icon, render_spinner};
-use crate::state::{ActiveOverlay, ActivePage, AttentionLevel, ConnectionBanner};
+use crate::state::{
+    ActiveOverlay, ActivePage, AttentionLevel, ConnectionBanner, TabContextMenuState,
+};
 
 pub fn render_titlebar(
     view: &HermesAppView,
@@ -94,6 +96,20 @@ pub fn render_titlebar(
                         cx.listener(move |this, _, _win, cx| {
                             cx.stop_propagation();
                             this.close_tab_at(idx, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _win, cx| {
+                            cx.stop_propagation();
+                            this.state.context_menu_session = None;
+                            this.state.confirm_delete_session = None;
+                            this.state.tab_context_menu = Some(TabContextMenuState {
+                                tab_idx: idx,
+                                anchor_x: f32::from(ev.position.x),
+                                confirm_delete: false,
+                            });
+                            cx.notify();
                         }),
                     )
                     .on_click(cx.listener(move |this, _, _win, cx| {
@@ -435,4 +451,579 @@ pub fn render_titlebar(
                         ),
                 ),
         )
+}
+
+fn menu_divider(color: gpui::Rgba) -> gpui::Div {
+    div()
+        .my(px(4.0))
+        .mx(px(4.0))
+        .h(px(1.0))
+        .bg(to_hsla(color))
+}
+
+fn menu_item(
+    id: &'static str,
+    label: String,
+    disabled: bool,
+    danger: bool,
+    p: &hermes_theme::PortalPalette,
+    on_click: impl Fn(&mut HermesAppView, &mut Window, &mut Context<HermesAppView>) + 'static,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Stateful<gpui::Div> {
+    let hover = to_hsla(if danger {
+        p.danger_tint
+    } else {
+        p.surface_hover
+    });
+    let text_color = to_hsla(if disabled {
+        p.text_quaternary
+    } else if danger {
+        p.text_danger
+    } else {
+        p.text_primary
+    });
+    div()
+        .id(id)
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .px(px(8.0))
+        .py(px(5.0))
+        .rounded(px(5.0))
+        .text_size(px(TYPE_META))
+        .text_color(text_color)
+        .when(!disabled, |d| {
+            d.cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, win, cx| {
+                    on_click(this, win, cx);
+                }))
+        })
+        .child(div().flex_1().min_w_0().truncate().child(label))
+}
+
+pub fn render_tab_context_menu(
+    view: &HermesAppView,
+    window: &Window,
+    cx: &mut Context<HermesAppView>,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let menu = view.state.tab_context_menu.clone()?;
+    let tab = view.state.tabs.get(menu.tab_idx)?.clone();
+    let p = &view.state.palette;
+    let menu_w = 224.0_f32;
+    let vp_w = f32::from(window.viewport_size().width).max(menu_w + 16.0);
+    let left_x = menu.anchor_x.clamp(8.0, (vp_w - menu_w - 8.0).max(8.0));
+
+    let idx = menu.tab_idx;
+    let tab_count = view.state.tabs.len();
+    let profile = tab.key.profile.clone();
+    let sid = tab.key.session_id.clone();
+    let title = tab.title.clone();
+    let is_local = view.state.connection_registry.active().kind
+        == hermes_gateway::ConnectionKind::Local;
+    let already_split = view.state.split_session.as_ref() == Some(&tab.key);
+    let is_pinned = view.state.pinned_set.contains(&sid);
+    let is_unread = view.state.is_session_unread(&profile, &sid);
+    let copied_id = view.state.copied_feedback.as_deref() == Some(&format!("sid-{sid}"));
+
+    let mut card = div()
+        .id("tab-ctx-card")
+        .absolute()
+        .left(px(left_x))
+        .top(px(TITLEBAR_HEIGHT + 2.0))
+        .w(px(menu_w))
+        .p(px(4.0))
+        .rounded(px(8.0))
+        .bg(to_hsla(p.floating))
+        .border_1()
+        .border_color(to_hsla(p.stroke_floating))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        // Header
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(5.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(title.clone()),
+                )
+                .when(profile != "default", |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_size(px(10.0))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child(profile.clone()),
+                    )
+                }),
+        )
+        .child(menu_divider(p.stroke_divider))
+        // Open
+        .child(menu_item(
+            "tctx-split",
+            if already_split {
+                "Open in split (active)".to_string()
+            } else {
+                "Open in split".to_string()
+            },
+            already_split,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.tab_context_menu = None;
+                    this.open_in_split(&prof, &s, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-popout",
+            "Open in new window".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.tab_context_menu = None;
+                    let _ = this.cmd_tx.send(crate::bridge::AppCommand::PopOutSession {
+                        profile: prof.clone(),
+                        session_id: s.clone(),
+                    });
+                    cx.notify();
+                }
+            },
+            cx,
+        ))
+        .when(is_local, |d| {
+            let prof = profile.clone();
+            let s = sid.clone();
+            d.child(menu_item(
+                "tctx-terminal",
+                "Open in terminal".to_string(),
+                false,
+                false,
+                p,
+                move |this, _, cx| {
+                    this.state.tab_context_menu = None;
+                    this.open_session_in_terminal(&prof, &s, cx);
+                },
+                cx,
+            ))
+        })
+        .child(menu_divider(p.stroke_divider))
+        // Identity
+        .child(menu_item(
+            "tctx-rename",
+            "Rename…".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                let t = title.clone();
+                move |this, win, cx| {
+                    this.begin_rename_session_from_tab(prof.clone(), s.clone(), t.clone(), win, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-pin",
+            if is_pinned {
+                "Unpin chat".to_string()
+            } else {
+                "Pin chat".to_string()
+            },
+            false,
+            false,
+            p,
+            {
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.tab_context_menu = None;
+                    this.state.toggle_pin_session(&s);
+                    cx.notify();
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-unread",
+            if is_unread {
+                "Mark as read".to_string()
+            } else {
+                "Mark as unread".to_string()
+            },
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.tab_context_menu = None;
+                    this.toggle_session_unread(&prof, &s, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-copy-id",
+            if copied_id {
+                "Copied ID ✓".to_string()
+            } else {
+                "Copy session ID".to_string()
+            },
+            false,
+            false,
+            p,
+            {
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.tab_context_menu = None;
+                    this.copy_session_id(&s, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_divider(p.stroke_divider))
+        // Work
+        .child(menu_item(
+            "tctx-branch",
+            "Branch chat".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.tab_context_menu = None;
+                    this.branch_session_for(&prof, &s, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-export",
+            "Export chat…".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.tab_context_menu = None;
+                    this.prompt_export_session(prof.clone(), s.clone(), cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_divider(p.stroke_divider))
+        // Tab
+        .child(menu_item(
+            "tctx-reload",
+            "Reload tab".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.tab_context_menu = None;
+                    this.resume_session(&prof, &s, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-close",
+            "Close".to_string(),
+            false,
+            false,
+            p,
+            move |this, _, cx| {
+                this.close_tab_at(idx, cx);
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-close-others",
+            "Close others".to_string(),
+            tab_count <= 1,
+            false,
+            p,
+            move |this, _, cx| {
+                this.close_other_tabs_at(idx, cx);
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-close-right",
+            "Close to the right".to_string(),
+            idx + 1 >= tab_count,
+            false,
+            p,
+            move |this, _, cx| {
+                this.close_tabs_to_right_of(idx, cx);
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-close-all",
+            "Close all".to_string(),
+            tab_count == 0,
+            false,
+            p,
+            |this, _, cx| {
+                this.close_all_tabs(cx);
+            },
+            cx,
+        ))
+        .child(menu_divider(p.stroke_divider))
+        // Danger
+        .child(menu_item(
+            "tctx-archive",
+            "Archive".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.tab_context_menu = None;
+                    this.archive_session(&prof, &s, cx);
+                }
+            },
+            cx,
+        ));
+
+    if menu.confirm_delete {
+        let hover_cancel = to_hsla(p.surface_hover);
+        let hover_del = to_hsla(p.danger_tint);
+        let prof = profile.clone();
+        let s = sid.clone();
+        card = card.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(4.0))
+                .pt(px(2.0))
+                .child(
+                    div()
+                        .id("tctx-delete-confirm")
+                        .cursor_pointer()
+                        .flex_1()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.danger_tint))
+                        .text_size(px(TYPE_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_danger))
+                        .hover(move |st| st.bg(hover_del))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.tab_context_menu = None;
+                            this.delete_session(&prof, &s, cx);
+                        }))
+                        .child("Confirm delete"),
+                )
+                .child(
+                    div()
+                        .id("tctx-delete-cancel")
+                        .cursor_pointer()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |st| st.bg(hover_cancel))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(m) = &mut this.state.tab_context_menu {
+                                m.confirm_delete = false;
+                            }
+                            cx.notify();
+                        }))
+                        .child("Cancel"),
+                ),
+        );
+    } else {
+        card = card.child(menu_item(
+            "tctx-delete",
+            "Delete".to_string(),
+            false,
+            true,
+            p,
+            |this, _, cx| {
+                if let Some(m) = &mut this.state.tab_context_menu {
+                    m.confirm_delete = true;
+                }
+                cx.notify();
+            },
+            cx,
+        ));
+    }
+
+    Some(
+        div()
+            .id("tab-ctx-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.state.tab_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.state.tab_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(card),
+    )
+}
+
+pub fn render_tab_rename_modal(
+    view: &HermesAppView,
+    cx: &mut Context<HermesAppView>,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    if !view.state.renaming_from_tab || view.state.renaming_session.is_none() {
+        return None;
+    }
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let modal = div()
+        .id("tab-rename-card")
+        .mt(px(72.0))
+        .w(px(360.0))
+        .p(px(16.0))
+        .rounded(px(10.0))
+        .bg(to_hsla(p.floating))
+        .border_1()
+        .border_color(to_hsla(p.stroke_floating))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(to_hsla(p.text_primary))
+                .child("Rename chat"),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.stage))
+                .border_1()
+                .border_color(to_hsla(p.stroke_control))
+                .child(view.rename_input.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .id("tab-rename-cancel")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_rename_session(cx);
+                        }))
+                        .child("Cancel"),
+                )
+                .child(
+                    div()
+                        .id("tab-rename-save")
+                        .cursor_pointer()
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_brand_selected))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_brand))
+                        .text_size(px(TYPE_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_brand))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.commit_rename_session(cx);
+                        }))
+                        .child("Save"),
+                ),
+        );
+
+    Some(
+        div()
+            .id("tab-rename-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.35))
+            .flex()
+            .flex_col()
+            .items_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.cancel_rename_session(cx);
+                }),
+            )
+            .child(modal),
+    )
 }

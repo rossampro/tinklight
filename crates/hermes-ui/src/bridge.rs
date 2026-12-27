@@ -836,6 +836,11 @@ pub enum AppCommand {
         profile: String,
         session_id: String,
     },
+    OpenSessionInTerminal {
+        profile: String,
+        session_id: String,
+        cwd: Option<String>,
+    },
     FetchRemoteImage {
         url: String,
     },
