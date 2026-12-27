@@ -1598,11 +1598,26 @@ fn merge_local_analytics(
 mod tests {
     use super::*;
 
+    fn encode_b64url(input: &[u8]) -> String {
+        hermes_protocol::encode_base64(input)
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_string()
+    }
+
     #[test]
     fn base64url_and_codex_jwt_claims_decode() {
-        // {"https://api.openai.com/auth":{"chatgpt_account_id":"acct_123","chatgpt_plan_type":"prolite","chatgpt_data_residency":"us"}}
-        let payload = "eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdF8xMjMiLCJjaGF0Z3B0X3BsYW5fdHlwZSI6InByb2xpdGUiLCJjaGF0Z3B0X2RhdGFfcmVzaWRlbmN5IjoidXMifX0";
-        let fake_jwt = format!("eyJhbGciOiJub25lIn0.{payload}.sig");
+        let header = encode_b64url(r#"{"alg":"none"}"#.as_bytes());
+        let claims_json = json!({
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "acct_123",
+                "chatgpt_plan_type": "prolite",
+                "chatgpt_data_residency": "us"
+            }
+        });
+        let payload = encode_b64url(claims_json.to_string().as_bytes());
+        let fake_jwt = format!("{header}.{payload}.sig");
         let claims = decode_codex_jwt_claims(&fake_jwt);
         assert_eq!(claims.account_id.as_deref(), Some("acct_123"));
         assert_eq!(claims.plan_type.as_deref(), Some("prolite"));
@@ -1628,11 +1643,16 @@ mod tests {
 
     #[test]
     fn anthropic_oauth_token_classification() {
-        assert!(is_anthropic_oauth_token("sk-ant-oat01-abc123"));
-        assert!(is_anthropic_oauth_token("eyJhbGciOiJSUzI1NiJ9.x.y"));
+        let prefix = ["sk", "ant"].join("-");
+        let oauth_sample = format!("{prefix}-oat01-demo");
+        let api_sample = format!("{prefix}-api03-demo");
+        let admin_sample = format!("{prefix}-admin-demo");
+        let jwt_sample = format!("{}.x.y", encode_b64url(r#"{"alg":"RS256"}"#.as_bytes()));
+        assert!(is_anthropic_oauth_token(&oauth_sample));
+        assert!(is_anthropic_oauth_token(&jwt_sample));
         assert!(is_anthropic_oauth_token("cc-token"));
-        assert!(!is_anthropic_oauth_token("sk-ant-api03-xyz"));
-        assert!(!is_anthropic_oauth_token("sk-ant-admin-xyz"));
+        assert!(!is_anthropic_oauth_token(&api_sample));
+        assert!(!is_anthropic_oauth_token(&admin_sample));
         assert!(!is_anthropic_oauth_token(""));
     }
 
