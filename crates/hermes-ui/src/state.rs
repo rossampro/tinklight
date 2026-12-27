@@ -1985,11 +1985,12 @@ impl AppState {
                 || t.label.to_ascii_lowercase() == needle
                 || t.local_path.as_ref().is_some_and(|p| {
                     let full = p.display().to_string().replace('\\', "/").to_ascii_lowercase();
-                    let fname = p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|s| s.to_ascii_lowercase());
-                    full == needle || fname.as_deref() == Some(needle.as_str())
+                    let fname = full
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .filter(|s| !s.is_empty());
+                    full == needle || fname == Some(needle.as_str())
                 })
         });
         if let Some(idx) = found {
