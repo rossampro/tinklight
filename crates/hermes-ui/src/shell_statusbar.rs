@@ -2,9 +2,42 @@ use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px};
 use hermes_theme::{FONT_MONO, to_hsla};
 
 use crate::app_view::HermesAppView;
-use crate::state::{ActiveOverlay, ActivePage, ConnectionBanner};
+use crate::bridge::AppCommand;
+use crate::state::{ActiveOverlay, ActivePage, ConnectionBanner, ProviderUsageCard, SettingsTab};
 
 pub const STATUSBAR_HEIGHT: f32 = 26.0;
+
+pub fn format_statusbar_quota_chips(cards: &[ProviderUsageCard]) -> Vec<(String, f32)> {
+    let mut out = Vec::new();
+    for (id, label) in [
+        ("openai-codex", "Codex"),
+        ("anthropic", "Claude"),
+        ("nous", "Nous"),
+    ] {
+        let Some(card) = cards.iter().find(|c| c.provider_id == id) else {
+            continue;
+        };
+        let worst = card
+            .windows
+            .iter()
+            .filter(|w| !w.model_scoped)
+            .filter_map(|w| w.used_percent)
+            .reduce(f32::max)
+            .or_else(|| {
+                card.windows
+                    .iter()
+                    .filter_map(|w| w.used_percent)
+                    .reduce(f32::max)
+            });
+        if let Some(pct) = worst {
+            out.push((label.to_string(), pct.clamp(0.0, 100.0)));
+            if out.len() >= 2 {
+                break;
+            }
+        }
+    }
+    out
+}
 
 fn fmt_tokens(n: u64) -> String {
     if n >= 1_000_000 {
@@ -88,6 +121,9 @@ pub fn render_status_bar(
             &view.state.active_model,
         )
         .supports_reasoning;
+    let quota_chips = format_statusbar_quota_chips(&view.state.provider_usage_cards);
+    let show_quota_chip =
+        !quota_chips.is_empty() || view.state.connection == ConnectionBanner::Connected;
     let sidebar_active = view.state.active_page == ActivePage::Chat && view.state.sidebar_open;
 
     div()
@@ -262,6 +298,62 @@ pub fn render_status_bar(
                             )),
                     )
                 })
+                .when(show_quota_chip, |d| {
+                    d.child(
+                        div()
+                            .id("sb-quota-chip")
+                            .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_color(to_hsla(p.text_secondary))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(|this, _, win, cx| {
+                                this.state.settings_tab = SettingsTab::Usage;
+                                this.state.provider_usage_loading = true;
+                                let _ = this.cmd_tx.send(AppCommand::FetchProviderUsage {
+                                    profile: this.state.active_profile.clone(),
+                                    days: this.state.provider_usage_days,
+                                });
+                                this.open_page(ActivePage::Settings, win, cx);
+                            }))
+                            .children(if quota_chips.is_empty() {
+                                vec![div().child("Usage".to_string()).into_any_element()]
+                            } else {
+                                quota_chips
+                                    .iter()
+                                    .map(|(lbl, pct)| {
+                                        let dot = if *pct >= 90.0 {
+                                            p.status_error
+                                        } else if *pct >= 70.0 {
+                                            p.status_attention
+                                        } else {
+                                            p.status_online
+                                        };
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(3.0))
+                                            .child(
+                                                div()
+                                                    .w(px(5.0))
+                                                    .h(px(5.0))
+                                                    .rounded_full()
+                                                    .bg(to_hsla(dot)),
+                                            )
+                                            .child(format!("{lbl} {:.0}%", pct))
+                                            .into_any_element()
+                                    })
+                                    .collect()
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .id("sb-model")
@@ -309,4 +401,59 @@ pub fn render_status_bar(
                         ),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{ProviderUsageStatus, UsageWindowRow};
+
+    fn mk_card(id: &str, windows: Vec<(&str, f32, bool)>) -> ProviderUsageCard {
+        ProviderUsageCard {
+            provider_id: id.into(),
+            display_name: id.into(),
+            plan_label: None,
+            auth_source: None,
+            status: ProviderUsageStatus::Ok,
+            windows: windows
+                .into_iter()
+                .map(|(lbl, pct, ms)| UsageWindowRow {
+                    label: lbl.into(),
+                    used_percent: Some(pct),
+                    reset_label: None,
+                    detail: None,
+                    model_scoped: ms,
+                })
+                .collect(),
+            details: Vec::new(),
+            local_requests: None,
+            local_sessions: None,
+            local_tokens: None,
+            local_cost_usd: None,
+            cooldown_note: None,
+            error: None,
+            can_refresh_auth: false,
+            checked_at: None,
+        }
+    }
+
+    #[test]
+    fn quota_chips_prioritize_codex_claude_and_ignore_model_scoped_when_account_exists() {
+        let cards = vec![
+            mk_card("nous", vec![("Monthly", 12.0, false)]),
+            mk_card(
+                "anthropic",
+                vec![
+                    ("5h Session", 40.0, false),
+                    ("7d Weekly", 62.0, false),
+                    ("Opus Weekly", 99.0, true),
+                ],
+            ),
+            mk_card("openai-codex", vec![("5h Session", 25.0, false)]),
+        ];
+        let chips = format_statusbar_quota_chips(&cards);
+        assert_eq!(chips.len(), 2);
+        assert_eq!(chips[0], ("Codex".to_string(), 25.0));
+        assert_eq!(chips[1], ("Claude".to_string(), 62.0));
+    }
 }

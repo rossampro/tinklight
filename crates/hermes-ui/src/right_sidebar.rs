@@ -1939,20 +1939,82 @@ fn render_preview_tab(
     let url_focused = view.preview_url_input.read(cx).focus_handle.is_focused(window);
     let url_fh = view.preview_url_input.read(cx).focus_handle.clone();
 
+    let tab_strip = (view.state.preview_tabs.len() > 1).then(|| {
+        div()
+            .id("preview-tabs-strip")
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .h(px(28.0))
+            .w_full()
+            .px(px(6.0))
+            .gap(px(4.0))
+            .overflow_x_scroll()
+            .bg(to_hsla(p.canvas))
+            .border_b_1()
+            .border_color(to_hsla(p.stroke_hairline))
+            .children(view.state.preview_tabs.iter().enumerate().map(|(idx, tab)| {
+                let active = view.state.active_preview_tab == Some(idx);
+                div()
+                    .id(SharedString::from(format!("preview-tab-{idx}")))
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .max_w(px(160.0))
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(to_hsla(if active {
+                        p.surface_brand_selected
+                    } else {
+                        p.surface_keycap
+                    }))
+                    .text_size(px(10.0))
+                    .text_color(to_hsla(if active {
+                        p.text_brand
+                    } else {
+                        p.text_secondary
+                    }))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, win, cx| {
+                        this.select_preview_tab(idx, win, cx);
+                    }))
+                    .child(div().truncate().child(tab.label.clone()))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("preview-tab-close-{idx}")))
+                            .cursor_pointer()
+                            .px(px(2.0))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .on_click(cx.listener(move |this, _, win, cx| {
+                                cx.stop_propagation();
+                                this.close_preview_tab(idx, win, cx);
+                            }))
+                            .child("×"),
+                    )
+            }))
+    });
+
     div()
         .flex()
         .flex_col()
         .flex_1()
         .w_full()
         .overflow_hidden()
+        .children(tab_strip)
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
+                .h(px(36.0))
                 .gap(px(5.0))
                 .px(px(8.0))
-                .py(px(6.0))
                 .border_b_1()
                 .border_color(to_hsla(p.stroke_hairline))
                 .child(
@@ -2055,8 +2117,12 @@ fn render_preview_tab(
         )
         .children(view.state.preview_error.as_ref().map(|e| {
             div()
+                .flex_shrink_0()
+                .min_h(px(28.0))
+                .flex()
+                .items_center()
                 .px(px(10.0))
-                .py(px(6.0))
+                .py(px(4.0))
                 .bg(to_hsla(p.danger_tint))
                 .text_size(px(TYPE_COMPACT))
                 .text_color(to_hsla(p.text_danger))

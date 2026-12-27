@@ -1228,6 +1228,18 @@ pub struct VideoPlayerState {
     pub remote_url: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewTabItem {
+    pub id: String,
+    pub label: String,
+    pub display_url: String,
+    pub target_url: Option<String>,
+    pub html: Option<String>,
+    pub local_path: Option<PathBuf>,
+}
+
+const MAX_PREVIEW_TABS: usize = 12;
+
 pub struct AppState {
     pub prefs: UiPreferences,
     pub palette: PortalPalette,
@@ -1332,6 +1344,9 @@ pub struct AppState {
     pub preview_local_path: Option<PathBuf>,
     pub preview_label: Option<String>,
     pub preview_error: Option<String>,
+    pub preview_tabs: Vec<PreviewTabItem>,
+    pub active_preview_tab: Option<usize>,
+    preview_tab_seq: u64,
     pub terminal_lines: Vec<String>,
     pub terminal_styled: Vec<hermes_host::TerminalLine>,
 
@@ -1595,6 +1610,9 @@ impl AppState {
             preview_local_path: None,
             preview_label: None,
             preview_error: None,
+            preview_tabs: Vec::new(),
+            active_preview_tab: None,
+            preview_tab_seq: 0,
             terminal_lines: Vec::new(),
             terminal_styled: Vec::new(),
             cron_data: None,
@@ -1849,6 +1867,8 @@ impl AppState {
         self.provider_usage_checked_at = None;
         self.preview_local_path = None;
         self.preview_label = None;
+        self.preview_tabs.clear();
+        self.active_preview_tab = None;
         self.screen_status_by_profile.clear();
         self.screen_unavailable.clear();
         self.screen_thumbnails.clear();
@@ -1856,6 +1876,136 @@ impl AppState {
         self.screen_suppressed = None;
         self.screen_error = None;
         self.screen_notice = None;
+    }
+
+    pub fn next_preview_artifact_id(&mut self) -> String {
+        self.preview_tab_seq = self.preview_tab_seq.wrapping_add(1);
+        format!("artifact-{}", self.preview_tab_seq)
+    }
+
+    fn sync_active_preview_fields(&mut self) {
+        if let Some(tab) = self
+            .active_preview_tab
+            .and_then(|i| self.preview_tabs.get(i))
+        {
+            self.preview_url = tab.target_url.clone().unwrap_or_default();
+            self.preview_local_path = tab.local_path.clone();
+            self.preview_label = Some(tab.label.clone());
+        } else {
+            self.preview_url.clear();
+            self.preview_local_path = None;
+            self.preview_label = None;
+        }
+    }
+
+    pub fn upsert_preview_tab(&mut self, item: PreviewTabItem) -> usize {
+        let existing = self.preview_tabs.iter().position(|t| {
+            t.id == item.id
+                || (item.local_path.is_some() && t.local_path == item.local_path)
+                || (item.target_url.is_some()
+                    && item.local_path.is_none()
+                    && t.local_path.is_none()
+                    && t.target_url == item.target_url)
+        });
+        let idx = if let Some(i) = existing {
+            self.preview_tabs[i] = item;
+            i
+        } else {
+            if self.preview_tabs.len() >= MAX_PREVIEW_TABS {
+                let evict = if self.active_preview_tab == Some(0) {
+                    1
+                } else {
+                    0
+                };
+                self.preview_tabs.remove(evict);
+                if let Some(act) = self.active_preview_tab
+                    && evict < act
+                {
+                    self.active_preview_tab = Some(act - 1);
+                }
+            }
+            self.preview_tabs.push(item);
+            self.preview_tabs.len() - 1
+        };
+        self.active_preview_tab = Some(idx);
+        self.sync_active_preview_fields();
+        idx
+    }
+
+    pub fn select_preview_tab(&mut self, idx: usize) -> Option<PreviewTabItem> {
+        if idx >= self.preview_tabs.len() {
+            return None;
+        }
+        self.active_preview_tab = Some(idx);
+        self.sync_active_preview_fields();
+        self.preview_tabs.get(idx).cloned()
+    }
+
+    pub fn close_preview_tab(&mut self, idx: usize) -> Option<PreviewTabItem> {
+        if idx >= self.preview_tabs.len() {
+            return self
+                .active_preview_tab
+                .and_then(|i| self.preview_tabs.get(i).cloned());
+        }
+        self.preview_tabs.remove(idx);
+        self.active_preview_tab = if self.preview_tabs.is_empty() {
+            None
+        } else if let Some(act) = self.active_preview_tab {
+            if idx < act {
+                Some(act - 1)
+            } else {
+                Some(act.min(self.preview_tabs.len() - 1))
+            }
+        } else {
+            Some(0)
+        };
+        self.sync_active_preview_fields();
+        self.active_preview_tab
+            .and_then(|i| self.preview_tabs.get(i).cloned())
+    }
+
+    pub fn close_preview_tab_matching(&mut self, raw_target: &str) -> (bool, Option<PreviewTabItem>) {
+        let needle = raw_target.trim().replace('\\', "/").to_ascii_lowercase();
+        if needle.is_empty() {
+            return (
+                false,
+                self.active_preview_tab
+                    .and_then(|i| self.preview_tabs.get(i).cloned()),
+            );
+        }
+        let found = self.preview_tabs.iter().position(|t| {
+            t.display_url.replace('\\', "/").to_ascii_lowercase() == needle
+                || t.target_url
+                    .as_deref()
+                    .is_some_and(|u| u.to_ascii_lowercase() == needle)
+                || t.label.to_ascii_lowercase() == needle
+                || t.local_path.as_ref().is_some_and(|p| {
+                    let full = p.display().to_string().replace('\\', "/").to_ascii_lowercase();
+                    let fname = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|s| s.to_ascii_lowercase());
+                    full == needle || fname.as_deref() == Some(needle.as_str())
+                })
+        });
+        if let Some(idx) = found {
+            (true, self.close_preview_tab(idx))
+        } else {
+            (
+                false,
+                self.active_preview_tab
+                    .and_then(|i| self.preview_tabs.get(i).cloned()),
+            )
+        }
+    }
+
+    pub fn clear_preview_tabs(&mut self) {
+        self.preview_tabs.clear();
+        self.active_preview_tab = None;
+        self.preview_url.clear();
+        self.preview_local_path = None;
+        self.preview_label = None;
+        self.preview_error = None;
     }
 
     pub fn rebuild_fs_entries(&mut self) {
@@ -4228,5 +4378,56 @@ mod tests {
             },
         });
         assert!(st.transcripts.get(&key).unwrap().last_event_at.is_none());
+    }
+
+    #[test]
+    fn preview_tabs_upsert_select_close_and_match() {
+        let mut st = AppState::new(UiPreferences::default(), "default".to_string());
+        let i0 = st.upsert_preview_tab(PreviewTabItem {
+            id: "u1".into(),
+            label: "example.com".into(),
+            display_url: "https://example.com".into(),
+            target_url: Some("https://example.com".into()),
+            html: None,
+            local_path: None,
+        });
+        let i1 = st.upsert_preview_tab(PreviewTabItem {
+            id: "f1".into(),
+            label: "report.html".into(),
+            display_url: "C:\\tmp\\report.html".into(),
+            target_url: Some("http://127.0.0.1:9999/preview/t/report.html".into()),
+            html: None,
+            local_path: Some(PathBuf::from("C:\\tmp\\report.html")),
+        });
+        assert_eq!((i0, i1), (0, 1));
+        assert_eq!(st.active_preview_tab, Some(1));
+
+        // Upserting same local_path deduplicates in place.
+        let i1_dup = st.upsert_preview_tab(PreviewTabItem {
+            id: "f2".into(),
+            label: "Report".into(),
+            display_url: "C:\\tmp\\report.html".into(),
+            target_url: Some("http://127.0.0.1:9999/preview/t2/report.html".into()),
+            html: None,
+            local_path: Some(PathBuf::from("C:\\tmp\\report.html")),
+        });
+        assert_eq!(i1_dup, 1);
+        assert_eq!(st.preview_tabs.len(), 2);
+
+        // Selecting tab 0 updates active fields.
+        let picked = st.select_preview_tab(0).unwrap();
+        assert_eq!(picked.label, "example.com");
+        assert_eq!(st.preview_url, "https://example.com");
+
+        // Closing by filename removes report.html and keeps example.com active.
+        let (closed, next) = st.close_preview_tab_matching("report.html");
+        assert!(closed);
+        assert_eq!(next.unwrap().label, "example.com");
+        assert_eq!(st.preview_tabs.len(), 1);
+
+        // Closing last tab clears state.
+        assert!(st.close_preview_tab(0).is_none());
+        assert!(st.preview_tabs.is_empty());
+        assert_eq!(st.active_preview_tab, None);
     }
 }

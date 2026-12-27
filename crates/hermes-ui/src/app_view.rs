@@ -27,6 +27,28 @@ use crate::state::{
     ActiveOverlay, ActivePage, AppState, ChatMessage, ConnectionBanner, RightPaneTab, SessionKey,
 };
 
+fn preview_label_for_url(url: &str) -> String {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let host_part = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    if !host_part.is_empty() && !host_part.starts_with("data:") {
+        return host_part.to_string();
+    }
+    let short: String = trimmed.chars().take(24).collect();
+    if short.is_empty() {
+        "Preview".to_string()
+    } else {
+        short
+    }
+}
+
 pub struct HermesAppView {
     pub state: AppState,
     pub transcript_list: ListState,
@@ -129,6 +151,7 @@ pub struct HermesAppView {
     video_webview_creating: bool,
     last_preview_bounds: Option<(f64, f64, f64, f64)>,
     last_video_bounds: Option<(f64, f64, f64, f64)>,
+    last_auto_usage_refresh: Option<std::time::Instant>,
     local_jobs_polling: bool,
     pty_polling: bool,
     screen_polling: bool,
@@ -832,6 +855,7 @@ impl HermesAppView {
             video_webview_creating: false,
             last_preview_bounds: None,
             last_video_bounds: None,
+            last_auto_usage_refresh: None,
             local_jobs_polling: false,
             pty_polling: false,
             screen_polling: false,
@@ -943,28 +967,37 @@ impl HermesAppView {
             GatewayUiUpdate::State(s) => {
                 let was_connected = self.state.connection == ConnectionBanner::Connected;
                 self.state.connection = ConnectionBanner::from(s);
-                if !was_connected
-                    && self.state.connection == ConnectionBanner::Connected
-                    && let Some(key) = self.state.active_key().cloned()
-                {
-                    let (last_seq, replay_epoch) = self
-                        .state
-                        .transcripts
-                        .get(&key)
-                        .map(|t| (t.last_seq, t.replay_epoch.clone()))
-                        .unwrap_or((0, None));
-                    if replay_epoch.is_some() && last_seq > 0 {
-                        let _ = self.cmd_tx.send(AppCommand::ReplayEventsSince {
-                            profile: key.profile,
-                            session_id: key.session_id,
-                            last_sequence: last_seq,
-                            replay_epoch,
+                if !was_connected && self.state.connection == ConnectionBanner::Connected {
+                    if self.state.provider_usage_cards.is_empty()
+                        && !self.state.provider_usage_loading
+                    {
+                        self.state.provider_usage_loading = true;
+                        self.last_auto_usage_refresh = Some(std::time::Instant::now());
+                        let _ = self.cmd_tx.send(AppCommand::FetchProviderUsage {
+                            profile: self.state.active_profile.clone(),
+                            days: self.state.provider_usage_days,
                         });
-                    } else {
-                        let _ = self.cmd_tx.send(AppCommand::ResumeSession {
-                            profile: key.profile,
-                            session_id: key.session_id,
-                        });
+                    }
+                    if let Some(key) = self.state.active_key().cloned() {
+                        let (last_seq, replay_epoch) = self
+                            .state
+                            .transcripts
+                            .get(&key)
+                            .map(|t| (t.last_seq, t.replay_epoch.clone()))
+                            .unwrap_or((0, None));
+                        if replay_epoch.is_some() && last_seq > 0 {
+                            let _ = self.cmd_tx.send(AppCommand::ReplayEventsSince {
+                                profile: key.profile,
+                                session_id: key.session_id,
+                                last_sequence: last_seq,
+                                replay_epoch,
+                            });
+                        } else {
+                            let _ = self.cmd_tx.send(AppCommand::ResumeSession {
+                                profile: key.profile,
+                                session_id: key.session_id,
+                            });
+                        }
                     }
                 }
             }
@@ -1483,12 +1516,41 @@ impl HermesAppView {
                             self.pending_preview_load = Some(resolved_url);
                         }
                     }
-                    GatewayEvent::PreviewClose { .. }
-                        if self.state.right_tab == RightPaneTab::Preview =>
-                    {
-                        self.state.right_open = false;
-                        if let Some(wv) = &self.webview {
-                            wv.set_visible(false);
+                    GatewayEvent::PreviewClose { url } => {
+                        let target = url
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        if let Some(t) = target {
+                            let (closed, next) = self.state.close_preview_tab_matching(t);
+                            if closed {
+                                if let Some(next_tab) = next {
+                                    self.preview_url_input
+                                        .update(cx, |i, cx| i.set_text(next_tab.display_url, cx));
+                                    if let Some(h) = next_tab.html {
+                                        self.pending_preview_load = None;
+                                        self.pending_preview_html = Some(h);
+                                    } else if let Some(u) = next_tab.target_url {
+                                        self.pending_preview_html = None;
+                                        self.pending_preview_load = Some(u);
+                                    }
+                                } else {
+                                    self.state.right_open = false;
+                                    if let Some(wv) = &self.webview {
+                                        wv.set_visible(false);
+                                    }
+                                }
+                            }
+                        } else {
+                            self.state.clear_preview_tabs();
+                            self.pending_preview_html = None;
+                            self.pending_preview_load = None;
+                            if self.state.right_tab == RightPaneTab::Preview {
+                                self.state.right_open = false;
+                            }
+                            if let Some(wv) = &self.webview {
+                                wv.set_visible(false);
+                            }
                         }
                     }
                     GatewayEvent::ApprovalRequest { .. } | GatewayEvent::ClarifyRequest { .. }
@@ -1522,6 +1584,17 @@ impl HermesAppView {
                         })
                         .unwrap_or_else(|| self.state.active_profile.clone());
                     let _ = self.cmd_tx.send(AppCommand::RefreshSessions { profile: prof });
+                    if !self.state.provider_usage_loading
+                        && self
+                            .last_auto_usage_refresh
+                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(180))
+                    {
+                        self.last_auto_usage_refresh = Some(std::time::Instant::now());
+                        let _ = self.cmd_tx.send(AppCommand::FetchProviderUsage {
+                            profile: self.state.active_profile.clone(),
+                            days: self.state.provider_usage_days,
+                        });
+                    }
                 }
                 if self.state.prefs.notifications_enabled && completed {
                     let is_active_foreground = hermes_host::is_window_foreground(self.main_hwnd)
@@ -2886,7 +2959,17 @@ impl HermesAppView {
                 self.state.right_wide,
                 self.state.prefs.right_width,
             );
-            let top_y = (TITLEBAR_HEIGHT + 44.0) as f64;
+            let tab_strip_h = if self.state.preview_tabs.len() > 1 {
+                28.0
+            } else {
+                0.0
+            };
+            let err_h = if self.state.preview_error.is_some() {
+                28.0
+            } else {
+                0.0
+            };
+            let top_y = (TITLEBAR_HEIGHT + 36.0 + 36.0 + tab_strip_h + err_h) as f64;
             let x = (f32::from(vp.width) - pane_w).max(0.0) as f64;
             let h = (f32::from(vp.height) - top_y as f32 - STATUSBAR_HEIGHT).max(120.0) as f64;
             self.last_preview_bounds = Some((x, top_y, pane_w as f64, h));
@@ -3043,9 +3126,15 @@ impl HermesAppView {
 
         match hermes_host::resolve_preview_target(raw, &base_dirs) {
             Ok(hermes_host::ResolvedPreviewTarget::Url(u)) => {
-                self.state.preview_url = u.clone();
-                self.state.preview_local_path = None;
-                self.state.preview_label = label;
+                let tab_label = label.unwrap_or_else(|| preview_label_for_url(&u));
+                self.state.upsert_preview_tab(crate::state::PreviewTabItem {
+                    id: u.clone(),
+                    label: tab_label,
+                    display_url: u.clone(),
+                    target_url: Some(u.clone()),
+                    html: None,
+                    local_path: None,
+                });
                 self.state.preview_error = None;
                 self.preview_url_input
                     .update(cx, |i, cx| i.set_text(u.clone(), cx));
@@ -3064,11 +3153,17 @@ impl HermesAppView {
                         let fname = path
                             .file_name()
                             .and_then(|n| n.to_str())
-                            .map(ToString::to_string);
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| "preview".to_string());
                         let disp = path.display().to_string();
-                        self.state.preview_url = loopback_url.clone();
-                        self.state.preview_local_path = Some(path);
-                        self.state.preview_label = label.or(fname);
+                        self.state.upsert_preview_tab(crate::state::PreviewTabItem {
+                            id: disp.clone(),
+                            label: label.unwrap_or(fname),
+                            display_url: disp.clone(),
+                            target_url: Some(loopback_url.clone()),
+                            html: None,
+                            local_path: Some(path),
+                        });
                         self.state.preview_error = None;
                         self.preview_url_input
                             .update(cx, |i, cx| i.set_text(disp, cx));
@@ -3085,6 +3180,81 @@ impl HermesAppView {
                 None
             }
         }
+    }
+
+    pub fn select_preview_tab(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.state.select_preview_tab(idx) else {
+            return;
+        };
+        self.preview_url_input
+            .update(cx, |i, cx| i.set_text(tab.display_url, cx));
+        self.state.preview_error = None;
+        if let Some(html) = tab.html {
+            self.pending_preview_load = None;
+            if let Some(wv) = &self.webview {
+                let _ = wv.load_html(&html);
+            } else {
+                self.pending_preview_html = Some(html);
+            }
+        } else if let Some(url) = tab.target_url {
+            self.pending_preview_html = None;
+            if let Some(wv) = &self.webview {
+                match wv.load_url(&url) {
+                    Ok(()) => self.state.preview_error = None,
+                    Err(e) => self.state.preview_error = Some(e),
+                }
+            } else {
+                self.pending_preview_load = Some(url);
+            }
+        }
+        self.sync_preview_webview(window, cx);
+        cx.notify();
+    }
+
+    pub fn close_preview_tab(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.state.close_preview_tab(idx) {
+            Some(next_tab) => {
+                self.preview_url_input
+                    .update(cx, |i, cx| i.set_text(next_tab.display_url, cx));
+                if let Some(html) = next_tab.html {
+                    self.pending_preview_load = None;
+                    if let Some(wv) = &self.webview {
+                        let _ = wv.load_html(&html);
+                    } else {
+                        self.pending_preview_html = Some(html);
+                    }
+                } else if let Some(url) = next_tab.target_url {
+                    self.pending_preview_html = None;
+                    if let Some(wv) = &self.webview {
+                        let _ = wv.load_url(&url);
+                    } else {
+                        self.pending_preview_load = Some(url);
+                    }
+                }
+            }
+            None => {
+                self.pending_preview_html = None;
+                self.pending_preview_load = None;
+                self.preview_url_input
+                    .update(cx, |i, cx| i.set_text(String::new(), cx));
+                self.state.right_open = false;
+                if let Some(wv) = &self.webview {
+                    wv.set_visible(false);
+                }
+            }
+        }
+        self.sync_preview_webview(window, cx);
+        cx.notify();
     }
 
     pub fn open_image_lightbox(
@@ -4053,8 +4223,17 @@ impl HermesAppView {
         self.state.right_open = true;
         self.state.right_tab = RightPaneTab::Preview;
         self.state.remember_right_open_for_active();
-        self.state.preview_local_path = None;
-        self.state.preview_label = Some("HTML Artifact".to_string());
+        let art_id = self.state.next_preview_artifact_id();
+        self.state.upsert_preview_tab(crate::state::PreviewTabItem {
+            id: art_id,
+            label: "HTML Artifact".to_string(),
+            display_url: String::new(),
+            target_url: None,
+            html: Some(html.clone()),
+            local_path: None,
+        });
+        self.preview_url_input
+            .update(cx, |i, cx| i.set_text(String::new(), cx));
         self.pending_preview_load = None;
         if let Some(wv) = &self.webview {
             match wv.load_html(&html) {
