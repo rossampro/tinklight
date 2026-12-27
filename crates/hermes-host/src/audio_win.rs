@@ -480,8 +480,8 @@ mod win_impl {
             }
             let _ = self.child.wait();
             let mut samples = Vec::with_capacity(raw.len() / 2);
-            for chunk in raw.chunks_exact(2) {
-                samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+            for &chunk in raw.as_chunks::<2>().0 {
+                samples.push(i16::from_le_bytes(chunk));
             }
             Ok(encode_wav_pcm16_mono(&samples, SAMPLE_RATE))
         }
@@ -499,17 +499,17 @@ mod win_impl {
         }
         fs::write(&path, bytes).map_err(|e| e.to_string())?;
         let path_str = path.display().to_string();
-        let candidates: &[(&str, Vec<&str>)] = &[
-            ("paplay", vec![path_str.as_str()]),
-            ("aplay", vec![path_str.as_str()]),
+        let candidates: &[(&str, &[&str])] = &[
+            ("paplay", &[path_str.as_str()]),
+            ("aplay", &[path_str.as_str()]),
             (
                 "ffplay",
-                vec!["-nodisp", "-autoexit", "-loglevel", "quiet", path_str.as_str()],
+                &["-nodisp", "-autoexit", "-loglevel", "quiet", path_str.as_str()],
             ),
         ];
         for (bin, args) in candidates {
             if let Ok(child) = Command::new(bin)
-                .args(args)
+                .args(*args)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
