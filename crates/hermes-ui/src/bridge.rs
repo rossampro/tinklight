@@ -1187,6 +1187,7 @@ pub enum GatewayUiUpdate {
         cards: Vec<ProviderUsageCard>,
         checked_at: String,
         notice: Option<String>,
+        done: bool,
     },
     FocusQuickEntry,
 }

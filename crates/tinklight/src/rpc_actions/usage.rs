@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone, Utc};
@@ -7,12 +9,77 @@ use hermes_ui::{
     AppCommand, GatewayUiUpdate, ProviderUsageCard, ProviderUsageStatus, UsageWindowRow,
 };
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use super::RpcCtx;
 
 const CODEX_DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 const ANTHROPIC_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const OPENROUTER_API_BASE: &str = "https://openrouter.ai/api/v1";
+
+static USAGE_HTTP_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+static FETCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn shared_http_client() -> Option<&'static reqwest::Client> {
+    USAGE_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(12))
+                .connect_timeout(Duration::from_secs(5))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+enum UsagePiece {
+    DirectCard(Box<ProviderUsageCard>),
+    ModelOptions(Option<Value>),
+    Analytics(Option<Value>),
+}
+
+fn assemble_cards(
+    direct_cards: &[ProviderUsageCard],
+    model_opts: Option<&Value>,
+    analytics: Option<&Value>,
+    now: DateTime<Utc>,
+    checked_at: &str,
+) -> Vec<ProviderUsageCard> {
+    let mut cards: Vec<ProviderUsageCard> = direct_cards.to_vec();
+
+    // Fallback/supplement from gateway model.options cached usage (e.g. remote gateways).
+    if let Some(providers) = model_opts
+        .and_then(|v| v.get("providers"))
+        .and_then(Value::as_array)
+    {
+        for prov in providers {
+            let Some(slug) = prov.get("slug").and_then(Value::as_str) else {
+                continue;
+            };
+            let norm = normalize_provider_slug(slug);
+            if cards.iter().any(|c| c.provider_id == norm) {
+                continue;
+            }
+            if let Some(mut fallback) = parse_gateway_model_option_usage(prov, now) {
+                fallback.checked_at = Some(checked_at.to_string());
+                cards.push(fallback);
+            }
+        }
+    }
+
+    // Merge local analytics token/cost/session stats into matching cards.
+    merge_local_analytics(&mut cards, analytics, checked_at);
+
+    // Sort consistently: ChatGPT/Codex, Claude/Anthropic, Nous, OpenRouter, then alpha.
+    cards.sort_by(|a, b| {
+        provider_sort_rank(&a.provider_id)
+            .cmp(&provider_sort_rank(&b.provider_id))
+            .then_with(|| a.display_name.cmp(&b.display_name))
+    });
+
+    cards
+}
 
 pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<AppCommand> {
     match cmd {
@@ -21,6 +88,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
             let http = ctx.http_client.clone();
             let ep_slot = ctx.active_endpoint.clone();
             let tx = ctx.ui_tx.clone();
+            let my_seq = FETCH_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
             tokio::spawn(async move {
                 let checked_at = Local::now().format("%H:%M:%S").to_string();
                 let now = Utc::now();
@@ -33,140 +101,160 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                 .await
                 .unwrap_or_default();
 
-                let req_client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(12))
-                    .build()
-                    .ok();
+                if FETCH_SEQ.load(Ordering::Relaxed) != my_seq {
+                    return;
+                }
 
                 let ep = ep_slot.lock().await.clone();
+                let (piece_tx, mut piece_rx) = mpsc::unbounded_channel::<UsagePiece>();
 
-                let codex_fut = async {
-                    match (&req_client, &creds.codex) {
-                        (Some(rc), Some(c)) => Some(probe_codex(rc, c, now, &checked_at).await),
-                        _ => None,
-                    }
-                };
-                let anthropic_fut = async {
-                    match (&req_client, &creds.anthropic) {
-                        (Some(rc), Some(c)) => Some(probe_anthropic(rc, c, now, &checked_at).await),
-                        _ => None,
-                    }
-                };
-                let openrouter_fut = async {
-                    match (&req_client, &creds.openrouter) {
-                        (Some(rc), Some(c)) => Some(probe_openrouter(rc, c, &checked_at).await),
-                        _ => None,
-                    }
-                };
-                let billing_fut = async {
-                    let billing = cl.call_raw("billing.state", json!({}), 10_000).await.ok();
-                    let free_tier = cl
-                        .call_raw("free_tier.status", json!({}), 10_000)
-                        .await
-                        .ok();
-                    (billing, free_tier)
-                };
-                let model_opts_fut = async {
-                    cl.call_raw(
-                        "model.options",
-                        json!({ "profile": profile, "refresh": false }),
-                        12_000,
-                    )
-                    .await
-                    .ok()
-                };
-                let analytics_fut = async {
-                    if let Some(ep) = ep.as_ref() {
-                        http.get_json(
-                            ep,
-                            Some(&profile),
-                            &format!("/api/analytics/usage?days={days}"),
-                        )
-                        .await
-                        .ok()
-                    } else {
-                        None
-                    }
-                };
-
-                let (
-                    codex_card,
-                    anthropic_card,
-                    openrouter_card,
-                    (billing, free_tier),
-                    model_opts,
-                    analytics,
-                ) = tokio::join!(
-                    codex_fut,
-                    anthropic_fut,
-                    openrouter_fut,
-                    billing_fut,
-                    model_opts_fut,
-                    analytics_fut
-                );
-
-                let mut cards: Vec<ProviderUsageCard> = Vec::new();
-                if let Some(c) = codex_card {
-                    cards.push(c);
+                // Spawn all 6 independent probes concurrently so fast providers render immediately.
+                if let (Some(rc), Some(c)) = (shared_http_client(), creds.codex) {
+                    let ptx = piece_tx.clone();
+                    let ts = checked_at.clone();
+                    tokio::spawn(async move {
+                        let card = probe_codex(rc, &c, now, &ts).await;
+                        let _ = ptx.send(UsagePiece::DirectCard(Box::new(card)));
+                    });
                 }
-                if let Some(c) = anthropic_card {
-                    cards.push(c);
+
+                if let (Some(rc), Some(c)) = (shared_http_client(), creds.anthropic) {
+                    let ptx = piece_tx.clone();
+                    let ts = checked_at.clone();
+                    tokio::spawn(async move {
+                        let card = probe_anthropic(rc, &c, now, &ts).await;
+                        let _ = ptx.send(UsagePiece::DirectCard(Box::new(card)));
+                    });
                 }
-                if let Some(c) = parse_nous_billing_card(
-                    billing.as_ref(),
-                    free_tier.as_ref(),
-                    creds.nous_requests,
-                    creds.nous_cooldown.clone(),
+
+                if let (Some(rc), Some(c)) = (shared_http_client(), creds.openrouter) {
+                    let ptx = piece_tx.clone();
+                    let ts = checked_at.clone();
+                    tokio::spawn(async move {
+                        let card = probe_openrouter(rc, &c, &ts).await;
+                        let _ = ptx.send(UsagePiece::DirectCard(Box::new(card)));
+                    });
+                }
+
+                {
+                    let ptx = piece_tx.clone();
+                    let cl_nous = cl.clone();
+                    let nous_reqs = creds.nous_requests;
+                    let nous_cd = creds.nous_cooldown;
+                    let ts = checked_at.clone();
+                    tokio::spawn(async move {
+                        let (billing, free_tier) = tokio::join!(
+                            cl_nous.call_raw("billing.state", json!({}), 10_000),
+                            cl_nous.call_raw("free_tier.status", json!({}), 10_000),
+                        );
+                        if let Some(c) = parse_nous_billing_card(
+                            billing.ok().as_ref(),
+                            free_tier.ok().as_ref(),
+                            nous_reqs,
+                            nous_cd,
+                            now,
+                            &ts,
+                        ) {
+                            let _ = ptx.send(UsagePiece::DirectCard(Box::new(c)));
+                        }
+                    });
+                }
+
+                {
+                    let ptx = piece_tx.clone();
+                    let cl_opts = cl.clone();
+                    let prof = profile.clone();
+                    tokio::spawn(async move {
+                        let opts = cl_opts
+                            .call_raw(
+                                "model.options",
+                                json!({ "profile": prof, "refresh": false }),
+                                8_000,
+                            )
+                            .await
+                            .ok();
+                        let _ = ptx.send(UsagePiece::ModelOptions(opts));
+                    });
+                }
+
+                {
+                    let ptx = piece_tx.clone();
+                    let prof = profile.clone();
+                    tokio::spawn(async move {
+                        let analytics = if let Some(ep) = ep.as_ref() {
+                            http.get_json(
+                                ep,
+                                Some(&prof),
+                                &format!("/api/analytics/usage?days={days}"),
+                            )
+                            .await
+                            .ok()
+                        } else {
+                            None
+                        };
+                        let _ = ptx.send(UsagePiece::Analytics(analytics));
+                    });
+                }
+
+                // Drop original sender so piece_rx closes once all spawned probes finish.
+                drop(piece_tx);
+
+                let mut direct_cards: Vec<ProviderUsageCard> = Vec::new();
+                let mut model_opts: Option<Value> = None;
+                let mut analytics: Option<Value> = None;
+
+                while let Some(piece) = piece_rx.recv().await {
+                    if FETCH_SEQ.load(Ordering::Relaxed) != my_seq {
+                        return;
+                    }
+                    match piece {
+                        UsagePiece::DirectCard(card) => {
+                            direct_cards.retain(|c| c.provider_id != card.provider_id);
+                            direct_cards.push(*card);
+                        }
+                        UsagePiece::ModelOptions(v) => model_opts = v,
+                        UsagePiece::Analytics(v) => analytics = v,
+                    }
+                    let cards = assemble_cards(
+                        &direct_cards,
+                        model_opts.as_ref(),
+                        analytics.as_ref(),
+                        now,
+                        &checked_at,
+                    );
+                    if !cards.is_empty() {
+                        let now_ts = Local::now().format("%H:%M:%S").to_string();
+                        let _ = tx.send(GatewayUiUpdate::ProviderUsageLoaded {
+                            cards,
+                            checked_at: now_ts,
+                            notice: None,
+                            done: false,
+                        });
+                    }
+                }
+
+                if FETCH_SEQ.load(Ordering::Relaxed) != my_seq {
+                    return;
+                }
+
+                let final_ts = Local::now().format("%H:%M:%S").to_string();
+                let cards = assemble_cards(
+                    &direct_cards,
+                    model_opts.as_ref(),
+                    analytics.as_ref(),
                     now,
                     &checked_at,
-                ) {
-                    cards.push(c);
-                }
-                if let Some(c) = openrouter_card {
-                    cards.push(c);
-                }
-
-                // Fallback/supplement from gateway model.options cached usage (e.g. remote gateways).
-                if let Some(providers) = model_opts
-                    .as_ref()
-                    .and_then(|v| v.get("providers"))
-                    .and_then(Value::as_array)
-                {
-                    for prov in providers {
-                        let Some(slug) = prov.get("slug").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        let norm = normalize_provider_slug(slug);
-                        if cards.iter().any(|c| c.provider_id == norm) {
-                            continue;
-                        }
-                        if let Some(mut fallback) = parse_gateway_model_option_usage(prov, now) {
-                            fallback.checked_at = Some(checked_at.clone());
-                            cards.push(fallback);
-                        }
-                    }
-                }
-
-                // Merge local analytics token/cost/session stats into matching cards.
-                merge_local_analytics(&mut cards, analytics.as_ref(), &checked_at);
-
-                // Sort consistently: ChatGPT/Codex, Claude/Anthropic, Nous, OpenRouter, then alpha.
-                cards.sort_by(|a, b| {
-                    provider_sort_rank(&a.provider_id)
-                        .cmp(&provider_sort_rank(&b.provider_id))
-                        .then_with(|| a.display_name.cmp(&b.display_name))
-                });
-
+                );
                 let notice = if cards.is_empty() {
                     Some("No attached provider usage credentials or analytics found.".to_string())
                 } else {
                     None
                 };
-
                 let _ = tx.send(GatewayUiUpdate::ProviderUsageLoaded {
                     cards,
-                    checked_at,
+                    checked_at: final_ts,
                     notice,
+                    done: true,
                 });
             });
             None
@@ -795,12 +883,17 @@ async fn probe_openrouter(
         checked_at: Some(checked_at.to_string()),
     };
 
-    let credits_res = client
+    let credits_fut = client
         .get(format!("{OPENROUTER_API_BASE}/credits"))
         .bearer_auth(&cred.api_key)
         .header("Accept", "application/json")
-        .send()
-        .await;
+        .send();
+    let key_fut = client
+        .get(format!("{OPENROUTER_API_BASE}/key"))
+        .bearer_auth(&cred.api_key)
+        .header("Accept", "application/json")
+        .send();
+    let (credits_res, key_res) = tokio::join!(credits_fut, key_fut);
 
     let credits_data = match credits_res {
         Ok(resp) if resp.status().is_success() => resp
@@ -844,12 +937,7 @@ async fn probe_openrouter(
     card.details
         .push(format!("Credits balance: ${balance:.2}"));
 
-    if let Ok(resp) = client
-        .get(format!("{OPENROUTER_API_BASE}/key"))
-        .bearer_auth(&cred.api_key)
-        .header("Accept", "application/json")
-        .send()
-        .await
+    if let Ok(resp) = key_res
         && resp.status().is_success()
         && let Ok(val) = resp.json::<Value>().await
         && let Some(kd) = val.get("data")
@@ -1630,5 +1718,59 @@ mod tests {
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[1].provider_id, "anthropic");
         assert_eq!(cards[1].local_tokens, Some(12000));
+    }
+
+    #[test]
+    fn assemble_cards_merges_direct_fallback_and_analytics_sorted() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 26, 12, 0, 0).unwrap();
+        let direct = vec![ProviderUsageCard {
+            provider_id: "anthropic".to_string(),
+            display_name: "Claude / Anthropic".to_string(),
+            plan_label: None,
+            auth_source: Some("Claude OAuth".to_string()),
+            status: ProviderUsageStatus::Ok,
+            windows: Vec::new(),
+            details: Vec::new(),
+            local_requests: Some(5),
+            local_sessions: None,
+            local_tokens: None,
+            local_cost_usd: None,
+            cooldown_note: None,
+            error: None,
+            can_refresh_auth: true,
+            checked_at: Some("12:00:00".to_string()),
+        }];
+        let model_opts = json!({
+            "providers": [
+                {
+                    "slug": "anthropic",
+                    "usage": { "windows": [{ "label": "5h Session", "used_percent": 99.0 }] }
+                },
+                {
+                    "slug": "openai-codex",
+                    "usage": { "windows": [{ "label": "5h Session", "used_percent": 20.0 }] }
+                }
+            ]
+        });
+        let analytics = json!({
+            "by_model": [
+                { "model": "claude-sonnet-4-5", "total_tokens": 9000, "total_cost": 0.15, "sessions": 1 }
+            ]
+        });
+        let assembled = assemble_cards(
+            &direct,
+            Some(&model_opts),
+            Some(&analytics),
+            now,
+            "12:00:00",
+        );
+        assert_eq!(assembled.len(), 2);
+        // openai-codex sorts before anthropic
+        assert_eq!(assembled[0].provider_id, "openai-codex");
+        assert_eq!(assembled[0].auth_source.as_deref(), Some("Gateway cache"));
+        // direct anthropic card is preserved (not overwritten by gateway cache) and gets analytics
+        assert_eq!(assembled[1].provider_id, "anthropic");
+        assert_eq!(assembled[1].auth_source.as_deref(), Some("Claude OAuth"));
+        assert_eq!(assembled[1].local_tokens, Some(9000));
     }
 }

@@ -1778,11 +1778,14 @@ impl HermesAppView {
                 cards,
                 checked_at,
                 notice,
+                done,
             } => {
                 self.state.provider_usage_cards = cards;
-                self.state.provider_usage_loading = false;
+                self.state.provider_usage_loading = !done;
                 self.state.provider_usage_checked_at = Some(checked_at);
-                self.state.provider_usage_notice = notice;
+                if done || notice.is_some() {
+                    self.state.provider_usage_notice = notice;
+                }
             }
             GatewayUiUpdate::VoiceStatusData {
                 voice_config,

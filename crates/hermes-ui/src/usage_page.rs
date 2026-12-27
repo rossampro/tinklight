@@ -49,11 +49,17 @@ pub fn render_provider_usage_panel(
                     div()
                         .text_size(px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
-                        .child(if loading {
+                        .child(if loading && !view.state.provider_usage_cards.is_empty() {
+                            if let Some(ts) = &view.state.provider_usage_checked_at {
+                                format!("Cached {ts} · Refreshing providers…")
+                            } else {
+                                "Refreshing providers…".to_string()
+                            }
+                        } else if loading {
                             "Checking attached providers…".to_string()
                         } else if let Some(ts) = &view.state.provider_usage_checked_at {
                             format!(
-                                "Live account rate limits and local Hermes usage · Checked {ts}"
+                                "Live account rate limits and local Hermes usage · Cached {ts}"
                             )
                         } else {
                             "Live account rate limits and local Hermes usage across attached providers."
@@ -303,33 +309,49 @@ fn render_usage_card(
                             )
                         }),
                 )
-                .when(show_refresh_auth, |d| {
-                    d.child(
-                        div()
-                            .id(SharedString::from(format!("usage-refresh-auth-{idx}")))
-                            .cursor_pointer()
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
-                            .bg(to_hsla(p.surface_keycap))
-                            .border_1()
-                            .border_color(to_hsla(p.stroke_hairline))
-                            .text_size(px(11.0))
-                            .text_color(to_hsla(p.text_primary))
-                            .hover(move |s| s.bg(hover))
-                            .on_click(cx.listener(move |this, _, _win, cx| {
-                                this.state.provider_usage_notice = Some(format!(
-                                    "Refreshing auth for {prov_for_refresh}…"
-                                ));
-                                let _ = this.cmd_tx.send(AppCommand::RefreshProviderAuth {
-                                    profile: this.state.active_profile.clone(),
-                                    provider: prov_for_refresh.clone(),
-                                });
-                                cx.notify();
-                            }))
-                            .child("Refresh auth"),
-                    )
-                }),
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .when_some(card.checked_at.clone(), |d, ts| {
+                            d.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .child(format!("Cached {ts}")),
+                            )
+                        })
+                        .when(show_refresh_auth, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("usage-refresh-auth-{idx}")))
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_hairline))
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_primary))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.state.provider_usage_notice = Some(format!(
+                                            "Refreshing auth for {prov_for_refresh}…"
+                                        ));
+                                        let _ = this.cmd_tx.send(AppCommand::RefreshProviderAuth {
+                                            profile: this.state.active_profile.clone(),
+                                            provider: prov_for_refresh.clone(),
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child("Refresh auth"),
+                            )
+                        }),
+                ),
         );
 
     if !card.windows.is_empty() {
