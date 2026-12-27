@@ -41,11 +41,22 @@ pub struct GatewayEnsurePayload {
     pub client_code_sha: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct CanonicalClientIdentity {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ClientCapabilitiesParams {
     pub server_requests: bool,
     #[serde(default)]
     pub desktop_local: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<CanonicalClientIdentity>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]

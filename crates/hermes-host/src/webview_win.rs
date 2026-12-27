@@ -79,12 +79,44 @@ pub fn slice_preview_read_result(raw: Value, start: Option<usize>, count: Option
 }
 
 #[cfg(windows)]
+struct RawHwnd(std::num::NonZeroIsize);
+
+#[cfg(windows)]
+impl raw_window_handle::HasWindowHandle for RawHwnd {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let handle = raw_window_handle::Win32WindowHandle::new(self.0);
+        // SAFETY: The caller guarantees `hwnd` is a valid live Win32 window handle for the duration
+        // of child WebView2 creation.
+        Ok(unsafe {
+            raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Win32(
+                handle,
+            ))
+        })
+    }
+}
+
+#[cfg(windows)]
 pub struct EmbeddedWebView {
     webview: wry::WebView,
 }
 
 #[cfg(windows)]
 impl EmbeddedWebView {
+    pub fn create_child_hwnd(
+        hwnd: isize,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        initial_url: Option<&str>,
+    ) -> Result<Self, String> {
+        let nz = std::num::NonZeroIsize::new(hwnd)
+            .ok_or_else(|| "Invalid parent window handle".to_string())?;
+        Self::create_child(&RawHwnd(nz), x, y, width, height, initial_url)
+    }
+
     pub fn create_child<W: raw_window_handle::HasWindowHandle>(
         window: &W,
         x: f64,
@@ -168,6 +200,16 @@ pub struct EmbeddedWebView;
 
 #[cfg(not(windows))]
 impl EmbeddedWebView {
+    pub fn create_child_hwnd(
+        _hwnd: isize,
+        _x: f64,
+        _y: f64,
+        _width: f64,
+        _height: f64,
+        _initial_url: Option<&str>,
+    ) -> Result<Self, String> {
+        Err("Embedded WebView2 is Windows-only".to_string())
+    }
     pub fn create_child<W: raw_window_handle::HasWindowHandle>(
         _window: &W,
         _x: f64,

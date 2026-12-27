@@ -78,10 +78,222 @@ pub fn parse_byte_range(header: &str, total: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
+/// Map a preview asset path extension to a MIME type for loopback HTTP serving.
+pub fn preview_mime_for_ext(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "pdf" => "application/pdf",
+        "md" | "txt" | "csv" | "xml" => "text/plain; charset=utf-8",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Normalized target accepted by the embedded preview pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedPreviewTarget {
+    Url(String),
+    LocalFile(PathBuf),
+}
+
+fn percent_decode_path(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn percent_encode_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
+fn is_dangerous_scheme(lower: &str) -> bool {
+    [
+        "javascript:",
+        "vbscript:",
+        "cmd:",
+        "ms-msdt:",
+        "data:",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p))
+}
+
+fn is_windows_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/')
+}
+
+fn is_local_preview_extension(s: &str) -> bool {
+    let stripped = s.split(['?', '#']).next().unwrap_or(s);
+    Path::new(stripped)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "html" | "htm" | "svg" | "md" | "txt" | "json" | "csv" | "pdf"
+            )
+        })
+}
+
+/// Resolve a user- or agent-supplied preview target into either a safe URL or a verified local file.
+/// Allows `http:`, `https:`, `about:blank`, `data:text/html`, `file://`, bare `localhost`, bare domains,
+/// absolute paths, `~/` paths, and relative paths checked against `base_dirs`.
+pub fn resolve_preview_target(raw: &str, base_dirs: &[&Path]) -> Result<ResolvedPreviewTarget, String> {
+    let v = raw.trim().trim_matches('`').trim_matches('"').trim();
+    if v.is_empty() {
+        return Err("Preview target is empty.".to_string());
+    }
+    let lower = v.to_ascii_lowercase();
+    if v == "about:blank" || lower.starts_with("data:text/html") {
+        return Ok(ResolvedPreviewTarget::Url(v.to_string()));
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(ResolvedPreviewTarget::Url(v.to_string()));
+    }
+    if is_dangerous_scheme(&lower) {
+        return Err(format!("Blocked URL scheme in preview: {v}"));
+    }
+    if lower.starts_with("file://") {
+        let parsed = url::Url::parse(v).map_err(|e| format!("Invalid file URL: {e}"))?;
+        let mut path_str = percent_decode_path(parsed.path())
+            .ok_or_else(|| format!("Invalid percent-encoding in file URL: {v}"))?;
+        if cfg!(windows) {
+            let bytes = path_str.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0] == b'/'
+                && bytes[1].is_ascii_alphabetic()
+                && bytes[2] == b':'
+            {
+                path_str.remove(0);
+            }
+            path_str = path_str.replace('/', "\\");
+        }
+        let path = PathBuf::from(&path_str);
+        if path.is_dir() {
+            return Err(format!("Directories are not previewable: {}", path.display()));
+        }
+        if !path.is_file() {
+            return Err(format!("Preview file not found: {}", path.display()));
+        }
+        return Ok(ResolvedPreviewTarget::LocalFile(path));
+    }
+
+    // Bare localhost / loopback host with optional port and path.
+    let is_loopback = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"]
+        .iter()
+        .any(|host| {
+            lower
+                .strip_prefix(host)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
+        });
+    if is_loopback {
+        return Ok(ResolvedPreviewTarget::Url(format!("http://{v}")));
+    }
+
+    // Home-relative path (~/... or ~\...)
+    if let Some(rest) = v.strip_prefix("~/").or_else(|| v.strip_prefix("~\\"))
+        && let Some(home) = dirs::home_dir()
+    {
+        let candidate = home.join(rest);
+        if candidate.is_dir() {
+            return Err(format!("Directories are not previewable: {}", candidate.display()));
+        }
+        if candidate.is_file() {
+            return Ok(ResolvedPreviewTarget::LocalFile(candidate));
+        }
+        return Err(format!("Preview file not found: {}", candidate.display()));
+    }
+
+    // Absolute local path (Windows drive, UNC, or POSIX root).
+    if is_windows_drive_path(v) || v.starts_with("\\\\") || v.starts_with('/') {
+        let candidate = PathBuf::from(v);
+        if candidate.is_dir() {
+            return Err(format!("Directories are not previewable: {}", candidate.display()));
+        }
+        if candidate.is_file() {
+            return Ok(ResolvedPreviewTarget::LocalFile(candidate));
+        }
+        return Err(format!("Preview file not found: {}", candidate.display()));
+    }
+
+    // Relative path resolved against caller-provided base directories.
+    let rel = Path::new(v);
+    for dir in base_dirs {
+        let candidate = dir.join(rel);
+        if candidate.is_file() {
+            return Ok(ResolvedPreviewTarget::LocalFile(candidate));
+        }
+    }
+
+    // Bare domain (e.g. example.com or docs.rs/path).
+    if v.contains('.')
+        && !v.contains(' ')
+        && !v.contains('\\')
+        && !is_local_preview_extension(v)
+    {
+        return Ok(ResolvedPreviewTarget::Url(format!("https://{v}")));
+    }
+
+    Err(format!("Preview file not found: {v}"))
+}
+
 #[derive(Clone)]
 enum MediaEntry {
     LocalFile(PathBuf),
     RemoteUrl(String),
+    PreviewDir {
+        root_dir: PathBuf,
+        entry_name: String,
+    },
 }
 
 /// Minimal loopback-only HTTP server supporting HTML5 `<video>` playback and byte-range seeks
@@ -163,6 +375,40 @@ impl LocalMediaServer {
             map.insert(token.clone(), MediaEntry::RemoteUrl(parsed.to_string()));
         }
         Ok(format!("http://127.0.0.1:{}/player/{token}", self.port))
+    }
+
+    /// Register a local preview file (HTML, SVG, etc.) jailed to its parent directory so sibling
+    /// relative assets (`.css`, `.js`, images) load safely over loopback HTTP without `file://`.
+    pub fn register_local_preview_file(&self, path: &Path) -> Result<String, String> {
+        if !path.is_file() {
+            return Err(format!("Preview file not found: {}", path.display()));
+        }
+        let canon_file = std::fs::canonicalize(path)
+            .map_err(|e| format!("Failed resolving preview file {}: {e}", path.display()))?;
+        let root_dir = canon_file
+            .parent()
+            .ok_or_else(|| "Preview file has no parent directory.".to_string())?
+            .to_path_buf();
+        let entry_name = canon_file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "Preview filename is not valid UTF-8.".to_string())?
+            .to_string();
+        let encoded_name = percent_encode_segment(&entry_name);
+        let token = self.next_token();
+        if let Ok(mut map) = self.entries.lock() {
+            map.insert(
+                token.clone(),
+                MediaEntry::PreviewDir {
+                    root_dir,
+                    entry_name,
+                },
+            );
+        }
+        Ok(format!(
+            "http://127.0.0.1:{}/preview/{token}/{encoded_name}",
+            self.port
+        ))
     }
 
     fn next_token(&self) -> String {
@@ -270,6 +516,10 @@ fn handle_connection(stream: TcpStream, entries: &Arc<Mutex<HashMap<String, Medi
         let src = match entry {
             MediaEntry::LocalFile(_) => format!("/media/{token}"),
             MediaEntry::RemoteUrl(url) => url,
+            MediaEntry::PreviewDir { .. } => {
+                write_simple_response(&mut writer, "404 Not Found", "text/plain", b"Not found", head_only);
+                return;
+            }
         };
         let html = build_player_html(&src);
         write_simple_response(
@@ -289,6 +539,60 @@ fn handle_connection(stream: TcpStream, entries: &Arc<Mutex<HashMap<String, Medi
             return;
         };
         serve_local_file(&mut writer, &file_path, range_header.as_deref(), head_only);
+        return;
+    }
+
+    if let Some(rest) = path.strip_prefix("/preview/") {
+        let (token, rel_raw) = match rest.split_once('/') {
+            Some((t, r)) => (t, r),
+            None => (rest, ""),
+        };
+        let entry = entries.lock().ok().and_then(|m| m.get(token).cloned());
+        let Some(MediaEntry::PreviewDir {
+            root_dir,
+            entry_name,
+        }) = entry
+        else {
+            write_simple_response(&mut writer, "404 Not Found", "text/plain", b"Not found", head_only);
+            return;
+        };
+        let rel_decoded = if rel_raw.is_empty() {
+            entry_name
+        } else {
+            match percent_decode_path(rel_raw) {
+                Some(s) => s,
+                None => {
+                    write_simple_response(&mut writer, "400 Bad Request", "text/plain", b"Bad path", head_only);
+                    return;
+                }
+            }
+        };
+        if rel_decoded.contains('\0')
+            || rel_decoded.starts_with('/')
+            || rel_decoded.starts_with('\\')
+            || is_windows_drive_path(&rel_decoded)
+            || rel_decoded
+                .split(['/', '\\'])
+                .any(|seg| seg == "..")
+        {
+            write_simple_response(&mut writer, "403 Forbidden", "text/plain", b"Forbidden", head_only);
+            return;
+        }
+        let candidate = root_dir.join(rel_decoded.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let Ok(canon_target) = std::fs::canonicalize(&candidate) else {
+            write_simple_response(&mut writer, "404 Not Found", "text/plain", b"Not found", head_only);
+            return;
+        };
+        if !canon_target.starts_with(&root_dir) || !canon_target.is_file() {
+            write_simple_response(&mut writer, "403 Forbidden", "text/plain", b"Forbidden", head_only);
+            return;
+        }
+        let Ok(bytes) = std::fs::read(&canon_target) else {
+            write_simple_response(&mut writer, "500 Internal Server Error", "text/plain", b"Read failed", head_only);
+            return;
+        };
+        let mime = preview_mime_for_ext(&canon_target);
+        write_simple_response(&mut writer, "200 OK", mime, &bytes, head_only);
         return;
     }
 
@@ -449,6 +753,98 @@ mod tests {
         assert!(resp2.ends_with(b"01234567"));
 
         let _ = std::fs::remove_file(&file_path);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn preview_dir_serves_html_and_siblings_and_blocks_traversal() {
+        let dir = std::env::temp_dir().join(format!("tinklight_preview_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let html_path = dir.join("index.html");
+        let css_path = dir.join("style.css");
+        std::fs::write(&html_path, "<h1>Hello</h1>").unwrap();
+        std::fs::write(&css_path, "h1 { color: red; }").unwrap();
+
+        let srv = LocalMediaServer::start().unwrap();
+        let preview_url = srv.register_local_preview_file(&html_path).unwrap();
+        let token = preview_url
+            .split("/preview/")
+            .nth(1)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let addr = format!("127.0.0.1:{}", srv.port());
+
+        // HTML entry
+        let mut s1 = TcpStream::connect(&addr).unwrap();
+        write!(
+            s1,
+            "GET /preview/{token}/index.html HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut r1 = String::new();
+        s1.read_to_string(&mut r1).unwrap();
+        assert!(r1.starts_with("HTTP/1.1 200 OK"));
+        assert!(r1.contains("text/html; charset=utf-8"));
+        assert!(r1.contains("<h1>Hello</h1>"));
+
+        // Sibling CSS
+        let mut s2 = TcpStream::connect(&addr).unwrap();
+        write!(
+            s2,
+            "GET /preview/{token}/style.css HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut r2 = String::new();
+        s2.read_to_string(&mut r2).unwrap();
+        assert!(r2.starts_with("HTTP/1.1 200 OK"));
+        assert!(r2.contains("text/css; charset=utf-8"));
+
+        // Path traversal blocked
+        let mut s3 = TcpStream::connect(&addr).unwrap();
+        write!(
+            s3,
+            "GET /preview/{token}/%2e%2e/secret.txt HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut r3 = String::new();
+        s3.read_to_string(&mut r3).unwrap();
+        assert!(r3.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let _ = std::fs::remove_file(&html_path);
+        let _ = std::fs::remove_file(&css_path);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn resolve_preview_target_handles_urls_local_files_and_blocks_bad_schemes() {
+        let dir = std::env::temp_dir().join(format!("tinklight_resolve_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let html = dir.join("demo.html");
+        std::fs::write(&html, "<p>ok</p>").unwrap();
+
+        assert_eq!(
+            resolve_preview_target("https://example.com", &[]).unwrap(),
+            ResolvedPreviewTarget::Url("https://example.com".to_string())
+        );
+        assert_eq!(
+            resolve_preview_target("localhost:3000/app", &[]).unwrap(),
+            ResolvedPreviewTarget::Url("http://localhost:3000/app".to_string())
+        );
+        assert_eq!(
+            resolve_preview_target("example.com/docs", &[]).unwrap(),
+            ResolvedPreviewTarget::Url("https://example.com/docs".to_string())
+        );
+        assert_eq!(
+            resolve_preview_target("demo.html", &[dir.as_path()]).unwrap(),
+            ResolvedPreviewTarget::LocalFile(html.clone())
+        );
+        assert!(resolve_preview_target(&dir.display().to_string(), &[]).is_err());
+        assert!(resolve_preview_target("javascript:alert(1)", &[]).is_err());
+        assert!(resolve_preview_target("cmd://calc", &[]).is_err());
+
+        let _ = std::fs::remove_file(&html);
         let _ = std::fs::remove_dir(&dir);
     }
 }

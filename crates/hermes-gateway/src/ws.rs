@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use hermes_protocol::{
-    CANONICAL_GATEWAY_PROTOCOL, CANONICAL_TICKET_SUBPROTOCOL_PREFIX, ClientCapabilitiesParams,
-    DEFAULT_REQUEST_TIMEOUT_MS, GatewayEvent, GatewayEventEnvelope, InboundFrame,
-    JSON_RPC_INTERNAL_ERROR, JSON_RPC_METHOD_NOT_FOUND, RpcErrorPayload, RpcReplyFrame,
-    RpcRequestFrame, ServerRequestKind, classify_inbound_frame,
+    CANONICAL_GATEWAY_PROTOCOL, CANONICAL_TICKET_SUBPROTOCOL_PREFIX, CanonicalClientIdentity,
+    ClientCapabilitiesParams, DEFAULT_REQUEST_TIMEOUT_MS, GatewayEvent, GatewayEventEnvelope,
+    InboundFrame, JSON_RPC_INTERNAL_ERROR, JSON_RPC_METHOD_NOT_FOUND, RpcErrorPayload,
+    RpcReplyFrame, RpcRequestFrame, ServerRequestKind, classify_inbound_frame,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -404,6 +404,11 @@ async fn handle_inbound_text(
                 let caps = ClientCapabilitiesParams {
                     server_requests: true,
                     desktop_local: inner.desktop_local,
+                    client: Some(CanonicalClientIdentity {
+                        name: "tinklight".to_string(),
+                        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                        kind: Some("desktop".to_string()),
+                    }),
                 };
                 if let Ok(params) = serde_json::to_value(caps) {
                     let frame = RpcRequestFrame::new(id, "client.capabilities", params);

@@ -123,7 +123,12 @@ pub struct HermesAppView {
     pub spinner_frame: usize,
     spinner_running: bool,
     pending_preview_load: Option<String>,
+    pending_preview_html: Option<String>,
     pending_preview_requests: Vec<hermes_gateway::InboundServerRequest>,
+    pub(crate) webview_creating: bool,
+    video_webview_creating: bool,
+    last_preview_bounds: Option<(f64, f64, f64, f64)>,
+    last_video_bounds: Option<(f64, f64, f64, f64)>,
     local_jobs_polling: bool,
     pty_polling: bool,
     screen_polling: bool,
@@ -821,7 +826,12 @@ impl HermesAppView {
             spinner_frame: 0,
             spinner_running: false,
             pending_preview_load: None,
+            pending_preview_html: None,
             pending_preview_requests: Vec::new(),
+            webview_creating: false,
+            video_webview_creating: false,
+            last_preview_bounds: None,
+            last_video_bounds: None,
             local_jobs_polling: false,
             pty_polling: false,
             screen_polling: false,
@@ -1458,16 +1468,19 @@ impl HermesAppView {
             }
             GatewayUiUpdate::Event(env) => {
                 match &env.event {
-                    GatewayEvent::PreviewOpen { url, .. } => {
-                        let trimmed = url.trim();
-                        if !trimmed.is_empty() && hermes_host::is_allowed_preview_url(trimmed) {
-                            self.state.preview_url = trimmed.to_string();
-                            self.preview_url_input
-                                .update(cx, |i, cx| i.set_text(trimmed.to_string(), cx));
-                            self.state.right_tab = RightPaneTab::Preview;
-                            self.state.right_open = true;
-                            self.state.remember_right_open_for_active();
-                            self.pending_preview_load = Some(trimmed.to_string());
+                    GatewayEvent::PreviewOpen { url, label } => {
+                        let lbl = label
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string);
+                        self.state.right_tab = RightPaneTab::Preview;
+                        self.state.right_open = true;
+                        self.state.remember_right_open_for_active();
+                        if let Some(resolved_url) = self.prepare_preview_target(url.trim(), lbl, cx)
+                        {
+                            self.pending_preview_html = None;
+                            self.pending_preview_load = Some(resolved_url);
                         }
                     }
                     GatewayEvent::PreviewClose { .. }
@@ -2854,7 +2867,9 @@ impl HermesAppView {
 
     /// Hide child WebView2 whenever Preview tab is inactive or any modal overlay is open,
     /// so the native HWND never z-occludes GPUI dialogs. Also manages the embedded video modal WebView2.
-    pub fn sync_preview_webview(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+    /// Creation is ALWAYS deferred off the active GPUI `App` `RefCell` borrow via `cx.spawn` + 1ms timer,
+    /// because WebView2 init pumps Win32 messages synchronously on the main STA thread.
+    pub fn sync_preview_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let should_show_preview = self.state.right_open
             && self.state.right_tab == RightPaneTab::Preview
             && self.state.active_page == ActivePage::Chat
@@ -2874,22 +2889,76 @@ impl HermesAppView {
             let top_y = (TITLEBAR_HEIGHT + 44.0) as f64;
             let x = (f32::from(vp.width) - pane_w).max(0.0) as f64;
             let h = (f32::from(vp.height) - top_y as f32 - STATUSBAR_HEIGHT).max(120.0) as f64;
+            self.last_preview_bounds = Some((x, top_y, pane_w as f64, h));
 
             if let Some(wv) = &self.webview {
                 wv.set_bounds(x, top_y, pane_w as f64, h);
                 wv.set_visible(true);
-            } else {
-                let init_url =
-                    (!self.state.preview_url.is_empty()).then_some(self.state.preview_url.as_str());
-                match EmbeddedWebView::create_child(window, x, top_y, pane_w as f64, h, init_url) {
-                    Ok(wv) => {
-                        self.webview = Some(wv);
-                        self.state.preview_error = None;
-                    }
-                    Err(e) => {
-                        self.state.preview_error = Some(e);
-                    }
-                }
+            } else if !self.webview_creating && self.main_hwnd != 0 {
+                self.webview_creating = true;
+                let hwnd = self.main_hwnd;
+                let init_url = if self.pending_preview_html.is_some() {
+                    None
+                } else {
+                    self.pending_preview_load.clone().or_else(|| {
+                        (!self.state.preview_url.is_empty())
+                            .then(|| self.state.preview_url.clone())
+                    })
+                };
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1))
+                        .await;
+                    let created = EmbeddedWebView::create_child_hwnd(
+                        hwnd,
+                        x,
+                        top_y,
+                        pane_w as f64,
+                        h,
+                        init_url.as_deref(),
+                    );
+                    let _ = this.update(cx, |view, cx| {
+                        view.webview_creating = false;
+                        match created {
+                            Ok(wv) => {
+                                if let Some((bx, by, bw, bh)) = view.last_preview_bounds {
+                                    wv.set_bounds(bx, by, bw, bh);
+                                }
+                                let show_now = view.state.right_open
+                                    && view.state.right_tab == RightPaneTab::Preview
+                                    && view.state.active_page == ActivePage::Chat
+                                    && view.state.overlay == ActiveOverlay::None;
+                                wv.set_visible(show_now);
+                                if let Some(html) = view.pending_preview_html.take() {
+                                    match wv.load_html(&html) {
+                                        Ok(()) => view.state.preview_error = None,
+                                        Err(e) => view.state.preview_error = Some(e),
+                                    }
+                                } else if let Some(url) = view.pending_preview_load.take()
+                                    && init_url.as_deref() != Some(url.as_str())
+                                {
+                                    match wv.load_url(&url) {
+                                        Ok(()) => view.state.preview_error = None,
+                                        Err(e) => view.state.preview_error = Some(e),
+                                    }
+                                }
+                                view.webview = Some(wv);
+                                if !view.pending_preview_requests.is_empty() {
+                                    let pending =
+                                        std::mem::take(&mut view.pending_preview_requests);
+                                    for req in pending {
+                                        let _ = view.try_handle_desktop_bridge_request(req);
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                view.state.preview_error = Some(e);
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
         }
 
@@ -2904,24 +2973,117 @@ impl HermesAppView {
             let vy = (my + 44.0) as f64;
             let vw = (mw - 2.0).max(10.0) as f64;
             let vh = (mh - 45.0).max(10.0) as f64;
+            self.last_video_bounds = Some((vx, vy, vw, vh));
             if let Some(wv) = &self.video_webview {
                 if wv.url().as_deref() != Some(vp_state.player_url.as_str()) {
                     let _ = wv.load_url(&vp_state.player_url);
                 }
                 wv.set_bounds(vx, vy, vw, vh);
                 wv.set_visible(true);
-            } else if let Ok(wv) = EmbeddedWebView::create_child(
-                window,
-                vx,
-                vy,
-                vw,
-                vh,
-                Some(&vp_state.player_url),
-            ) {
-                self.video_webview = Some(wv);
+            } else if !self.video_webview_creating && self.main_hwnd != 0 {
+                self.video_webview_creating = true;
+                let hwnd = self.main_hwnd;
+                let player_url = vp_state.player_url.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1))
+                        .await;
+                    let created = EmbeddedWebView::create_child_hwnd(
+                        hwnd,
+                        vx,
+                        vy,
+                        vw,
+                        vh,
+                        Some(&player_url),
+                    );
+                    let _ = this.update(cx, |view, cx| {
+                        view.video_webview_creating = false;
+                        if let Ok(wv) = created {
+                            if let Some((bx, by, bw, bh)) = view.last_video_bounds {
+                                wv.set_bounds(bx, by, bw, bh);
+                            }
+                            let show_now = view.state.overlay == ActiveOverlay::VideoPlayer;
+                            wv.set_visible(show_now);
+                            if show_now
+                                && let Some(ref st) = view.state.video_player
+                                && wv.url().as_deref() != Some(st.player_url.as_str())
+                            {
+                                let _ = wv.load_url(&st.player_url);
+                            }
+                            view.video_webview = Some(wv);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
         } else if let Some(wv) = &self.video_webview {
             wv.set_visible(false);
+        }
+    }
+
+    pub fn prepare_preview_target(
+        &mut self,
+        raw: &str,
+        label: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let active_cwd = self
+            .state
+            .active_transcript()
+            .and_then(|t| t.cwd.as_deref())
+            .map(std::path::PathBuf::from);
+        let profile_home = hermes_host::hermes_home(Some(&self.state.active_profile));
+        let mut base_dirs: Vec<&std::path::Path> = Vec::new();
+        if let Some(ref cwd) = active_cwd {
+            base_dirs.push(cwd.as_path());
+        }
+        base_dirs.push(self.state.workspace_root.as_path());
+        base_dirs.push(profile_home.as_path());
+
+        match hermes_host::resolve_preview_target(raw, &base_dirs) {
+            Ok(hermes_host::ResolvedPreviewTarget::Url(u)) => {
+                self.state.preview_url = u.clone();
+                self.state.preview_local_path = None;
+                self.state.preview_label = label;
+                self.state.preview_error = None;
+                self.preview_url_input
+                    .update(cx, |i, cx| i.set_text(u.clone(), cx));
+                Some(u)
+            }
+            Ok(hermes_host::ResolvedPreviewTarget::LocalFile(path)) => {
+                let srv = match hermes_host::LocalMediaServer::global() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.state.preview_error = Some(e);
+                        return None;
+                    }
+                };
+                match srv.register_local_preview_file(&path) {
+                    Ok(loopback_url) => {
+                        let fname = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(ToString::to_string);
+                        let disp = path.display().to_string();
+                        self.state.preview_url = loopback_url.clone();
+                        self.state.preview_local_path = Some(path);
+                        self.state.preview_label = label.or(fname);
+                        self.state.preview_error = None;
+                        self.preview_url_input
+                            .update(cx, |i, cx| i.set_text(disp, cx));
+                        Some(loopback_url)
+                    }
+                    Err(e) => {
+                        self.state.preview_error = Some(e);
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                self.state.preview_error = Some(e);
+                None
+            }
         }
     }
 
@@ -3113,7 +3275,10 @@ impl HermesAppView {
         params: serde_json::Value,
     ) {
         let Some(wv) = &self.webview else {
-            if self.pending_preview_load.is_some() {
+            if self.pending_preview_load.is_some()
+                || self.pending_preview_html.is_some()
+                || self.webview_creating
+            {
                 self.pending_preview_requests.push(req);
             } else {
                 let _ = req.handle.respond(serde_json::json!({ "value": "" }));
@@ -3168,7 +3333,10 @@ impl HermesAppView {
             return;
         }
         let Some(wv) = &self.webview else {
-            if self.pending_preview_load.is_some() {
+            if self.pending_preview_load.is_some()
+                || self.pending_preview_html.is_some()
+                || self.webview_creating
+            {
                 self.pending_preview_requests.push(req);
             } else {
                 let msg = serde_json::json!({
@@ -3218,24 +3386,26 @@ impl HermesAppView {
     }
 
     pub fn load_preview_url(&mut self, raw: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.preview_url = raw.trim().to_string();
-        self.sync_preview_webview(window, cx);
-        if let Some(wv) = &self.webview {
-            match wv.load_url(&self.state.preview_url) {
-                Ok(()) => self.state.preview_error = None,
-                Err(e) => self.state.preview_error = Some(e),
+        self.state.right_open = true;
+        self.state.right_tab = RightPaneTab::Preview;
+        self.state.remember_right_open_for_active();
+        if let Some(resolved_url) = self.prepare_preview_target(&raw, None, cx) {
+            self.pending_preview_html = None;
+            if let Some(wv) = &self.webview {
+                match wv.load_url(&resolved_url) {
+                    Ok(()) => self.state.preview_error = None,
+                    Err(e) => self.state.preview_error = Some(e),
+                }
+            } else {
+                self.pending_preview_load = Some(resolved_url);
             }
         }
+        self.sync_preview_webview(window, cx);
         cx.notify();
     }
 
     pub fn load_preview_artifact_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_preview_webview(window, cx);
-        if let Some(wv) = &self.webview {
-            let _ = wv.load_html(hermes_host::DEFAULT_ARTIFACT_HTML);
-            self.state.preview_error = None;
-        }
-        cx.notify();
+        self.preview_html_artifact(hermes_host::DEFAULT_ARTIFACT_HTML.to_string(), window, cx);
     }
 
     pub fn switch_connection(
@@ -3882,13 +4052,19 @@ impl HermesAppView {
     ) {
         self.state.right_open = true;
         self.state.right_tab = RightPaneTab::Preview;
-        self.sync_preview_webview(window, cx);
+        self.state.remember_right_open_for_active();
+        self.state.preview_local_path = None;
+        self.state.preview_label = Some("HTML Artifact".to_string());
+        self.pending_preview_load = None;
         if let Some(wv) = &self.webview {
             match wv.load_html(&html) {
                 Ok(()) => self.state.preview_error = None,
                 Err(e) => self.state.preview_error = Some(e),
             }
+        } else {
+            self.pending_preview_html = Some(html);
         }
+        self.sync_preview_webview(window, cx);
         cx.notify();
     }
 
@@ -4566,14 +4742,30 @@ impl HermesAppView {
 impl Render for HermesAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_selection.borrow_mut().begin_frame();
-        if let Some(url) = self.pending_preview_load.take() {
-            self.load_preview_url(url, window, cx);
-        }
-        if !self.pending_preview_requests.is_empty() && self.webview.is_some() {
-            let pending = std::mem::take(&mut self.pending_preview_requests);
-            for req in pending {
-                let _ = self.try_handle_desktop_bridge_request(req);
+        if self.webview.is_some() {
+            if let Some(html) = self.pending_preview_html.take() {
+                if let Some(wv) = &self.webview {
+                    match wv.load_html(&html) {
+                        Ok(()) => self.state.preview_error = None,
+                        Err(e) => self.state.preview_error = Some(e),
+                    }
+                }
+            } else if let Some(url) = self.pending_preview_load.take()
+                && let Some(wv) = &self.webview
+            {
+                match wv.load_url(&url) {
+                    Ok(()) => self.state.preview_error = None,
+                    Err(e) => self.state.preview_error = Some(e),
+                }
             }
+            if !self.pending_preview_requests.is_empty() {
+                let pending = std::mem::take(&mut self.pending_preview_requests);
+                for req in pending {
+                    let _ = self.try_handle_desktop_bridge_request(req);
+                }
+            }
+        } else if self.pending_preview_load.is_some() || self.pending_preview_html.is_some() {
+            self.sync_preview_webview(window, cx);
         }
         let vp = window.viewport_size();
         let vp_key = (

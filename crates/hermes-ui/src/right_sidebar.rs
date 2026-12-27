@@ -539,6 +539,11 @@ fn render_files_tab(
             .and_then(|s| s.to_str())
             .unwrap_or("file")
             .to_string();
+        let path_preview = cur_path.clone().filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                matches!(ext.to_ascii_lowercase().as_str(), "html" | "htm" | "svg")
+            })
+        });
         let path_copy = cur_path
             .as_ref()
             .map(|p| p.display().to_string())
@@ -583,6 +588,27 @@ fn render_files_tab(
                             .text_color(to_hsla(p.text_secondary))
                             .child(name),
                     )
+                    .when_some(path_preview, |d, pv_path| {
+                        d.child(
+                            div()
+                                .id("file-live-preview")
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_brand_selected))
+                                .text_size(px(10.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .on_click(cx.listener(move |this, _, win, cx| {
+                                    this.load_preview_url(
+                                        pv_path.display().to_string(),
+                                        win,
+                                        cx,
+                                    );
+                                }))
+                                .child("Live Preview"),
+                        )
+                    })
                     .when(editing, |d| {
                         d.child(
                             div()
@@ -1990,6 +2016,19 @@ fn render_preview_tab(
                         }))
                         .child("Demo"),
                 )
+                .when_some(view.state.preview_label.clone(), |d, lbl| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.surface_brand_selected))
+                            .text_size(px(10.0))
+                            .text_color(to_hsla(p.text_brand))
+                            .child(lbl),
+                    )
+                })
                 .child(
                     div()
                         .id("preview-ext")
@@ -2002,9 +2041,13 @@ fn render_preview_tab(
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, _cx| {
-                            let url = this.state.preview_url.clone();
-                            if !url.is_empty() {
-                                let _ = hermes_host::open_external_url(&url);
+                            if let Some(ref local_path) = this.state.preview_local_path {
+                                let _ = hermes_host::open_local_file(local_path);
+                            } else {
+                                let url = this.state.preview_url.clone();
+                                if !url.is_empty() {
+                                    let _ = hermes_host::open_external_url(&url);
+                                }
                             }
                         }))
                         .child("↗"),
@@ -2032,7 +2075,11 @@ fn render_preview_tab(
                     div()
                         .text_size(px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
-                        .child("Sandboxed WebView2 preview area (hidden while modal overlays open)."),
+                        .child(if view.webview_creating {
+                            "Initializing Preview (WebView2)…"
+                        } else {
+                            "Sandboxed WebView2 preview area (hidden while modal overlays open)."
+                        }),
                 ),
         )
 }

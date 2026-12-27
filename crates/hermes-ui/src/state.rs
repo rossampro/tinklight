@@ -1329,6 +1329,8 @@ pub struct AppState {
     pub git_diff_text: String,
     pub git_status_msg: Option<String>,
     pub preview_url: String,
+    pub preview_local_path: Option<PathBuf>,
+    pub preview_label: Option<String>,
     pub preview_error: Option<String>,
     pub terminal_lines: Vec<String>,
     pub terminal_styled: Vec<hermes_host::TerminalLine>,
@@ -1590,6 +1592,8 @@ impl AppState {
             git_diff_text: String::new(),
             git_status_msg: None,
             preview_url: String::new(),
+            preview_local_path: None,
+            preview_label: None,
             preview_error: None,
             terminal_lines: Vec::new(),
             terminal_styled: Vec::new(),
@@ -1843,6 +1847,8 @@ impl AppState {
         self.provider_usage_loading = false;
         self.provider_usage_notice = None;
         self.provider_usage_checked_at = None;
+        self.preview_local_path = None;
+        self.preview_label = None;
         self.screen_status_by_profile.clear();
         self.screen_unavailable.clear();
         self.screen_thumbnails.clear();
