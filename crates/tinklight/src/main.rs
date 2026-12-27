@@ -236,6 +236,7 @@ fn main() {
                         v.set_main_hwnd(hwnd);
                         v
                     });
+                    view.update(cx, |v, cx| v.attach_window_observers(win, cx));
                     let fh = view.read(cx).composer_input.read(cx).focus_handle.clone();
                     win.focus(&fh, cx);
                     view

@@ -1251,10 +1251,15 @@ fn render_video_player_modal(
                         .bg(gpui::rgb(0x000000))
                         .text_size(px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
-                        .child(if cfg!(windows) {
-                            "Loading video player…"
-                        } else {
+                        .child(if let Some(ref err) = view.video_webview_error {
+                            err.clone()
+                        } else if !cfg!(windows) {
                             "Embedded WebView2 video playback is Windows-only. Click Open externally."
+                                .to_string()
+                        } else if view.video_webview_creating || view.video_webview.is_none() {
+                            "Loading video player…".to_string()
+                        } else {
+                            String::new()
                         }),
                 ),
         )

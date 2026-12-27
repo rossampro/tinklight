@@ -148,7 +148,8 @@ pub struct HermesAppView {
     pending_preview_html: Option<String>,
     pending_preview_requests: Vec<hermes_gateway::InboundServerRequest>,
     pub(crate) webview_creating: bool,
-    video_webview_creating: bool,
+    pub(crate) video_webview_creating: bool,
+    pub(crate) video_webview_error: Option<String>,
     last_preview_bounds: Option<(f64, f64, f64, f64)>,
     last_video_bounds: Option<(f64, f64, f64, f64)>,
     last_auto_usage_refresh: Option<std::time::Instant>,
@@ -156,7 +157,7 @@ pub struct HermesAppView {
     pty_polling: bool,
     screen_polling: bool,
     composer_dragging: bool,
-    last_viewport: Option<(u32, u32, bool)>,
+    last_viewport: Option<(i32, i32, u32, u32, bool)>,
     last_synced_key: Option<SessionKey>,
     last_synced_split_key: Option<SessionKey>,
 }
@@ -853,6 +854,7 @@ impl HermesAppView {
             pending_preview_requests: Vec::new(),
             webview_creating: false,
             video_webview_creating: false,
+            video_webview_error: None,
             last_preview_bounds: None,
             last_video_bounds: None,
             last_auto_usage_refresh: None,
@@ -868,6 +870,17 @@ impl HermesAppView {
 
     pub fn set_main_hwnd(&mut self, hwnd: isize) {
         self.main_hwnd = hwnd;
+    }
+
+    pub fn attach_window_observers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_bounds(window, |this, win, cx| {
+            this.sync_preview_webview(win, cx);
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, win, cx| {
+            this.sync_preview_webview(win, cx);
+        })
+        .detach();
     }
 
     pub fn pop_out_active_session(&mut self, cx: &mut Context<Self>) {
@@ -3065,6 +3078,7 @@ impl HermesAppView {
                 wv.set_visible(true);
             } else if !self.video_webview_creating && self.main_hwnd != 0 {
                 self.video_webview_creating = true;
+                self.video_webview_error = None;
                 let hwnd = self.main_hwnd;
                 let player_url = vp_state.player_url.clone();
                 cx.spawn(async move |this, cx| {
@@ -3081,19 +3095,25 @@ impl HermesAppView {
                     );
                     let _ = this.update(cx, |view, cx| {
                         view.video_webview_creating = false;
-                        if let Ok(wv) = created {
-                            if let Some((bx, by, bw, bh)) = view.last_video_bounds {
-                                wv.set_bounds(bx, by, bw, bh);
+                        match created {
+                            Ok(wv) => {
+                                view.video_webview_error = None;
+                                if let Some((bx, by, bw, bh)) = view.last_video_bounds {
+                                    wv.set_bounds(bx, by, bw, bh);
+                                }
+                                let show_now = view.state.overlay == ActiveOverlay::VideoPlayer;
+                                wv.set_visible(show_now);
+                                if show_now
+                                    && let Some(ref st) = view.state.video_player
+                                    && wv.url().as_deref() != Some(st.player_url.as_str())
+                                {
+                                    let _ = wv.load_url(&st.player_url);
+                                }
+                                view.video_webview = Some(wv);
                             }
-                            let show_now = view.state.overlay == ActiveOverlay::VideoPlayer;
-                            wv.set_visible(show_now);
-                            if show_now
-                                && let Some(ref st) = view.state.video_player
-                                && wv.url().as_deref() != Some(st.player_url.as_str())
-                            {
-                                let _ = wv.load_url(&st.player_url);
+                            Err(e) => {
+                                view.video_webview_error = Some(e);
                             }
-                            view.video_webview = Some(wv);
                         }
                         cx.notify();
                     });
@@ -3654,6 +3674,7 @@ impl HermesAppView {
         }
         self.state.image_lightbox = None;
         self.state.video_player = None;
+        self.video_webview_error = None;
         self.state.overlay = ActiveOverlay::None;
         self.state.model_picker_for_bot = false;
         self.state.find_matches.clear();
@@ -4946,8 +4967,11 @@ impl Render for HermesAppView {
         } else if self.pending_preview_load.is_some() || self.pending_preview_html.is_some() {
             self.sync_preview_webview(window, cx);
         }
+        let wb = window.bounds();
         let vp = window.viewport_size();
         let vp_key = (
+            f32::from(wb.origin.x) as i32,
+            f32::from(wb.origin.y) as i32,
             f32::from(vp.width) as u32,
             f32::from(vp.height) as u32,
             self.state.right_wide,
