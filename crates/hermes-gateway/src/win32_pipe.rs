@@ -1,9 +1,12 @@
 use std::path::Path;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use hermes_protocol::GatewayEndpoint;
 use sha2::{Digest, Sha256};
 
+#[cfg(windows)]
 use crate::tickets::{Ticket, TicketError, TicketPurpose};
 
 /// Compute the exact Windows named-pipe path matching `gateway/control_socket.py::windows_pipe_name`.

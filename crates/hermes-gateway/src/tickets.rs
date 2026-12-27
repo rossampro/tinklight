@@ -39,7 +39,6 @@ async fn mint_unix_socket(
     purpose: TicketPurpose,
     timeout: Duration,
 ) -> Result<Ticket, TicketError> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixStream;
 
     let control_home = endpoint
@@ -541,11 +540,11 @@ impl TicketBridge {
         let write_res = {
             let mut guard = self.inner.lock().await;
             if let Some(inner) = guard.as_mut() {
-                inner
-                    .stdin
-                    .write_all(line.as_bytes())
-                    .await
-                    .and(inner.stdin.flush().await)
+                if let Err(e) = inner.stdin.write_all(line.as_bytes()).await {
+                    Err(e)
+                } else {
+                    inner.stdin.flush().await
+                }
             } else {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::BrokenPipe,
