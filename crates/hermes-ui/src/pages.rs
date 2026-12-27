@@ -343,6 +343,7 @@ fn render_settings(
                 .children(
                     [
                         (crate::state::SettingsTab::General, "General"),
+                        (crate::state::SettingsTab::Usage, "Usage & Quotas"),
                         (
                             crate::state::SettingsTab::LocalModels,
                             "Local Models (llama.cpp)",
@@ -400,6 +401,13 @@ fn render_settings(
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 this.state.settings_tab = tab;
                                 match tab {
+                                    crate::state::SettingsTab::Usage => {
+                                        this.state.provider_usage_loading = true;
+                                        let _ = this.cmd_tx.send(AppCommand::FetchProviderUsage {
+                                            profile: this.state.active_profile.clone(),
+                                            days: this.state.provider_usage_days,
+                                        });
+                                    }
                                     crate::state::SettingsTab::LocalModels => {
                                         let _ = this.cmd_tx.send(AppCommand::FetchLocalModels {
                                             profile: this.state.active_profile.clone(),
@@ -435,6 +443,9 @@ fn render_settings(
         );
 
     match view.state.settings_tab {
+        crate::state::SettingsTab::Usage => {
+            return root.child(crate::usage_page::render_provider_usage_panel(view, cx));
+        }
         crate::state::SettingsTab::LocalModels => {
             return root.child(crate::local_models_page::render_local_models_tab(
                 view, window, cx,
@@ -1554,6 +1565,27 @@ fn render_account_card(
                                     .child("Manage billing"),
                             )
                         })
+                        .child(
+                            div()
+                                .id("set-acct-all-providers")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_brand_selected))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(p.text_brand))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.settings_tab = crate::state::SettingsTab::Usage;
+                                    this.state.provider_usage_loading = true;
+                                    let _ = this.cmd_tx.send(AppCommand::FetchProviderUsage {
+                                        profile: this.state.active_profile.clone(),
+                                        days: this.state.provider_usage_days,
+                                    });
+                                    cx.notify();
+                                }))
+                                .child("All providers →"),
+                        )
                         .child(
                             div()
                                 .id("set-acct-refresh")

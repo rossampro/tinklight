@@ -2,6 +2,7 @@ mod chat;
 mod media;
 mod ops;
 mod pages;
+mod usage;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -44,6 +45,7 @@ pub(crate) async fn dispatch_rpc_command(
     if let Some(cmd) = chat::try_dispatch(cmd, &ctx).await
         && let Some(cmd) = pages::try_dispatch(cmd, &ctx).await
         && let Some(cmd) = ops::try_dispatch(cmd, &ctx).await
+        && let Some(cmd) = usage::try_dispatch(cmd, &ctx).await
     {
         media::dispatch(cmd, &ctx).await;
     }

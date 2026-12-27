@@ -1,3 +1,4 @@
+use crate::state::ProviderUsageCard;
 use hermes_gateway::{ConnectionState as WsState, InboundServerRequest, SavedConnection};
 use hermes_protocol::{
     CommandsCatalogResult, GatewayEventEnvelope, GroupRoom, GroupRoomEvent,
@@ -565,6 +566,10 @@ pub enum AppCommand {
         user_id: String,
     },
     FetchAccountStatus,
+    FetchProviderUsage {
+        profile: String,
+        days: u32,
+    },
     // Wave 2: Skills Hub, OAuth, Server Search, Rollback Diff, Memory & Learning
     FetchSkillsHub {
         profile: String,
@@ -1176,6 +1181,11 @@ pub enum GatewayUiUpdate {
     },
     LiveVoiceSessionState {
         active: bool,
+        notice: Option<String>,
+    },
+    ProviderUsageLoaded {
+        cards: Vec<ProviderUsageCard>,
+        checked_at: String,
         notice: Option<String>,
     },
     FocusQuickEntry,

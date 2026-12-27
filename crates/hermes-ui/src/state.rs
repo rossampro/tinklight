@@ -160,18 +160,57 @@ pub enum OpsTab {
     Inbox,
     Webhooks,
     CommandCenter,
+    Usage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
     #[default]
     General,
+    Usage,
     LocalModels,
     ConfigRouting,
     EnvEndpoints,
     MemoryLearning,
     Voice,
     BackupImport,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderUsageStatus {
+    Ok,
+    RateLimited,
+    AuthExpired,
+    Unavailable,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageWindowRow {
+    pub label: String,
+    pub used_percent: Option<f32>,
+    pub reset_label: Option<String>,
+    pub detail: Option<String>,
+    pub model_scoped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderUsageCard {
+    pub provider_id: String,
+    pub display_name: String,
+    pub plan_label: Option<String>,
+    pub auth_source: Option<String>,
+    pub status: ProviderUsageStatus,
+    pub windows: Vec<UsageWindowRow>,
+    pub details: Vec<String>,
+    pub local_requests: Option<u64>,
+    pub local_sessions: Option<u64>,
+    pub local_tokens: Option<u64>,
+    pub local_cost_usd: Option<f64>,
+    pub cooldown_note: Option<String>,
+    pub error: Option<String>,
+    pub can_refresh_auth: bool,
+    pub checked_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1274,6 +1313,11 @@ pub struct AppState {
     pub cc_log_file: String,
     pub cc_log_level: String,
     pub cc_logs: Vec<String>,
+    pub provider_usage_cards: Vec<ProviderUsageCard>,
+    pub provider_usage_loading: bool,
+    pub provider_usage_notice: Option<String>,
+    pub provider_usage_days: u32,
+    pub provider_usage_checked_at: Option<String>,
     pub right_panel_by_session: HashMap<String, bool>,
     pub workspace_root: PathBuf,
     pub fs_expanded: HashSet<PathBuf>,
@@ -1530,6 +1574,11 @@ impl AppState {
             cc_log_file: "desktop".to_string(),
             cc_log_level: "ALL".to_string(),
             cc_logs: Vec::new(),
+            provider_usage_cards: Vec::new(),
+            provider_usage_loading: false,
+            provider_usage_notice: None,
+            provider_usage_days: 30,
+            provider_usage_checked_at: None,
             right_panel_by_session: HashMap::new(),
             workspace_root,
             fs_expanded: HashSet::new(),
@@ -1790,6 +1839,10 @@ impl AppState {
         self.cc_analytics = None;
         self.cc_empty_count = None;
         self.cc_logs.clear();
+        self.provider_usage_cards.clear();
+        self.provider_usage_loading = false;
+        self.provider_usage_notice = None;
+        self.provider_usage_checked_at = None;
         self.screen_status_by_profile.clear();
         self.screen_unavailable.clear();
         self.screen_thumbnails.clear();

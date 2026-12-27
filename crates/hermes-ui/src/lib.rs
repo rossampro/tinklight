@@ -17,12 +17,14 @@ pub mod shell_sidebar;
 pub mod shell_statusbar;
 pub mod shell_titlebar;
 pub mod state;
+pub mod usage_page;
 pub mod voice_page;
 
 pub use app_view::HermesAppView;
 pub use bridge::{AppCommand, GatewayUiUpdate, PendingAttachment};
 pub use state::{
     ActiveOverlay, ActivePage, AppState, AttentionLevel, CapabilitiesTab, ChatMessage,
-    ConnectionBanner, MessageRole, OverviewItemFilter, RightPaneTab, SessionKey, SessionTab,
-    SettingsTab, UiPreferences, compute_attention,
+    ConnectionBanner, MessageRole, OverviewItemFilter, ProviderUsageCard, ProviderUsageStatus,
+    RightPaneTab, SessionKey, SessionTab, SettingsTab, UiPreferences, UsageWindowRow,
+    compute_attention,
 };

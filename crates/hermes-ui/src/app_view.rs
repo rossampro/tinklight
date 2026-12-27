@@ -1774,6 +1774,16 @@ impl HermesAppView {
             GatewayUiUpdate::OpsNotice(msg) => {
                 self.state.ops_notice = Some(msg);
             }
+            GatewayUiUpdate::ProviderUsageLoaded {
+                cards,
+                checked_at,
+                notice,
+            } => {
+                self.state.provider_usage_cards = cards;
+                self.state.provider_usage_loading = false;
+                self.state.provider_usage_checked_at = Some(checked_at);
+                self.state.provider_usage_notice = notice;
+            }
             GatewayUiUpdate::VoiceStatusData {
                 voice_config,
                 live_status,
@@ -2140,6 +2150,12 @@ impl HermesAppView {
                     log_file: self.state.cc_log_file.clone(),
                 });
             }
+            crate::state::OpsTab::Usage => {
+                let _ = self.cmd_tx.send(AppCommand::FetchProviderUsage {
+                    profile,
+                    days: self.state.provider_usage_days,
+                });
+            }
         }
     }
 
@@ -2247,7 +2263,13 @@ impl HermesAppView {
                 let _ = self.cmd_tx.send(AppCommand::FetchUpdateStatus {
                     profile: self.state.active_profile.clone(),
                 });
-                if self.state.settings_tab == crate::state::SettingsTab::LocalModels {
+                if self.state.settings_tab == crate::state::SettingsTab::Usage {
+                    self.state.provider_usage_loading = true;
+                    let _ = self.cmd_tx.send(AppCommand::FetchProviderUsage {
+                        profile: self.state.active_profile.clone(),
+                        days: self.state.provider_usage_days,
+                    });
+                } else if self.state.settings_tab == crate::state::SettingsTab::LocalModels {
                     let _ = self.cmd_tx.send(AppCommand::FetchLocalModels {
                         profile: self.state.active_profile.clone(),
                     });

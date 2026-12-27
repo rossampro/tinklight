@@ -157,6 +157,7 @@ pub fn render_ops_page(
                 (OpsTab::Inbox, inbox_label),
                 (OpsTab::Webhooks, "Webhooks".to_string()),
                 (OpsTab::CommandCenter, "Command Center".to_string()),
+                (OpsTab::Usage, "Provider Usage".to_string()),
             ]
             .into_iter()
             .map(|(tab, label)| {
@@ -203,6 +204,7 @@ pub fn render_ops_page(
         OpsTab::Inbox => render_inbox_tab(view, cx),
         OpsTab::Webhooks => render_webhooks_tab(view, window, cx),
         OpsTab::CommandCenter => render_command_center_tab(view, cx),
+        OpsTab::Usage => crate::usage_page::render_provider_usage_panel(view, cx),
     };
 
     div()
@@ -1089,9 +1091,34 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Usage & Analytics"),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(TYPE_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Usage & Analytics"),
+                                )
+                                .child(
+                                    div()
+                                        .id("cc-live-quotas-btn")
+                                        .cursor_pointer()
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(to_hsla(p.surface_brand_selected))
+                                        .text_size(px(10.0))
+                                        .text_color(to_hsla(p.text_brand))
+                                        .on_click(cx.listener(|this, _, _win, cx| {
+                                            this.state.ops_tab = OpsTab::Usage;
+                                            this.state.provider_usage_loading = true;
+                                            this.fetch_active_ops_tab();
+                                            cx.notify();
+                                        }))
+                                        .child("Live quotas →"),
+                                ),
                         )
                         .child(
                             div()

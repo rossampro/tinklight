@@ -9,6 +9,8 @@ name = "tinklight"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
+dirs.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 hermes-gateway.workspace = true

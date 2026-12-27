@@ -6584,6 +6584,8 @@ dependencies = [
 name = "tinklight"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "dirs 6.0.0",
  "embed-resource",
  "gpui-ce",
  "gpui_ce_platform",

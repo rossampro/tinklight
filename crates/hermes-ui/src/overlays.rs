@@ -239,6 +239,10 @@ pub fn palette_items() -> Vec<(String, PaletteCmd)> {
             "Open Command Center".to_string(),
             PaletteCmd::OpenOpsTab(crate::state::OpsTab::CommandCenter),
         ),
+        (
+            "Open Provider Usage".to_string(),
+            PaletteCmd::OpenOpsTab(crate::state::OpsTab::Usage),
+        ),
     ];
     for &pg in crate::state::ActivePage::ALL {
         items.push((format!("Go to: {}", pg.label()), PaletteCmd::OpenPage(pg)));
