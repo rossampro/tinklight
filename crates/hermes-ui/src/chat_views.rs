@@ -653,51 +653,98 @@ fn render_message_row(
             outer.child(card)
         }
         MessageRole::Assistant => {
-            let mut body = div().flex().flex_col().gap(px(8.0)).w_full().max_w(px(780.0));
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .w_full()
+                .min_w_0()
+                .max_w(px(780.0));
 
             if show_thinking && !msg.thinking.is_empty() {
                 let think_id = SharedString::from(format!("think-toggle-{}", msg.id));
                 let mid = msg.id.clone();
                 let ve = view_entity.clone();
-                let preview = if msg.thinking_expanded {
-                    msg.thinking.clone()
+                let char_count = msg.thinking.chars().count();
+                let header_label = if msg.thinking_expanded {
+                    format!("Thinking ({char_count} chars)")
                 } else {
-                    format!("{} chars — click to expand", msg.thinking.len())
+                    format!("Thinking: {char_count} chars — click to expand")
                 };
-                body = body.child(
-                    div()
-                        .id(think_id)
-                        .cursor_pointer()
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(6.0))
-                        .bg(to_hsla(p.surface_machine))
-                        .border_l_2()
-                        .border_color(to_hsla(p.stroke_control))
-                        .text_size(px((chat_font_size - 2.0).max(10.0)))
-                        .text_color(to_hsla(p.text_tertiary))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .on_click(move |_, _, cx| {
-                            let mid = mid.clone();
-                            ve.update(cx, |v, cx| {
-                                v.state.toggle_thinking(&mid);
-                                cx.notify();
-                            });
-                        })
-                        .child(render_icon(
-                            if msg.thinking_expanded {
-                                PortalIcon::ChevronDown
-                            } else {
-                                PortalIcon::ChevronRight
-                            },
-                            10.0,
-                            p.text_quaternary,
-                        ))
-                        .child(format!("Thinking: {preview}")),
-                );
+                let think_font = (chat_font_size - 2.0).max(10.0);
+                let mut think_palette = *p;
+                think_palette.text_primary = p.text_tertiary;
+                think_palette.text_secondary = p.text_tertiary;
+
+                let mut think_card = div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_l_2()
+                    .border_color(to_hsla(p.stroke_control))
+                    .child(
+                        div()
+                            .id(think_id)
+                            .cursor_pointer()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(think_font))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .on_click(move |_, _, cx| {
+                                let mid = mid.clone();
+                                ve.update(cx, |v, cx| {
+                                    v.state.toggle_thinking(&mid);
+                                    cx.notify();
+                                });
+                            })
+                            .child(render_icon(
+                                if msg.thinking_expanded {
+                                    PortalIcon::ChevronDown
+                                } else {
+                                    PortalIcon::ChevronRight
+                                },
+                                10.0,
+                                p.text_quaternary,
+                            ))
+                            .child(div().flex_1().min_w_0().truncate().child(header_label)),
+                    );
+
+                if msg.thinking_expanded {
+                    think_card = think_card.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .pt(px(6.0))
+                            .border_t_1()
+                            .border_color(to_hsla(p.stroke_hairline))
+                            .child(render_markdown(
+                                &msg.thinking,
+                                &think_palette,
+                                think_font,
+                                &format!("{}-think", msg.id),
+                                remote_images,
+                                copied_feedback,
+                                Some(on_copy.clone()),
+                                None,
+                                None,
+                                Some((&chat_selection, &on_sel_focus)),
+                            )),
+                    );
+                }
+
+                body = body.child(think_card);
             }
 
             for (t_idx, tool) in msg.tools.iter().enumerate() {
@@ -716,6 +763,9 @@ fn render_message_row(
                 let mut card = div()
                     .id(tid)
                     .cursor_pointer()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
@@ -817,6 +867,9 @@ fn render_message_row(
                     if let Some(args) = &tool.args_preview {
                         card = card.child(
                             div()
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .font_family(FONT_MONO)
                                 .text_size(px((chat_font_size - 3.0).max(10.0)))
                                 .text_color(to_hsla(p.text_tertiary))
@@ -826,6 +879,9 @@ fn render_message_row(
                     if let Some(res) = &tool.result_text {
                         card = card.child(
                             div()
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .font_family(FONT_MONO)
                                 .text_size(px((chat_font_size - 3.0).max(10.0)))
                                 .text_color(to_hsla(p.text_secondary))
