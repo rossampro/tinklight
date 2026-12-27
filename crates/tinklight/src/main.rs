@@ -249,8 +249,18 @@ fn main() {
                     hwnd,
                     Some(HERMES_ICON_ICO),
                     hotkey_enabled,
-                    Box::new(move |_sig| {
-                        let _ = ui_tx_tray.send(GatewayUiUpdate::FocusQuickEntry);
+                    Box::new(move |sig| {
+                        let upd = match sig {
+                            hermes_host::TraySignal::NotificationClicked {
+                                profile: Some(profile),
+                                session_id: Some(session_id),
+                            } => GatewayUiUpdate::FocusSession {
+                                profile,
+                                session_id,
+                            },
+                            _ => GatewayUiUpdate::FocusQuickEntry,
+                        };
+                        let _ = ui_tx_tray.send(upd);
                     }),
                 ));
                 let _ = tray_slot.set(tray);
@@ -264,7 +274,10 @@ fn main() {
                 let win_handle = window;
                 cx.spawn(async move |cx| {
                     while let Some(update) = ui_rx.recv().await {
-                        let is_focus = matches!(update, GatewayUiUpdate::FocusQuickEntry);
+                        let is_focus = matches!(
+                            update,
+                            GatewayUiUpdate::FocusQuickEntry | GatewayUiUpdate::FocusSession { .. }
+                        );
                         cx.update_entity(&view_entity, |view, cx| {
                             view.apply_update(update, cx);
                         });

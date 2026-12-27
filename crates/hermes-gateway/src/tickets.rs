@@ -20,7 +20,116 @@ use tokio::sync::{Mutex, oneshot};
 
 const TICKET_TIMEOUT: Duration = Duration::from_secs(10);
 
-// shortcut: POSIX uses canonical Python ticket bridge (Windows uses native win32_pipe.rs); upgrade to native Unix domain socket when adding first-class macOS/Linux support.
+/// Resolve the POSIX Unix domain socket path for `gateway/control_socket.py`.
+/// Prefers the redirect pointer file `gateway.sock.path` when present and non-empty.
+pub fn posix_socket_path(home: &Path) -> PathBuf {
+    let pointer = home.join("gateway.sock.path");
+    if let Ok(raw) = std::fs::read_to_string(&pointer) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    home.join("gateway.sock")
+}
+
+#[cfg(unix)]
+async fn mint_unix_socket(
+    endpoint: &GatewayEndpoint,
+    purpose: TicketPurpose,
+    timeout: Duration,
+) -> Result<Ticket, TicketError> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixStream;
+
+    let control_home = endpoint
+        .control_home
+        .as_deref()
+        .unwrap_or(&endpoint.profile_id);
+    let sock_path = posix_socket_path(Path::new(control_home));
+    let mut params = serde_json::json!({
+        "profile_id": endpoint.profile_id,
+        "instance_id": endpoint.instance_id,
+        "purpose": purpose.as_str(),
+    });
+    if purpose == TicketPurpose::Interactive
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert("scope".to_string(), serde_json::Value::String("host".to_string()));
+    }
+    let request = serde_json::json!({
+        "protocol": 1,
+        "id": 1,
+        "verb": "session-ticket",
+        "params": params,
+    });
+    let mut line = serde_json::to_vec(&request).map_err(|e| TicketError::Failed(e.to_string()))?;
+    line.push(b'\n');
+
+    let reply_line = tokio::time::timeout(timeout, async {
+        let mut stream = UnixStream::connect(&sock_path)
+            .await
+            .map_err(|e| TicketError::Failed(format!("unix socket connect failed: {e}")))?;
+        stream
+            .write_all(&line)
+            .await
+            .map_err(|e| TicketError::Failed(format!("unix socket write failed: {e}")))?;
+        stream
+            .flush()
+            .await
+            .map_err(|e| TicketError::Failed(format!("unix socket flush failed: {e}")))?;
+        let mut reader = BufReader::new(stream);
+        let mut buf = String::new();
+        reader
+            .read_line(&mut buf)
+            .await
+            .map_err(|e| TicketError::Failed(format!("unix socket read failed: {e}")))?;
+        Ok::<String, TicketError>(buf)
+    })
+    .await
+    .map_err(|_| TicketError::Timeout)??;
+
+    let reply: serde_json::Value = serde_json::from_str(&reply_line)
+        .map_err(|_| TicketError::Failed("Invalid gateway ticket response".to_string()))?;
+    if reply.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        let err = reply
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("ticket_failed");
+        if err.contains("bootstrap binding rejected") || err == "ticket_binding_rejected" {
+            return Err(TicketError::BindingRejected(endpoint.profile_id.clone()));
+        }
+        return Err(TicketError::Failed(err.to_string()));
+    }
+    let ok = reply.get("ok").and_then(|v| v.as_bool()) == Some(true)
+        && reply.get("protocol").and_then(|v| v.as_u64()) == Some(1)
+        && reply.get("id").and_then(|v| v.as_u64()) == Some(1);
+    let result = reply.get("result");
+    let inst_ok = result
+        .and_then(|r| r.get("instance_id"))
+        .and_then(|v| v.as_str())
+        == Some(endpoint.instance_id.as_str());
+    let prof_ok = result
+        .and_then(|r| r.get("profile_id"))
+        .and_then(|v| v.as_str())
+        == Some(endpoint.profile_id.as_str());
+    let ticket = result
+        .and_then(|r| r.get("ticket"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    if !ok || !inst_ok || !prof_ok {
+        return Err(TicketError::Failed(
+            "Invalid gateway ticket response".to_string(),
+        ));
+    }
+    let Some(t) = ticket else {
+        return Err(TicketError::Failed(
+            "Invalid gateway ticket response".to_string(),
+        ));
+    };
+    Ok(Ticket::new(t.to_string()))
+}
+
 #[cfg(not(windows))]
 const TICKET_SCRIPT: &str = r#"
 import json, os, sys
@@ -396,6 +505,10 @@ impl TicketBridge {
         }
         #[cfg(not(windows))]
         {
+            #[cfg(unix)]
+            if let Ok(ticket) = mint_unix_socket(endpoint, purpose, TICKET_TIMEOUT).await {
+                return Ok(ticket);
+            }
             self.mint_via_python(endpoint, purpose).await
         }
     }
@@ -456,5 +569,27 @@ impl TicketBridge {
                 Err(TicketError::Timeout)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posix_socket_path_prefers_pointer_file_and_falls_back() {
+        let dir = std::env::temp_dir().join(format!("tinklight_sock_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        assert_eq!(posix_socket_path(&dir), dir.join("gateway.sock"));
+
+        let pointer = dir.join("gateway.sock.path");
+        std::fs::write(&pointer, "/tmp/custom-hermes.sock\n").unwrap();
+        assert_eq!(
+            posix_socket_path(&dir),
+            PathBuf::from("/tmp/custom-hermes.sock")
+        );
+
+        let _ = std::fs::remove_file(&pointer);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

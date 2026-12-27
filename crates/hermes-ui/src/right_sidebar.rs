@@ -541,7 +541,10 @@ fn render_files_tab(
             .to_string();
         let path_preview = cur_path.clone().filter(|p| {
             p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-                matches!(ext.to_ascii_lowercase().as_str(), "html" | "htm" | "svg")
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "html" | "htm" | "svg" | "pdf"
+                )
             })
         });
         let path_copy = cur_path
@@ -2017,6 +2020,60 @@ fn render_preview_tab(
                 .px(px(8.0))
                 .border_b_1()
                 .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .id("preview-back")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, _cx| {
+                            if let Some(wv) = &this.webview {
+                                wv.go_back();
+                            }
+                        }))
+                        .child("←"),
+                )
+                .child(
+                    div()
+                        .id("preview-fwd")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, _cx| {
+                            if let Some(wv) = &this.webview {
+                                wv.go_forward();
+                            }
+                        }))
+                        .child("→"),
+                )
+                .child(
+                    div()
+                        .id("preview-reload")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, _cx| {
+                            if let Some(wv) = &this.webview {
+                                wv.reload();
+                            }
+                        }))
+                        .child("↻"),
+                )
                 .child(
                     div()
                         .id("preview-url-box")

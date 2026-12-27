@@ -27,6 +27,99 @@ use crate::state::{
     ActiveOverlay, ActivePage, AppState, ChatMessage, ConnectionBanner, RightPaneTab, SessionKey,
 };
 
+fn preview_file_watch_sig(target: &std::path::Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut max_mtime: u64 = 0;
+    let mut count: usize = 0;
+    let check = |p: &std::path::Path, acc: &mut u64| {
+        if let Ok(meta) = std::fs::metadata(p)
+            && let Ok(mod_t) = meta.modified()
+            && let Ok(dur) = mod_t.duration_since(std::time::UNIX_EPOCH)
+        {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            p.hash(&mut h);
+            dur.as_nanos().hash(&mut h);
+            meta.len().hash(&mut h);
+            *acc ^= h.finish();
+        }
+    };
+    check(target, &mut max_mtime);
+    if let Some(dir) = target.parent()
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            if count >= 32 {
+                break;
+            }
+            let p = entry.path();
+            if p.is_file()
+                && p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "html" | "htm" | "css" | "js" | "mjs" | "svg" | "json"
+                    )
+                })
+            {
+                check(&p, &mut max_mtime);
+                count += 1;
+            }
+        }
+    }
+    max_mtime
+}
+
+pub fn format_notification_preview(
+    thread_name: &str,
+    response_text: Option<&str>,
+) -> (String, String) {
+    let clean_name = {
+        let t = thread_name.trim();
+        if t.is_empty() { "Chat" } else { t }
+    };
+    let raw_title = format!("Response in {clean_name}");
+    let title = if raw_title.chars().count() > 60 {
+        let mut s: String = raw_title.chars().take(59).collect();
+        s.push('…');
+        s
+    } else {
+        raw_title
+    };
+
+    let mut in_fence = false;
+    let mut parts = Vec::new();
+    for raw_line in response_text.unwrap_or("").lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() {
+            continue;
+        }
+        parts.push(
+            trimmed
+                .trim_start_matches(['#', '>', '-', '*', ' '])
+                .replace("**", "")
+                .replace('`', ""),
+        );
+    }
+    let cleaned_body = parts.join(" ");
+    let collapsed = cleaned_body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body = if collapsed.is_empty() {
+        "Response ready.".to_string()
+    } else if collapsed.chars().count() > 180 {
+        let mut s: String = collapsed.chars().take(179).collect();
+        s.push('…');
+        s
+    } else {
+        collapsed
+    };
+    (title, body)
+}
+
 fn preview_label_for_url(url: &str) -> String {
     let trimmed = url.trim();
     let without_scheme = trimmed
@@ -153,6 +246,8 @@ pub struct HermesAppView {
     last_preview_bounds: Option<(f64, f64, f64, f64)>,
     last_video_bounds: Option<(f64, f64, f64, f64)>,
     last_auto_usage_refresh: Option<std::time::Instant>,
+    preview_watch_running: bool,
+    preview_watched_sig: Option<(std::path::PathBuf, u64)>,
     local_jobs_polling: bool,
     pty_polling: bool,
     screen_polling: bool,
@@ -858,6 +953,8 @@ impl HermesAppView {
             last_preview_bounds: None,
             last_video_bounds: None,
             last_auto_usage_refresh: None,
+            preview_watch_running: false,
+            preview_watched_sig: None,
             local_jobs_polling: false,
             pty_polling: false,
             screen_polling: false,
@@ -879,6 +976,139 @@ impl HermesAppView {
         .detach();
         cx.observe_window_activation(window, |this, win, cx| {
             this.sync_preview_webview(win, cx);
+        })
+        .detach();
+    }
+
+    pub fn resolve_session_display_name(&self, session_id: Option<&str>) -> String {
+        let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) else {
+            return self.state.active_profile.clone();
+        };
+        if let Some(tab) = self.state.tabs.iter().find(|t| t.key.session_id == sid) {
+            let t = tab.title.trim();
+            if !t.is_empty() && t != "New chat" {
+                return t.to_string();
+            }
+        }
+        if let Some((_, tr)) = self
+            .state
+            .transcripts
+            .iter()
+            .find(|(k, _)| k.session_id == sid)
+            && let Some(title) = tr.title.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            return title.to_string();
+        }
+        if let Some(row) = self
+            .state
+            .sessions_by_profile
+            .values()
+            .flatten()
+            .find(|r| r.id == sid)
+            && let Some(title) = row.title.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            return title.to_string();
+        }
+        "Chat".to_string()
+    }
+
+    fn check_quota_threshold_alerts(&mut self, cards: &[crate::state::ProviderUsageCard]) {
+        for card in cards {
+            for win in &card.windows {
+                if win.model_scoped {
+                    continue;
+                }
+                let Some(pct) = win.used_percent else {
+                    continue;
+                };
+                for threshold in [85u32, 95u32] {
+                    let key = format!("{}:{}:{}", card.provider_id, win.label, threshold);
+                    if pct >= threshold as f32 {
+                        if self.state.notified_quota_thresholds.insert(key) {
+                            let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
+                                title: format!("{} quota at {pct:.0}%", card.display_name),
+                                body: format!("{} window reached {threshold}% usage.", win.label),
+                                profile: None,
+                                session_id: None,
+                            });
+                        }
+                    } else if pct < (threshold as f32 - 5.0) {
+                        self.state.notified_quota_thresholds.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn ensure_preview_watcher(&mut self, cx: &mut Context<Self>) {
+        let Some(local_path) = self.state.preview_local_path.clone() else {
+            self.preview_watched_sig = None;
+            return;
+        };
+        let is_showing = self.state.right_open
+            && self.state.right_tab == RightPaneTab::Preview
+            && self.state.active_page == ActivePage::Chat;
+        if !is_showing {
+            return;
+        }
+        if self.preview_watched_sig.as_ref().map(|(p, _)| p) != Some(&local_path) {
+            self.preview_watched_sig = None;
+        }
+        if self.preview_watch_running {
+            return;
+        }
+        self.preview_watch_running = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(900))
+                    .await;
+                let watch_target = this
+                    .update(cx, |view, _cx| {
+                        let active = view.state.right_open
+                            && view.state.right_tab == RightPaneTab::Preview
+                            && view.state.active_page == ActivePage::Chat;
+                        if active {
+                            view.state.preview_local_path.clone()
+                        } else {
+                            view.preview_watch_running = false;
+                            None
+                        }
+                    })
+                    .unwrap_or(None);
+                let Some(path) = watch_target else {
+                    break;
+                };
+                let bg_path = path.clone();
+                let sig = cx
+                    .background_executor()
+                    .spawn(async move { preview_file_watch_sig(&bg_path) })
+                    .await;
+                let keep = this
+                    .update(cx, |view, _cx| {
+                        if view.state.preview_local_path.as_ref() != Some(&path) {
+                            return true;
+                        }
+                        match view.preview_watched_sig.clone() {
+                            Some((ref prev_p, prev_sig)) if prev_p == &path => {
+                                if sig != prev_sig && sig != 0 {
+                                    view.preview_watched_sig = Some((path.clone(), sig));
+                                    if let Some(wv) = &view.webview {
+                                        wv.reload();
+                                    }
+                                }
+                            }
+                            _ => {
+                                view.preview_watched_sig = Some((path.clone(), sig));
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
         })
         .detach();
     }
@@ -1569,22 +1799,36 @@ impl HermesAppView {
                     GatewayEvent::ApprovalRequest { .. } | GatewayEvent::ClarifyRequest { .. }
                         if self.state.prefs.notifications_enabled =>
                     {
+                        let prof = env
+                            .session_id
+                            .as_deref()
+                            .and_then(|sid| {
+                                self.state
+                                    .tabs
+                                    .iter()
+                                    .find(|t| t.key.session_id == sid)
+                                    .map(|t| t.key.profile.clone())
+                            })
+                            .unwrap_or_else(|| self.state.active_profile.clone());
+                        let thread_name = self.resolve_session_display_name(env.session_id.as_deref());
+                        let title = format!("Input needed in {thread_name}");
                         let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
-                            title: "Hermes needs input".to_string(),
-                            body: format!(
-                                "Action requested in {}",
-                                env.session_id
-                                    .as_deref()
-                                    .unwrap_or(&self.state.active_profile)
-                            ),
+                            title: title.chars().take(60).collect(),
+                            body: "Action or reply requested.".to_string(),
+                            profile: Some(prof),
+                            session_id: env.session_id.clone(),
                         });
                     }
                     _ => {}
                 }
                 let completed = matches!(env.event, GatewayEvent::MessageComplete { .. });
+                let completed_text = match &env.event {
+                    GatewayEvent::MessageComplete { text, .. } => text.clone(),
+                    _ => None,
+                };
                 let is_active_event = env.session_id.is_some()
                     && env.session_id.as_deref() == self.state.active_session_id();
-                if completed {
+                let completed_profile = if completed {
                     let prof = env
                         .session_id
                         .as_deref()
@@ -1596,7 +1840,9 @@ impl HermesAppView {
                                 .map(|t| t.key.profile.clone())
                         })
                         .unwrap_or_else(|| self.state.active_profile.clone());
-                    let _ = self.cmd_tx.send(AppCommand::RefreshSessions { profile: prof });
+                    let _ = self.cmd_tx.send(AppCommand::RefreshSessions {
+                        profile: prof.clone(),
+                    });
                     if !self.state.provider_usage_loading
                         && self
                             .last_auto_usage_refresh
@@ -1608,17 +1854,40 @@ impl HermesAppView {
                             days: self.state.provider_usage_days,
                         });
                     }
-                }
+                    Some(prof)
+                } else {
+                    None
+                };
                 if self.state.prefs.notifications_enabled && completed {
                     let is_active_foreground = hermes_host::is_window_foreground(self.main_hwnd)
                         && is_active_event;
                     if !is_active_foreground {
+                        let thread_name =
+                            self.resolve_session_display_name(env.session_id.as_deref());
+                        let preview_src = completed_text.as_deref().or_else(|| {
+                            let sid = env.session_id.as_deref()?;
+                            let prof = completed_profile
+                                .as_deref()
+                                .unwrap_or(&self.state.active_profile);
+                            let key = SessionKey::new(
+                                self.state.connection_id.clone(),
+                                prof,
+                                sid,
+                            );
+                            self.state.transcripts.get(&key).and_then(|tr| {
+                                tr.messages
+                                    .iter()
+                                    .rev()
+                                    .find(|m| m.role == crate::state::MessageRole::Assistant)
+                                    .map(|m| m.text.as_str())
+                            })
+                        });
+                        let (title, body) = format_notification_preview(&thread_name, preview_src);
                         let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
-                            title: "Hermes finished".to_string(),
-                            body: format!(
-                                "Response ready in {}",
-                                env.session_id.as_deref().unwrap_or(&self.state.active_profile)
-                            ),
+                            title,
+                            body,
+                            profile: completed_profile,
+                            session_id: env.session_id.clone(),
                         });
                     }
                 }
@@ -1642,12 +1911,25 @@ impl HermesAppView {
             GatewayUiUpdate::ServerRequest(req) => {
                 if let Some(interactive) = self.try_handle_desktop_bridge_request(req) {
                     if self.state.prefs.notifications_enabled {
+                        let req_sid = interactive.kind.session_id().map(ToString::to_string);
+                        let thread_name =
+                            self.resolve_session_display_name(req_sid.as_deref());
+                        let prof = req_sid
+                            .as_deref()
+                            .and_then(|sid| {
+                                self.state
+                                    .tabs
+                                    .iter()
+                                    .find(|t| t.key.session_id == sid)
+                                    .map(|t| t.key.profile.clone())
+                            })
+                            .unwrap_or_else(|| self.state.active_profile.clone());
+                        let title = format!("Input needed in {thread_name}");
                         let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
-                            title: "Hermes needs input".to_string(),
-                            body: format!(
-                                "Approval or input requested ({}) in {}",
-                                interactive.method, self.state.active_profile
-                            ),
+                            title: title.chars().take(60).collect(),
+                            body: format!("Action requested ({})", interactive.method),
+                            profile: Some(prof),
+                            session_id: req_sid,
                         });
                     }
                     self.state.push_server_request(interactive);
@@ -1656,6 +1938,24 @@ impl HermesAppView {
             GatewayUiUpdate::FocusQuickEntry => {
                 self.state.active_page = ActivePage::Chat;
                 self.state.overlay = ActiveOverlay::None;
+            }
+            GatewayUiUpdate::FocusSession {
+                profile,
+                session_id,
+            } => {
+                self.state.active_page = ActivePage::Chat;
+                self.state.overlay = ActiveOverlay::None;
+                if let Some(idx) = self
+                    .state
+                    .tabs
+                    .iter()
+                    .position(|t| t.key.session_id == session_id && t.key.profile == profile)
+                {
+                    self.select_tab(idx, cx);
+                } else {
+                    self.resume_session(&profile, &session_id, cx);
+                }
+                self.sync_transcript_list_len();
             }
             GatewayUiUpdate::CronData(v) => {
                 self.state.cron_pending_ids.clear();
@@ -1879,12 +2179,22 @@ impl HermesAppView {
                 notice,
                 done,
             } => {
+                if done && self.state.prefs.notifications_enabled {
+                    self.check_quota_threshold_alerts(&cards);
+                }
                 self.state.provider_usage_cards = cards;
                 self.state.provider_usage_loading = !done;
                 self.state.provider_usage_checked_at = Some(checked_at);
                 if done || notice.is_some() {
                     self.state.provider_usage_notice = notice;
                 }
+            }
+            GatewayUiUpdate::ProviderUsageNotice(msg) => {
+                self.state.provider_usage_notice = Some(msg);
+                let _ = self.cmd_tx.send(AppCommand::FetchProviderUsage {
+                    profile: self.state.active_profile.clone(),
+                    days: self.state.provider_usage_days,
+                });
             }
             GatewayUiUpdate::VoiceStatusData {
                 voice_config,
@@ -2986,6 +3296,7 @@ impl HermesAppView {
             let x = (f32::from(vp.width) - pane_w).max(0.0) as f64;
             let h = (f32::from(vp.height) - top_y as f32 - STATUSBAR_HEIGHT).max(120.0) as f64;
             self.last_preview_bounds = Some((x, top_y, pane_w as f64, h));
+            self.ensure_preview_watcher(cx);
 
             if let Some(wv) = &self.webview {
                 wv.set_bounds(x, top_y, pane_w as f64, h);
@@ -3316,9 +3627,17 @@ impl HermesAppView {
             }
         };
         let reg = if let Some(ref p) = local_path {
-            srv.register_local_video(p)
+            if hermes_host::is_audio_ext(&p.to_string_lossy()) {
+                srv.register_local_audio(p)
+            } else {
+                srv.register_local_video(p)
+            }
         } else if let Some(ref u) = remote_url {
-            srv.register_remote_video(u)
+            if hermes_host::is_audio_ext(u) {
+                srv.register_remote_audio(u)
+            } else {
+                srv.register_remote_video(u)
+            }
         } else {
             return;
         };
@@ -5185,6 +5504,27 @@ impl Render for HermesAppView {
             .bg(bg)
             .text_color(fg)
             .font_family(FONT_BODY)
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _win, cx| {
+                let mut added = false;
+                for p in paths.paths() {
+                    if p.is_file() {
+                        let s = p.display().to_string();
+                        let dup = this.state.attached_files.iter().any(|a| {
+                            matches!(a, crate::bridge::PendingAttachment::FilePath(existing) if *existing == s)
+                        });
+                        if !dup {
+                            this.state
+                                .attached_files
+                                .push(crate::bridge::PendingAttachment::FilePath(s));
+                            added = true;
+                        }
+                    }
+                }
+                if added {
+                    this.state.active_page = ActivePage::Chat;
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|this, ev, win, cx| this.on_global_key_down(ev, win, cx)))
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -5446,5 +5786,26 @@ mod tests {
             Some(SlashMutationRoute::Reasoning("none".into()))
         );
         assert_eq!(parse_slash_mutation_route("/help"), None);
+    }
+
+    #[test]
+    fn format_notification_preview_strips_markdown_and_truncates() {
+        let (title, body) = format_notification_preview(
+            "Build Fix",
+            Some("## Done\n- Updated **config** with `foo`\n```rust\nfn x(){}\n```\nAll tests pass."),
+        );
+        assert_eq!(title, "Response in Build Fix");
+        assert!(body.contains("Done Updated config with foo All tests pass."));
+        assert!(!body.contains("```"));
+        assert!(!body.contains("**"));
+
+        let long = "x".repeat(300);
+        let (_, long_body) = format_notification_preview("", Some(&long));
+        assert!(long_body.chars().count() <= 180);
+        assert!(long_body.ends_with('…'));
+
+        let (empty_title, empty_body) = format_notification_preview("Chat", None);
+        assert_eq!(empty_title, "Response in Chat");
+        assert_eq!(empty_body, "Response ready.");
     }
 }

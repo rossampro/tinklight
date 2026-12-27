@@ -239,6 +239,11 @@ fn render_usage_card(
             ProviderUsageStatus::AuthExpired | ProviderUsageStatus::Error
         );
     let prov_for_refresh = card.provider_id.clone();
+    let banked_resets = if card.provider_id == "openai-codex" {
+        card.banked_resets.unwrap_or(0)
+    } else {
+        0
+    };
 
     let mut el = div()
         .flex()
@@ -322,6 +327,32 @@ fn render_usage_card(
                                     .text_size(px(10.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .child(format!("Cached {ts}")),
+                            )
+                        })
+                        .when(banked_resets > 0, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("usage-redeem-reset-{idx}")))
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_brand_selected))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_brand))
+                                    .text_size(px(11.0))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.state.provider_usage_notice =
+                                            Some("Checking banked reset eligibility…".to_string());
+                                        let _ = this.cmd_tx.send(AppCommand::RedeemCodexReset {
+                                            profile: this.state.active_profile.clone(),
+                                            force: false,
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(format!("Redeem reset ({banked_resets})")),
                             )
                         })
                         .when(show_refresh_auth, |d| {

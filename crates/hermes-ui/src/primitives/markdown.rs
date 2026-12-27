@@ -1020,6 +1020,105 @@ pub fn render_image_card(
         .into_any_element()
 }
 
+/// Render an inline audio attachment card that launches the in-app HTML5 audio player modal.
+pub fn render_audio_card(
+    label: String,
+    local_path: Option<PathBuf>,
+    remote_url: Option<String>,
+    palette: &PortalPalette,
+    id: String,
+    on_play: Option<VideoClickCallback>,
+) -> AnyElement {
+    let hover = to_hsla(palette.surface_hover);
+    let play_lbl = label.clone();
+    let play_local = local_path.clone();
+    let play_remote = remote_url.clone();
+    let open_local = local_path.clone();
+    let open_remote = remote_url.clone();
+    let has_external = local_path.is_some() || remote_url.is_some();
+
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .max_w(px(440.0))
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(px(8.0))
+        .bg(to_hsla(palette.surface_machine))
+        .border_1()
+        .border_color(to_hsla(palette.stroke_hairline))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-play")))
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded_full()
+                        .bg(to_hsla(palette.surface_brand))
+                        .text_size(px(12.0))
+                        .text_color(to_hsla(palette.text_on_brand))
+                        .when_some(on_play, |d, cb| {
+                            d.on_click(move |_, win, cx| {
+                                cb(
+                                    play_lbl.clone(),
+                                    play_local.clone(),
+                                    play_remote.clone(),
+                                    win,
+                                    cx,
+                                );
+                            })
+                        })
+                        .child("▶"),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(palette.text_primary))
+                        .truncate()
+                        .child(format!("♪ {label}")),
+                ),
+        )
+        .when(has_external, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("{id}-open")))
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(TYPE_META))
+                    .text_color(to_hsla(palette.text_brand))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(move |_, _, _| {
+                        if let Some(ref path) = open_local {
+                            let _ = hermes_host::open_local_file(path);
+                        } else if let Some(ref url) = open_remote {
+                            let _ = hermes_host::open_external_url(url);
+                        }
+                    })
+                    .child("Open"),
+            )
+        })
+        .into_any_element()
+}
+
 /// Render an inline video attachment card that launches the in-app WebView2 player modal.
 pub fn render_video_card(
     label: String,
@@ -1559,6 +1658,15 @@ pub fn render_markdown(
                         None,
                         palette,
                         format!("md-vid-file-{msg_id}-{idx}"),
+                        on_video.clone(),
+                    )
+                } else if exists && hermes_host::is_audio_ext(&path.to_string_lossy()) {
+                    render_audio_card(
+                        label,
+                        Some(path),
+                        None,
+                        palette,
+                        format!("md-aud-file-{msg_id}-{idx}"),
                         on_video.clone(),
                     )
                 } else {

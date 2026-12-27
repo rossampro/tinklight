@@ -210,6 +210,7 @@ pub struct ProviderUsageCard {
     pub cooldown_note: Option<String>,
     pub error: Option<String>,
     pub can_refresh_auth: bool,
+    pub banked_resets: Option<u32>,
     pub checked_at: Option<String>,
 }
 
@@ -1330,6 +1331,7 @@ pub struct AppState {
     pub provider_usage_notice: Option<String>,
     pub provider_usage_days: u32,
     pub provider_usage_checked_at: Option<String>,
+    pub notified_quota_thresholds: HashSet<String>,
     pub right_panel_by_session: HashMap<String, bool>,
     pub workspace_root: PathBuf,
     pub fs_expanded: HashSet<PathBuf>,
@@ -1596,6 +1598,7 @@ impl AppState {
             provider_usage_notice: None,
             provider_usage_days: 30,
             provider_usage_checked_at: None,
+            notified_quota_thresholds: HashSet::new(),
             right_panel_by_session: HashMap::new(),
             workspace_root,
             fs_expanded: HashSet::new(),
@@ -1865,6 +1868,7 @@ impl AppState {
         self.provider_usage_loading = false;
         self.provider_usage_notice = None;
         self.provider_usage_checked_at = None;
+        self.notified_quota_thresholds.clear();
         self.preview_local_path = None;
         self.preview_label = None;
         self.preview_tabs.clear();

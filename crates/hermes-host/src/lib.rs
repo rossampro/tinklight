@@ -30,8 +30,9 @@ pub use git::{
     parse_porcelain_status, parse_worktrees,
 };
 pub use media_server::{
-    LocalMediaServer, ResolvedPreviewTarget, is_video_ext, parse_byte_range, preview_mime_for_ext,
-    resolve_preview_target, video_mime_for_ext,
+    LocalMediaServer, ResolvedPreviewTarget, audio_mime_for_ext, is_audio_ext, is_pdf_ext,
+    is_video_ext, parse_byte_range, preview_mime_for_ext, resolve_preview_target,
+    video_mime_for_ext,
 };
 pub use paths::{
     connections_path, desktop_state_dir, migrate_legacy_state, display_hermes_home, hermes_home, hermes_root,

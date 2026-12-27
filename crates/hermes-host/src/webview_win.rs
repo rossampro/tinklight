@@ -501,6 +501,18 @@ impl EmbeddedWebView {
         }
     }
 
+    pub fn go_back(&self) {
+        if let Some(wv) = &self.webview {
+            let _ = wv.evaluate_script("window.history.back()");
+        }
+    }
+
+    pub fn go_forward(&self) {
+        if let Some(wv) = &self.webview {
+            let _ = wv.evaluate_script("window.history.forward()");
+        }
+    }
+
     pub fn evaluate_script_with_callback(
         &self,
         js: &str,
@@ -551,6 +563,8 @@ impl EmbeddedWebView {
         Ok(())
     }
     pub fn reload(&self) {}
+    pub fn go_back(&self) {}
+    pub fn go_forward(&self) {}
     pub fn evaluate_script_with_callback(
         &self,
         _js: &str,

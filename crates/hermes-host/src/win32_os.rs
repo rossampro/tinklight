@@ -1,10 +1,14 @@
 //! Native Windows 11 app icon, window raise/focus, system tray,
 //! balloon/toast notifications, and global quick-entry hotkey (`Alt+Shift+H`).
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TraySignal {
     Activate,
     QuickEntry,
+    NotificationClicked {
+        profile: Option<String>,
+        session_id: Option<String>,
+    },
 }
 
 /// Select the best-matching image entry from a Windows `.ico` file buffer.
@@ -67,7 +71,7 @@ pub fn pick_ico_entry(ico: &[u8], preferred_size: u8) -> Option<&[u8]> {
 #[allow(clippy::upper_case_acronyms)]
 mod imp {
     use std::cell::Cell;
-    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex, mpsc};
     use std::thread::{self, JoinHandle};
 
     use super::{TraySignal, pick_ico_entry};
@@ -87,6 +91,7 @@ mod imp {
     const WM_HOTKEY: u32 = 0x0312;
     const WM_LBUTTONUP: isize = 0x0202;
     const WM_LBUTTONDBLCLK: isize = 0x0203;
+    const NIN_BALLOONUSERCLICK: isize = 0x0405;
     const WM_APP: u32 = 0x8000;
     const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 
@@ -287,8 +292,11 @@ mod imp {
         unsafe { GetForegroundWindow() == hwnd }
     }
 
+    type NotificationTargetSlot = Arc<Mutex<Option<(String, String)>>>;
+
     struct TrayThreadState {
         main_hwnd: HWND,
+        last_notification_target: NotificationTargetSlot,
         on_signal: Box<dyn Fn(TraySignal) + Send + 'static>,
     }
 
@@ -308,7 +316,25 @@ mod imp {
         }
         match msg {
             WM_TRAY_CALLBACK => {
-                if (l_param == WM_LBUTTONUP || l_param == WM_LBUTTONDBLCLK) && !ptr.is_null() {
+                if l_param == NIN_BALLOONUSERCLICK && !ptr.is_null() {
+                    let st = unsafe { &*ptr };
+                    raise_window(st.main_hwnd);
+                    let target = st
+                        .last_notification_target
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone());
+                    let (profile, session_id) = match target {
+                        Some((p, s)) => (Some(p), Some(s)),
+                        None => (None, None),
+                    };
+                    (st.on_signal)(TraySignal::NotificationClicked {
+                        profile,
+                        session_id,
+                    });
+                } else if (l_param == WM_LBUTTONUP || l_param == WM_LBUTTONDBLCLK)
+                    && !ptr.is_null()
+                {
                     let st = unsafe { &*ptr };
                     raise_window(st.main_hwnd);
                     (st.on_signal)(TraySignal::Activate);
@@ -339,6 +365,7 @@ mod imp {
 
     pub struct Win32TrayHost {
         tray_hwnd: HWND,
+        last_notification_target: NotificationTargetSlot,
         thread: Option<JoinHandle<()>>,
     }
 
@@ -349,6 +376,8 @@ mod imp {
             enable_hotkey: bool,
             on_signal: Box<dyn Fn(TraySignal) + Send + 'static>,
         ) -> Self {
+            let last_notification_target: NotificationTargetSlot = Arc::new(Mutex::new(None));
+            let target_thread = last_notification_target.clone();
             let (ready_tx, ready_rx) = mpsc::channel::<HWND>();
             let handle = thread::Builder::new()
                 .name("hermes-win32-tray".to_string())
@@ -375,6 +404,7 @@ mod imp {
                     }
                     let state_ptr = Box::into_raw(Box::new(TrayThreadState {
                         main_hwnd,
+                        last_notification_target: target_thread,
                         on_signal,
                     }));
                     ACTIVE_TRAY_STATE.with(|c| c.set(state_ptr));
@@ -464,11 +494,30 @@ mod imp {
             let tray_hwnd = ready_rx.recv().unwrap_or(0);
             Self {
                 tray_hwnd,
+                last_notification_target,
                 thread: handle,
             }
         }
 
         pub fn notify(&self, title: &str, body: &str) {
+            self.notify_for_session(title, body, None, None);
+        }
+
+        pub fn notify_for_session(
+            &self,
+            title: &str,
+            body: &str,
+            profile: Option<&str>,
+            session_id: Option<&str>,
+        ) {
+            if let Ok(mut slot) = self.last_notification_target.lock() {
+                *slot = match (profile, session_id) {
+                    (Some(p), Some(s)) if !s.trim().is_empty() => {
+                        Some((p.to_string(), s.to_string()))
+                    }
+                    _ => None,
+                };
+            }
             if self.tray_hwnd == 0 {
                 return;
             }
@@ -524,6 +573,15 @@ mod imp {
         }
 
         pub fn notify(&self, _title: &str, _body: &str) {}
+
+        pub fn notify_for_session(
+            &self,
+            _title: &str,
+            _body: &str,
+            _profile: Option<&str>,
+            _session_id: Option<&str>,
+        ) {
+        }
     }
 }
 

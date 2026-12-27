@@ -570,6 +570,10 @@ pub enum AppCommand {
         profile: String,
         days: u32,
     },
+    RedeemCodexReset {
+        profile: String,
+        force: bool,
+    },
     // Wave 2: Skills Hub, OAuth, Server Search, Rollback Diff, Memory & Learning
     FetchSkillsHub {
         profile: String,
@@ -825,6 +829,8 @@ pub enum AppCommand {
     NotifyDesktop {
         title: String,
         body: String,
+        profile: Option<String>,
+        session_id: Option<String>,
     },
     PopOutSession {
         profile: String,
@@ -1189,5 +1195,10 @@ pub enum GatewayUiUpdate {
         notice: Option<String>,
         done: bool,
     },
+    ProviderUsageNotice(String),
     FocusQuickEntry,
+    FocusSession {
+        profile: String,
+        session_id: String,
+    },
 }

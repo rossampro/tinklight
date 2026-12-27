@@ -16,9 +16,19 @@ pub(super) async fn dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) {
     let ui_tx = ctx.ui_tx;
     let tray_slot = ctx.tray_slot;
     match cmd {
-            AppCommand::NotifyDesktop { title, body } => {
+            AppCommand::NotifyDesktop {
+                title,
+                body,
+                profile,
+                session_id,
+            } => {
                 if let Some(tray) = tray_slot.get() {
-                    tray.notify(&title, &body);
+                    tray.notify_for_session(
+                        &title,
+                        &body,
+                        profile.as_deref(),
+                        session_id.as_deref(),
+                    );
                 }
             }
             AppCommand::PopOutSession {

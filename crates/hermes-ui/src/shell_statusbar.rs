@@ -313,6 +313,18 @@ pub fn render_status_bar(
                             .bg(to_hsla(p.surface_keycap))
                             .text_color(to_hsla(p.text_secondary))
                             .hover(move |s| s.bg(hover))
+                            .on_mouse_down(
+                                gpui::MouseButton::Right,
+                                cx.listener(|this, _, _win, cx| {
+                                    cx.stop_propagation();
+                                    this.state.provider_usage_loading = true;
+                                    let _ = this.cmd_tx.send(AppCommand::FetchProviderUsage {
+                                        profile: this.state.active_profile.clone(),
+                                        days: this.state.provider_usage_days,
+                                    });
+                                    cx.notify();
+                                }),
+                            )
                             .on_click(cx.listener(|this, _, win, cx| {
                                 this.state.settings_tab = SettingsTab::Usage;
                                 this.state.provider_usage_loading = true;
@@ -433,6 +445,7 @@ mod tests {
             cooldown_note: None,
             error: None,
             can_refresh_auth: false,
+            banked_resets: None,
             checked_at: None,
         }
     }

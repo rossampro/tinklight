@@ -10,7 +10,51 @@ use std::thread;
 use crate::external::validate_external_url;
 
 const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mov", "m4v", "ogv", "mkv"];
+const AUDIO_EXTS: &[&str] = &["mp3", "wav", "ogg", "m4a", "flac", "aac", "opus"];
 const CHUNK_BYTES: usize = 64 * 1024;
+
+/// Returns true if the given path or URL points to a common audio extension.
+pub fn is_audio_ext(path_or_url: &str) -> bool {
+    let stripped = path_or_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path_or_url)
+        .trim();
+    Path::new(stripped)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| AUDIO_EXTS.iter().any(|v| v.eq_ignore_ascii_case(ext)))
+}
+
+/// Returns true if the given path or URL points to a `.pdf` file.
+pub fn is_pdf_ext(path_or_url: &str) -> bool {
+    let stripped = path_or_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path_or_url)
+        .trim();
+    Path::new(stripped)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+/// Map an audio file path extension to a MIME type for HTTP streaming.
+pub fn audio_mime_for_ext(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "opus" => "audio/ogg",
+        "m4a" | "aac" => "audio/mp4",
+        "flac" => "audio/flac",
+        _ => "application/octet-stream",
+    }
+}
 
 /// Returns true if the given path or URL points to a common video extension.
 pub fn is_video_ext(path_or_url: &str) -> bool {
@@ -38,6 +82,11 @@ pub fn video_mime_for_ext(path: &Path) -> &'static str {
         "mov" => "video/quicktime",
         "ogv" => "video/ogg",
         "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "opus" => "audio/ogg",
+        "m4a" | "aac" => "audio/mp4",
+        "flac" => "audio/flac",
         _ => "application/octet-stream",
     }
 }
@@ -106,6 +155,11 @@ pub fn preview_mime_for_ext(path: &Path) -> &'static str {
         "mov" => "video/quicktime",
         "ogv" => "video/ogg",
         "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "opus" => "audio/ogg",
+        "m4a" | "aac" => "audio/mp4",
+        "flac" => "audio/flac",
         _ => "application/octet-stream",
     }
 }
@@ -377,6 +431,32 @@ impl LocalMediaServer {
         Ok(format!("http://127.0.0.1:{}/player/{token}", self.port))
     }
 
+    /// Register a local audio file and return its loopback player URL (`http://127.0.0.1:<port>/audio/<token>`).
+    pub fn register_local_audio(&self, path: &Path) -> Result<String, String> {
+        if !path.is_file() {
+            return Err(format!("Audio file not found: {}", path.display()));
+        }
+        let path_str = path.to_string_lossy();
+        if !is_audio_ext(&path_str) {
+            return Err(format!("Unsupported audio file type: {}", path.display()));
+        }
+        let token = self.next_token();
+        if let Ok(mut map) = self.entries.lock() {
+            map.insert(token.clone(), MediaEntry::LocalFile(path.to_path_buf()));
+        }
+        Ok(format!("http://127.0.0.1:{}/audio/{token}", self.port))
+    }
+
+    /// Validate and register a remote `http(s)://` audio URL and return its loopback player URL.
+    pub fn register_remote_audio(&self, url: &str) -> Result<String, String> {
+        let parsed = validate_external_url(url).map_err(|e| e.to_string())?;
+        let token = self.next_token();
+        if let Ok(mut map) = self.entries.lock() {
+            map.insert(token.clone(), MediaEntry::RemoteUrl(parsed.to_string()));
+        }
+        Ok(format!("http://127.0.0.1:{}/audio/{token}", self.port))
+    }
+
     /// Register a local preview file (HTML, SVG, etc.) jailed to its parent directory so sibling
     /// relative assets (`.css`, `.js`, images) load safely over loopback HTTP without `file://`.
     pub fn register_local_preview_file(&self, path: &Path) -> Result<String, String> {
@@ -455,6 +535,34 @@ fn build_player_html(src: &str) -> String {
     )
 }
 
+fn build_audio_html(src: &str) -> String {
+    let escaped = escape_html_attr(src);
+    format!(
+        r#"<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body {{
+    margin: 0; padding: 24px; width: 100%; height: 100%; box-sizing: border-box;
+    background: #0d0d1c; color: #f2f2f2; font-family: system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+  }}
+  .badge {{
+    font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: #8585ff; font-weight: 600;
+  }}
+  audio {{ width: min(560px, 90vw); }}
+</style>
+</head>
+<body>
+  <div class="badge">Audio Playback</div>
+  <audio controls autoplay src="{escaped}"></audio>
+</body>
+</html>"#
+    )
+}
+
 fn write_simple_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8], head_only: bool) {
     let header = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
@@ -522,6 +630,31 @@ fn handle_connection(stream: TcpStream, entries: &Arc<Mutex<HashMap<String, Medi
             }
         };
         let html = build_player_html(&src);
+        write_simple_response(
+            &mut writer,
+            "200 OK",
+            "text/html; charset=utf-8",
+            html.as_bytes(),
+            head_only,
+        );
+        return;
+    }
+
+    if let Some(token) = path.strip_prefix("/audio/") {
+        let entry = entries.lock().ok().and_then(|m| m.get(token).cloned());
+        let Some(entry) = entry else {
+            write_simple_response(&mut writer, "404 Not Found", "text/plain", b"Not found", head_only);
+            return;
+        };
+        let src = match entry {
+            MediaEntry::LocalFile(_) => format!("/media/{token}"),
+            MediaEntry::RemoteUrl(url) => url,
+            MediaEntry::PreviewDir { .. } => {
+                write_simple_response(&mut writer, "404 Not Found", "text/plain", b"Not found", head_only);
+                return;
+            }
+        };
+        let html = build_audio_html(&src);
         write_simple_response(
             &mut writer,
             "200 OK",
@@ -845,6 +978,38 @@ mod tests {
         assert!(resolve_preview_target("cmd://calc", &[]).is_err());
 
         let _ = std::fs::remove_file(&html);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn audio_and_pdf_ext_detection_and_audio_player_route() {
+        assert!(is_audio_ext("note.mp3"));
+        assert!(is_audio_ext("voice.WAV?v=1"));
+        assert!(is_audio_ext("clip.ogg"));
+        assert!(is_audio_ext("song.flac"));
+        assert!(!is_audio_ext("clip.mp4"));
+        assert!(is_pdf_ext("report.pdf"));
+        assert!(is_pdf_ext("DOC.PDF#page=2"));
+        assert!(!is_pdf_ext("index.html"));
+        assert_eq!(audio_mime_for_ext(Path::new("a.mp3")), "audio/mpeg");
+        assert_eq!(audio_mime_for_ext(Path::new("a.wav")), "audio/wav");
+
+        let dir = std::env::temp_dir().join(format!("tinklight_audio_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mp3 = dir.join("sample.mp3");
+        std::fs::write(&mp3, b"ID3demo").unwrap();
+        let srv = LocalMediaServer::start().unwrap();
+        let url = srv.register_local_audio(&mp3).unwrap();
+        let token = url.rsplit('/').next().unwrap();
+        let addr = format!("127.0.0.1:{}", srv.port());
+        let mut s = TcpStream::connect(&addr).unwrap();
+        write!(s, "GET /audio/{token} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(resp.contains("<audio controls autoplay"));
+
+        let _ = std::fs::remove_file(&mp3);
         let _ = std::fs::remove_dir(&dir);
     }
 }

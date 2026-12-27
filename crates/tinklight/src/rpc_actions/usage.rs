@@ -259,6 +259,155 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
             });
             None
         }
+        AppCommand::RedeemCodexReset { profile, force } => {
+            let tx = ctx.ui_tx.clone();
+            tokio::spawn(async move {
+                let now = Utc::now();
+                let prof = profile.clone();
+                let creds = tokio::task::spawn_blocking(move || {
+                    discover_local_credentials(&prof, now)
+                })
+                .await
+                .unwrap_or_default();
+                let Some(cred) = creds.codex else {
+                    let _ = tx.send(GatewayUiUpdate::ProviderUsageNotice(
+                        "No Codex OAuth credentials found in auth.json.".to_string(),
+                    ));
+                    return;
+                };
+                let Some(rc) = shared_http_client() else {
+                    let _ = tx.send(GatewayUiUpdate::ProviderUsageNotice(
+                        "HTTP client unavailable.".to_string(),
+                    ));
+                    return;
+                };
+                let claims = decode_codex_jwt_claims(&cred.access_token);
+                let usage_url = codex_usage_url(cred.base_url.as_deref());
+                let consume_url = codex_consume_url(cred.base_url.as_deref());
+                let acct_id = cred
+                    .account_id
+                    .as_deref()
+                    .or(claims.account_id.as_deref());
+
+                let mut get_req = rc
+                    .get(&usage_url)
+                    .bearer_auth(&cred.access_token)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "codex-cli");
+                if let Some(aid) = acct_id {
+                    get_req = get_req.header("ChatGPT-Account-ID", aid);
+                }
+                if let Some(res) = claims.residency.as_deref() {
+                    get_req = get_req.header("x-openai-internal-codex-residency", res);
+                }
+
+                let payload = match get_req.send().await {
+                    Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                        Ok(v) => v,
+                        Err(_) => {
+                            let _ = tx.send(GatewayUiUpdate::ProviderUsageNotice(
+                                "Invalid JSON from Codex usage API.".to_string(),
+                            ));
+                            return;
+                        }
+                    },
+                    Ok(resp) => {
+                        let _ = tx.send(GatewayUiUpdate::ProviderUsageNotice(format!(
+                            "Could not check reset eligibility (HTTP {}).",
+                            resp.status().as_u16()
+                        )));
+                        return;
+                    }
+                    Err(_) => {
+                        let _ = tx.send(GatewayUiUpdate::ProviderUsageNotice(
+                            "Could not reach Codex usage endpoint.".to_string(),
+                        ));
+                        return;
+                    }
+                };
+
+                let available = payload
+                    .get("rate_limit_reset_credits")
+                    .and_then(|r| r.get("available_count"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if available <= 0 {
+                    let _ = tx.send(GatewayUiUpdate::ProviderUsageNotice(
+                        "No banked reset credits on this account.".to_string(),
+                    ));
+                    return;
+                }
+
+                let worst_used = payload
+                    .get("rate_limit")
+                    .into_iter()
+                    .flat_map(|rl| {
+                        ["primary_window", "secondary_window"]
+                            .into_iter()
+                            .filter_map(move |k| {
+                                rl.get(k)
+                                    .and_then(|w| w.get("used_percent"))
+                                    .and_then(Value::as_f64)
+                            })
+                    })
+                    .reduce(f64::max)
+                    .unwrap_or(0.0);
+
+                if !force && worst_used < 100.0 {
+                    let _ = tx.send(GatewayUiUpdate::ProviderUsageNotice(format!(
+                        "Not redeeming: busiest window is only {worst_used:.0}% used ({available} banked reset(s) available). Use `/usage reset --force` to redeem early."
+                    )));
+                    return;
+                }
+
+                let mut post_req = rc
+                    .post(&consume_url)
+                    .bearer_auth(&cred.access_token)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", "codex-cli")
+                    .json(&json!({ "redeem_request_id": uuid::Uuid::new_v4().to_string() }));
+                if let Some(aid) = acct_id {
+                    post_req = post_req.header("ChatGPT-Account-ID", aid);
+                }
+                if let Some(res) = claims.residency.as_deref() {
+                    post_req = post_req.header("x-openai-internal-codex-residency", res);
+                }
+
+                let msg = match post_req.send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        let body = resp.json::<Value>().await.unwrap_or(Value::Null);
+                        match body
+                            .get("code")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase()
+                            .as_str()
+                        {
+                            "reset" => format!(
+                                "Reset redeemed! {} banked reset(s) remaining.",
+                                (available - 1).max(0)
+                            ),
+                            "nothing_to_reset" => {
+                                "Backend reports nothing to reset — credit was not spent.".to_string()
+                            }
+                            "no_credit" => {
+                                "No available reset credit on this account.".to_string()
+                            }
+                            "already_redeemed" => {
+                                "Redemption already processed — no extra credit spent.".to_string()
+                            }
+                            _ => "Unexpected reply from Codex reset endpoint.".to_string(),
+                        }
+                    }
+                    Ok(resp) => format!("Reset redemption failed (HTTP {}).", resp.status().as_u16()),
+                    Err(_) => "Could not reach Codex reset endpoint.".to_string(),
+                };
+                let _ = tx.send(GatewayUiUpdate::ProviderUsageNotice(msg));
+            });
+            None
+        }
         other => Some(other),
     }
 }
@@ -692,6 +841,7 @@ async fn probe_codex(
         cooldown_note: cred.cooldown_note.clone(),
         error: None,
         can_refresh_auth: true,
+        banked_resets: None,
         checked_at: Some(checked_at.to_string()),
     };
 
@@ -718,6 +868,10 @@ async fn probe_codex(
                             ProviderUsageStatus::Ok
                         };
                         card.windows = windows;
+                        card.banked_resets = details
+                            .iter()
+                            .find_map(|d| d.strip_prefix("Banked resets: "))
+                            .and_then(|s| s.parse::<u32>().ok());
                         card.details = details;
                     }
                     Err(_) => {
@@ -775,6 +929,7 @@ async fn probe_anthropic(
         cooldown_note: cred.cooldown_note.clone(),
         error: None,
         can_refresh_auth: cred.oauth_token.is_some(),
+        banked_resets: None,
         checked_at: Some(checked_at.to_string()),
     };
 
@@ -880,6 +1035,7 @@ async fn probe_openrouter(
         cooldown_note: None,
         error: None,
         can_refresh_auth: false,
+        banked_resets: None,
         checked_at: Some(checked_at.to_string()),
     };
 
@@ -1065,6 +1221,20 @@ fn codex_usage_url(base_url: Option<&str>) -> String {
         format!("{stripped}/wham/usage")
     } else {
         format!("{stripped}/api/codex/usage")
+    }
+}
+
+fn codex_consume_url(base_url: Option<&str>) -> String {
+    let trimmed = base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(CODEX_DEFAULT_BASE_URL)
+        .trim_end_matches('/');
+    let stripped = trimmed.strip_suffix("/codex").unwrap_or(trimmed);
+    if stripped.contains("/backend-api") {
+        format!("{stripped}/wham/rate-limit-reset-credits/consume")
+    } else {
+        format!("{stripped}/api/codex/rate-limit-reset-credits/consume")
     }
 }
 
@@ -1406,6 +1576,7 @@ fn parse_nous_billing_card(
         cooldown_note,
         error,
         can_refresh_auth: false,
+        banked_resets: None,
         checked_at: Some(checked_at.to_string()),
     })
 }
@@ -1459,6 +1630,7 @@ fn parse_gateway_model_option_usage(prov: &Value, now: DateTime<Utc>) -> Option<
         cooldown_note: None,
         error: None,
         can_refresh_auth: false,
+        banked_resets: None,
         checked_at: None,
     })
 }
@@ -1588,6 +1760,7 @@ fn merge_local_analytics(
                 cooldown_note: None,
                 error: None,
                 can_refresh_auth: false,
+                banked_resets: None,
                 checked_at: Some(checked_at.to_string()),
             });
         }
@@ -1638,6 +1811,14 @@ mod tests {
         assert_eq!(
             codex_usage_url(Some("https://proxy.example.com/codex")),
             "https://proxy.example.com/api/codex/usage"
+        );
+        assert_eq!(
+            codex_consume_url(None),
+            "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
+        );
+        assert_eq!(
+            codex_consume_url(Some("https://proxy.example.com/codex")),
+            "https://proxy.example.com/api/codex/rate-limit-reset-credits/consume"
         );
     }
 
@@ -1723,6 +1904,7 @@ mod tests {
             cooldown_note: None,
             error: None,
             can_refresh_auth: true,
+            banked_resets: None,
             checked_at: None,
         }];
         let analytics = json!({
@@ -1758,6 +1940,7 @@ mod tests {
             cooldown_note: None,
             error: None,
             can_refresh_auth: true,
+            banked_resets: None,
             checked_at: Some("12:00:00".to_string()),
         }];
         let model_opts = json!({
