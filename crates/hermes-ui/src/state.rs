@@ -1342,6 +1342,7 @@ pub struct TranscriptState {
     pub context_breakdown: Option<ContextBreakdownState>,
     pub bg_processes: Vec<BgProcessItem>,
     pub last_event_at: Option<std::time::Instant>,
+    pub turn_started_at: Option<f64>,
 }
 
 /// Pure priority ordering helper matching DESIGN.md.
@@ -1387,6 +1388,125 @@ impl TranscriptState {
             self.messages.push(ChatMessage::assistant_streaming());
         }
         self.messages.last_mut().unwrap()
+    }
+
+    pub fn finish_streaming_placeholder(&mut self) {
+        let is_empty_placeholder = self.messages.last().is_some_and(|m| {
+            m.role == MessageRole::Assistant
+                && m.streaming
+                && m.text.is_empty()
+                && m.thinking.is_empty()
+                && m.tools.is_empty()
+                && m.media_paths.is_empty()
+                && m.error.is_none()
+        });
+        if is_empty_placeholder {
+            self.messages.pop();
+        } else if let Some(last) = self.messages.last_mut()
+            && last.role == MessageRole::Assistant
+            && last.streaming
+        {
+            last.streaming = false;
+        }
+    }
+}
+
+fn resume_effective_running(res: &SessionResumeResult) -> bool {
+    res.running
+        || matches!(res.status.as_deref(), Some("streaming" | "working"))
+        || res
+            .inflight
+            .as_ref()
+            .is_some_and(|i| i.streaming && i.error.as_deref().unwrap_or("").trim().is_empty())
+}
+
+fn hydrate_resumed_messages(
+    tr: &mut TranscriptState,
+    res: &SessionResumeResult,
+    effective_running: bool,
+) {
+    let prev_streaming = if tr.running
+        && effective_running
+        && tr.execution_generation == res.execution_generation
+    {
+        tr.messages
+            .last()
+            .filter(|m| m.role == MessageRole::Assistant && m.streaming)
+            .cloned()
+    } else {
+        None
+    };
+
+    tr.messages = res
+        .messages
+        .iter()
+        .filter_map(ChatMessage::from_transcript)
+        .collect();
+
+    if let Some(inf) = &res.inflight {
+        let user_trimmed = inf.user.trim();
+        if !user_trimmed.is_empty() {
+            let already_tail = tr.messages.last().is_some_and(|m| {
+                matches!(m.role, MessageRole::User | MessageRole::Notice)
+                    && m.text.trim() == user_trimmed
+            });
+            if !already_tail {
+                let mut u = ChatMessage::from_user_or_notice(
+                    inf.user.clone(),
+                    inf.display_kind.as_deref(),
+                    None,
+                );
+                u.created_at = None;
+                tr.messages.push(u);
+            }
+        }
+        for corr in &inf.corrections {
+            let ct = corr.trim();
+            if ct.is_empty() {
+                continue;
+            }
+            let dup = tr
+                .messages
+                .last()
+                .is_some_and(|m| m.role == MessageRole::User && m.text.trim() == ct);
+            if !dup {
+                let mut cm = ChatMessage::user(ct.to_string());
+                cm.created_at = None;
+                tr.messages.push(cm);
+            }
+        }
+        if let Some(err) = inf
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let mut em = ChatMessage::assistant_streaming();
+            em.streaming = false;
+            em.text = inf.assistant.clone();
+            em.error = Some(err.to_string());
+            em.created_at = None;
+            tr.messages.push(em);
+        }
+    }
+
+    if effective_running {
+        let mut msg = prev_streaming.unwrap_or_else(|| {
+            let mut m = ChatMessage::assistant_streaming();
+            m.created_at = None;
+            m
+        });
+        if let Some(inf) = &res.inflight
+            && !inf.assistant.is_empty()
+            && inf.assistant.len() >= msg.text.len()
+        {
+            msg.text = inf.assistant.clone();
+        }
+        msg.streaming = true;
+        tr.messages.push(msg);
+        tr.turn_started_at = res.turn_started_at.or(tr.turn_started_at);
+    } else {
+        tr.turn_started_at = None;
     }
 }
 
@@ -2698,14 +2818,16 @@ impl AppState {
 
     pub fn apply_session_resumed_background(&mut self, profile: &str, res: SessionResumeResult) {
         let key = SessionKey::new(self.connection_id.clone(), profile, &res.session_id);
-        if res.running {
+        let effective_running = resume_effective_running(&res);
+        if effective_running {
             self.remote_session_status
                 .insert(res.session_id.clone(), "working".to_string());
         } else {
             self.clear_remote_status_for_session(&res.session_id);
         }
         let tr = self.transcripts.entry(key).or_default();
-        tr.running = res.running;
+        hydrate_resumed_messages(tr, &res, effective_running);
+        tr.running = effective_running;
         tr.revision = res.revision;
         tr.execution_generation = res.execution_generation;
         if res.replay_epoch.is_some() {
@@ -2733,11 +2855,6 @@ impl AppState {
                 }
             }
         }
-        tr.messages = res
-            .messages
-            .iter()
-            .filter_map(ChatMessage::from_transcript)
-            .collect();
         tr.queued_prompts = queued_prompts_from_pending(&res.pending, &tr.queued_prompts);
         tr.unknown_admission = unknown_admission_from_pending(&res.pending);
         if let Some(ts) = &res.todo_state {
@@ -2763,14 +2880,16 @@ impl AppState {
                     .map(|r| r.display_title().to_string())
                     .unwrap_or_else(|| "Chat".to_string())
             });
-        if res.running {
+        let effective_running = resume_effective_running(&res);
+        if effective_running {
             self.remote_session_status
                 .insert(res.session_id.clone(), "working".to_string());
         } else {
             self.clear_remote_status_for_session(&res.session_id);
         }
         let tr = self.transcripts.entry(key.clone()).or_default();
-        tr.running = res.running;
+        hydrate_resumed_messages(tr, &res, effective_running);
+        tr.running = effective_running;
         tr.revision = res.revision;
         tr.execution_generation = res.execution_generation;
         if res.replay_epoch.is_some() {
@@ -2808,11 +2927,6 @@ impl AppState {
                 }
             }
         }
-        tr.messages = res
-            .messages
-            .iter()
-            .filter_map(ChatMessage::from_transcript)
-            .collect();
         tr.queued_prompts = queued_prompts_from_pending(&res.pending, &tr.queued_prompts);
         tr.unknown_admission = unknown_admission_from_pending(&res.pending);
         if let Some(ts) = &res.todo_state {
@@ -2898,7 +3012,20 @@ impl AppState {
                             },
                         );
                         if !is_dup {
-                            tr.messages.push(notice);
+                            let has_empty_placeholder = tr.messages.last().is_some_and(|m| {
+                                m.role == MessageRole::Assistant
+                                    && m.streaming
+                                    && m.text.is_empty()
+                                    && m.thinking.is_empty()
+                                    && m.tools.is_empty()
+                                    && m.media_paths.is_empty()
+                            });
+                            if has_empty_placeholder {
+                                let idx = tr.messages.len() - 1;
+                                tr.messages.insert(idx, notice);
+                            } else {
+                                tr.messages.push(notice);
+                            }
                         }
                     }
                     tr.running = true;
@@ -3078,6 +3205,7 @@ impl AppState {
                     tr.running = false;
                     tr.last_event_at = None;
                     tr.status_text = None;
+                    tr.turn_started_at = None;
                     if error.is_some() {
                         tr.failed = true;
                     }
@@ -3136,6 +3264,7 @@ impl AppState {
                             next.display_text.as_deref(),
                         ));
                         tr.running = true;
+                        tr.ensure_streaming_assistant();
                     }
                     self.touch_session_activity(&prof, &sid);
                 }
@@ -4969,5 +5098,120 @@ mod tests {
         .expect("historical message");
         assert!(hist.created_at.is_none());
         assert!(!hist.is_fresh(std::time::Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn session_resume_hydrates_running_placeholder_and_inflight_turn() {
+        let mut st = AppState::default();
+        // Case 1: running=true with inflight=None adds non-fresh streaming placeholder.
+        st.apply_session_resumed(
+            "default",
+            SessionResumeResult {
+                session_id: "s-run".into(),
+                running: true,
+                execution_generation: 3,
+                messages: vec![TranscriptMessage {
+                    role: "user".into(),
+                    content: Some(serde_json::Value::String("Do the thing".into())),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let key = SessionKey::new("local", "default", "s-run");
+        let tr = &st.transcripts[&key];
+        assert!(tr.running);
+        let last = tr.messages.last().expect("streaming placeholder");
+        assert_eq!(last.role, MessageRole::Assistant);
+        assert!(last.streaming);
+        assert!(last.created_at.is_none());
+
+        // Case 2: same-generation re-resume preserves tools/thinking and merges inflight assistant.
+        {
+            let tr_mut = st.transcripts.get_mut(&key).unwrap();
+            let last_mut = tr_mut.messages.last_mut().unwrap();
+            last_mut.thinking = "step 1".into();
+        }
+        st.apply_session_resumed(
+            "default",
+            SessionResumeResult {
+                session_id: "s-run".into(),
+                running: true,
+                execution_generation: 3,
+                inflight: Some(Box::new(hermes_protocol::InflightTurnSnapshot {
+                    user: "Do the thing".into(),
+                    assistant: "Working on it".into(),
+                    streaming: true,
+                    corrections: vec!["Actually make it blue".into()],
+                    ..Default::default()
+                })),
+                messages: vec![TranscriptMessage {
+                    role: "user".into(),
+                    content: Some(serde_json::Value::String("Do the thing".into())),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let tr = &st.transcripts[&key];
+        assert_eq!(tr.messages.len(), 3); // user, correction, streaming assistant
+        assert_eq!(tr.messages[1].text, "Actually make it blue");
+        assert_eq!(tr.messages[2].text, "Working on it");
+        assert_eq!(tr.messages[2].thinking, "step 1");
+        assert!(tr.messages[2].streaming);
+
+        // Case 3: inflight.error creates non-streaming error assistant message.
+        st.apply_session_resumed(
+            "default",
+            SessionResumeResult {
+                session_id: "s-err".into(),
+                running: false,
+                inflight: Some(Box::new(hermes_protocol::InflightTurnSnapshot {
+                    user: "Hi".into(),
+                    assistant: "Partial".into(),
+                    streaming: false,
+                    error: Some("boom".into()),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        );
+        let err_key = SessionKey::new("local", "default", "s-err");
+        let err_tr = &st.transcripts[&err_key];
+        assert!(!err_tr.running);
+        assert_eq!(err_tr.messages.len(), 2);
+        assert_eq!(err_tr.messages[1].text, "Partial");
+        assert_eq!(err_tr.messages[1].error.as_deref(), Some("boom"));
+        assert!(!err_tr.messages[1].streaming);
+    }
+
+    #[test]
+    fn message_start_notice_inserts_before_empty_streaming_placeholder() {
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s-ord");
+        let tr = st.transcripts.entry(key.clone()).or_default();
+        tr.messages.push(ChatMessage::user("start".into()));
+        tr.running = true;
+        tr.ensure_streaming_assistant();
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.start".into(),
+            session_id: Some("s-ord".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageStart {
+                raw: serde_json::json!({
+                    "display_kind": "async_delegation_complete",
+                    "text": "Sub-agent finished.",
+                }),
+            },
+        });
+        let msgs = &st.transcripts[&key].messages;
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0].role, MessageRole::User);
+        assert_eq!(msgs[1].role, MessageRole::Notice);
+        assert_eq!(msgs[2].role, MessageRole::Assistant);
+        assert!(msgs[2].streaming);
     }
 }

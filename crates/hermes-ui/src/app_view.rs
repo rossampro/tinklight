@@ -155,6 +155,7 @@ pub struct HermesAppView {
     pub split_transcript_scroll_anim: Rc<RefCell<SmoothScrollState>>,
     pub stream_reveals: HashMap<String, StreamRevealState>,
     pub transcript_transition_seq: u64,
+    pub last_auto_resume_probe: HashMap<String, Instant>,
     pub palette_scroll: ScrollHandle,
     pub model_scroll: ScrollHandle,
     pub slash_scroll: ScrollHandle,
@@ -938,6 +939,7 @@ impl HermesAppView {
             split_transcript_scroll_anim: Rc::new(RefCell::new(SmoothScrollState::new())),
             stream_reveals: HashMap::new(),
             transcript_transition_seq: 0,
+            last_auto_resume_probe: HashMap::new(),
             palette_scroll: ScrollHandle::new(),
             model_scroll: ScrollHandle::new(),
             slash_scroll: ScrollHandle::new(),
@@ -1403,6 +1405,7 @@ impl HermesAppView {
                     tr.messages.push(ChatMessage::user(text));
                     tr.running = true;
                     tr.failed = false;
+                    tr.ensure_streaming_assistant();
                 }
                 if !had_initial {
                     self.load_active_draft(cx);
@@ -1715,6 +1718,7 @@ impl HermesAppView {
                     if promoted {
                         tr.messages.push(ChatMessage::user(item.text));
                         tr.running = true;
+                        tr.ensure_streaming_assistant();
                         self.sync_transcript_list_len();
                     }
                 }
@@ -1810,6 +1814,7 @@ impl HermesAppView {
                             .unwrap_or_else(|| message.clone());
                         tr.messages.push(ChatMessage::user(shown));
                         tr.running = true;
+                        tr.ensure_streaming_assistant();
                     }
                     running
                 };
@@ -2475,6 +2480,8 @@ impl HermesAppView {
                     let tr = self.state.transcripts.entry(key).or_default();
                     tr.running = false;
                     tr.failed = true;
+                    tr.turn_started_at = None;
+                    tr.finish_streaming_placeholder();
                     tr.messages
                         .push(ChatMessage::system_note(format!("Error: {message}")));
                     self.state.clear_remote_status_for_session(&sid);
@@ -2485,6 +2492,7 @@ impl HermesAppView {
             }
             GatewayUiUpdate::ActiveSessions(map) => {
                 self.state.remote_session_status = map;
+                self.maybe_reattach_running_visible_sessions();
             }
         }
         self.ensure_spinner_running(cx);
@@ -2647,6 +2655,7 @@ impl HermesAppView {
         let tr = self.state.transcripts.entry(key.clone()).or_default();
         tr.messages.push(ChatMessage::user(trimmed.clone()));
         tr.running = true;
+        tr.ensure_streaming_assistant();
         self.ensure_spinner_running(cx);
         self.sync_split_transcript_list_len();
         let _ = self.cmd_tx.send(AppCommand::SubmitPrompt {
@@ -4191,7 +4200,51 @@ impl HermesAppView {
                 self.state.restore_right_open_for_active();
             }
             self.sync_transcript_list_len();
+            self.maybe_reattach_running_visible_sessions();
             cx.notify();
+        }
+    }
+
+    pub fn maybe_reattach_running_visible_sessions(&mut self) {
+        let mut candidates = Vec::new();
+        if let Some(ak) = self.state.active_key().cloned() {
+            candidates.push(ak);
+        }
+        if let Some(sk) = self.state.split_session.clone() {
+            candidates.push(sk);
+        }
+        let now = Instant::now();
+        for key in candidates {
+            let remote_working = matches!(
+                self.state
+                    .remote_session_status
+                    .get(&key.session_id)
+                    .map(String::as_str),
+                Some("working" | "starting")
+            );
+            if !remote_working {
+                continue;
+            }
+            let local_running = self
+                .state
+                .transcripts
+                .get(&key)
+                .is_some_and(|t| t.running);
+            if local_running {
+                continue;
+            }
+            let should_probe = self
+                .last_auto_resume_probe
+                .get(&key.session_id)
+                .is_none_or(|t| now.duration_since(*t) >= Duration::from_secs(5));
+            if should_probe {
+                self.last_auto_resume_probe
+                    .insert(key.session_id.clone(), now);
+                let _ = self.cmd_tx.send(AppCommand::ResumeSession {
+                    profile: key.profile,
+                    session_id: key.session_id,
+                });
+            }
         }
     }
 
@@ -5416,6 +5469,7 @@ impl HermesAppView {
             tr.messages.push(ChatMessage::user(display_text));
             tr.running = true;
             tr.failed = false;
+            tr.ensure_streaming_assistant();
             self.ensure_spinner_running(cx);
             self.sync_transcript_list_len();
             self.transcript_list.scroll_to_end();

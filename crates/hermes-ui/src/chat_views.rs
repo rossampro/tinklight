@@ -97,17 +97,42 @@ pub fn render_transcript(
     let smooth_on = view.state.prefs.smooth_animations;
     let scroll_anim = std::rc::Rc::clone(&view.transcript_scroll_anim);
     let transition_seq = view.transcript_transition_seq;
+    let active_sid = view.state.active_session_id().map(ToString::to_string);
+    let remote_working = active_sid.as_deref().is_some_and(|sid| {
+        matches!(
+            view.state
+                .remote_session_status
+                .get(sid)
+                .map(String::as_str),
+            Some("working" | "starting")
+        )
+    });
+    let live_subagents = tr.subagents.iter().filter(|s| s.is_live()).count();
+    let has_streaming_tail = tr
+        .messages
+        .last()
+        .is_some_and(|m| m.role == MessageRole::Assistant && m.streaming);
+    let fallback_label = if let Some(st) = tr.status_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        st.to_string()
+    } else if live_subagents > 0 {
+        format!(
+            "Working ({live_subagents} sub-agent{} running)…",
+            if live_subagents == 1 { "" } else { "s" }
+        )
+    } else {
+        "Working…".to_string()
+    };
+    let show_fallback_working =
+        !has_streaming_tail && (tr.running || remote_working || live_subagents > 0);
     let view_entity = cx.entity();
 
     let list_el = list(list_state, move |idx, win, cx| {
-        let (msg, is_match, copied_feedback, visible_text_len) = {
+        let (msg, is_match, copied_feedback, visible_text_len, status_text, live_subs) = {
             let v = view_entity.read(cx);
-            let Some(m) = v
-                .state
-                .active_transcript()
-                .and_then(|t| t.messages.get(idx))
-                .cloned()
-            else {
+            let Some(t) = v.state.active_transcript() else {
+                return div().into_any_element();
+            };
+            let Some(m) = t.messages.get(idx).cloned() else {
                 return div().into_any_element();
             };
             let vlen = (m.streaming && v.state.prefs.smooth_animations)
@@ -118,6 +143,8 @@ pub fn render_transcript(
                 v.state.find_matches.contains(&idx),
                 v.state.copied_feedback.clone(),
                 vlen,
+                t.status_text.clone(),
+                t.subagents.iter().filter(|s| s.is_live()).count(),
             )
         };
         let is_selecting = selecting_id.as_deref() == Some(msg.id.as_str());
@@ -136,6 +163,8 @@ pub fn render_transcript(
                 is_selecting,
                 copied_feedback.as_deref(),
                 visible_text_len,
+                status_text.as_deref(),
+                live_subs,
                 &remote_images,
                 select_input.clone(),
                 view_entity.clone(),
@@ -168,6 +197,28 @@ pub fn render_transcript(
                     |el, d| el.opacity(0.35 + 0.65 * d),
                 ),
         )
+        .when(show_fallback_working, |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(780.0))
+                            .px(px(20.0))
+                            .py(px(6.0))
+                            .child(render_thinking_wave(
+                                "transcript-working-fallback",
+                                fallback_label,
+                                p.text_brand,
+                                p.text_tertiary,
+                            )),
+                    ),
+            )
+        })
         .when(scrolled_up, |d| {
             d.child(
                 div()
@@ -340,6 +391,8 @@ fn render_message_row(
     is_selecting: bool,
     copied_feedback: Option<&str>,
     visible_text_len: Option<usize>,
+    status_text: Option<&str>,
+    live_subagents: usize,
     remote_images: &std::collections::HashMap<String, gpui::ImageSource>,
     select_input: gpui::Entity<crate::primitives::TextInput>,
     view_entity: gpui::Entity<HermesAppView>,
@@ -1170,23 +1223,44 @@ fn render_message_row(
                     Some((&chat_selection, &on_sel_focus)),
                 ));
                 if msg.streaming {
+                    let st_trimmed = status_text.map(str::trim).filter(|s| !s.is_empty());
                     body = body.child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
+                            .gap(px(6.0))
                             .pt(px(2.0))
                             .child(render_streaming_pulse(
                                 SharedString::from(format!("stream-pulse-{}", msg.id)),
                                 p.text_brand,
-                            )),
+                            ))
+                            .when_some(st_trimmed, |d, st| {
+                                d.child(
+                                    div()
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
+                                        .text_color(to_hsla(p.text_tertiary))
+                                        .child(st.to_string()),
+                                )
+                            }),
                     );
                 }
             } else if msg.streaming {
-                let wave_label = if msg.tools.iter().any(|t| !t.done) {
-                    "Working"
+                let wave_label = if let Some(st) =
+                    status_text.map(str::trim).filter(|s| !s.is_empty())
+                {
+                    st.to_string()
+                } else if let Some(tool) = msg.tools.iter().find(|t| !t.done) {
+                    format!("Running {}…", tool.name)
+                } else if !msg.thinking.is_empty() {
+                    "Thinking…".to_string()
+                } else if live_subagents > 0 {
+                    format!(
+                        "Working ({live_subagents} sub-agent{} running)…",
+                        if live_subagents == 1 { "" } else { "s" }
+                    )
                 } else {
-                    "Thinking"
+                    "Working…".to_string()
                 };
                 body = body.child(render_thinking_wave(
                     SharedString::from(format!("think-wave-{}", msg.id)),
@@ -1617,12 +1691,32 @@ pub fn render_server_requests(
         return None;
     }
     let p = &view.state.palette;
-    let mut stack = div().flex().flex_col().gap(px(8.0)).px(px(28.0)).pb(px(8.0));
+    let mut inner = div()
+        .id("server-requests-stack")
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .w_full()
+        .max_w(px(780.0))
+        .min_w_0()
+        .max_h(px(360.0))
+        .overflow_y_scroll()
+        .gap(px(8.0))
+        .px(px(20.0))
+        .pb(px(8.0));
 
     for (idx, req) in tr.pending_requests.iter().enumerate() {
-        stack = stack.child(render_single_request(idx, req, view, p, window, cx));
+        inner = inner.child(render_single_request(idx, req, view, p, window, cx));
     }
-    Some(stack)
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .justify_center()
+            .flex_shrink_0()
+            .w_full()
+            .child(inner),
+    )
 }
 
 fn render_single_request(
@@ -1727,31 +1821,44 @@ fn render_single_request(
                     .child("Save rule"),
             );
 
-            let mut out = card.child(
-                div()
-                    .text_size(hermes_theme::ui_px(TYPE_META))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(to_hsla(p.status_attention))
-                    .child("Approval required"),
-            );
+            let hover = to_hsla(p.surface_hover);
+            let copy_payload = match &desc {
+                Some(d) => format!("{d}\n\n{cmd}"),
+                None => cmd.clone(),
+            };
+            let mut body = div()
+                .id(SharedString::from(format!("ap-body-{idx}")))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .w_full()
+                .min_w_0()
+                .max_h(px(210.0))
+                .overflow_y_scroll();
             if let Some(d) = desc {
-                out = out.child(
+                body = body.child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .text_color(to_hsla(p.text_primary))
                         .child(d),
                 );
             }
             if let Some(w) = why {
-                out = out.child(
+                body = body.child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child(w),
                 );
             }
-            out.child(
+            body = body.child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .p(px(8.0))
                     .rounded(px(5.0))
                     .bg(to_hsla(p.code_bg))
@@ -1759,8 +1866,44 @@ fn render_single_request(
                     .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_primary))
                     .child(cmd),
+            );
+
+            card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(to_hsla(p.status_attention))
+                            .child("Approval required"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("ap-copy-{idx}")))
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .text_size(hermes_theme::ui_px(10.0))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(move |_, _win, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_payload.clone(),
+                                ));
+                            })
+                            .child("Copy"),
+                    ),
             )
-            .child(buttons)
+            .child(body)
+            .child(div().flex_shrink_0().child(buttons))
         }
         ServerRequestKind::Clarify(cl) => {
             let prompt = cl
@@ -1791,6 +1934,11 @@ fn render_single_request(
                 )
                 .child(
                     div()
+                        .id(SharedString::from(format!("cl-body-{idx}")))
+                        .w_full()
+                        .min_w_0()
+                        .max_h(px(160.0))
+                        .overflow_y_scroll()
                         .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .text_color(to_hsla(p.text_primary))
                         .child(prompt),
@@ -1929,6 +2077,11 @@ fn render_single_request(
             )
             .child(
                 div()
+                    .id(SharedString::from(format!("conn-body-{idx}")))
+                    .w_full()
+                    .min_w_0()
+                    .max_h(px(140.0))
+                    .overflow_y_scroll()
                     .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
                     .child(message),
@@ -2062,6 +2215,11 @@ fn render_secret_prompt_card(
         .border_color(to_hsla(p.status_pending))
         .child(
             div()
+                .id(SharedString::from(format!("sec-body-{idx}")))
+                .w_full()
+                .min_w_0()
+                .max_h(px(120.0))
+                .overflow_y_scroll()
                 .text_size(hermes_theme::ui_px(TYPE_META))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(to_hsla(p.text_primary))
@@ -4296,25 +4454,59 @@ pub fn render_split_pane(
     let list_state = view.split_transcript_list.clone();
     let smooth_on = view.state.prefs.smooth_animations;
     let split_scroll_anim = std::rc::Rc::clone(&view.split_transcript_scroll_anim);
+    let split_tr = view.state.transcripts.get(&split_key);
+    let split_remote_working = matches!(
+        view.state
+            .remote_session_status
+            .get(&split_key.session_id)
+            .map(String::as_str),
+        Some("working" | "starting")
+    );
+    let split_live_subs = split_tr
+        .map(|t| t.subagents.iter().filter(|s| s.is_live()).count())
+        .unwrap_or(0);
+    let split_has_streaming_tail = split_tr
+        .and_then(|t| t.messages.last())
+        .is_some_and(|m| m.role == MessageRole::Assistant && m.streaming);
+    let split_fallback_label = if let Some(st) = split_tr
+        .and_then(|t| t.status_text.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        st.to_string()
+    } else if split_live_subs > 0 {
+        format!(
+            "Working ({split_live_subs} sub-agent{} running)…",
+            if split_live_subs == 1 { "" } else { "s" }
+        )
+    } else {
+        "Working…".to_string()
+    };
+    let split_show_fallback_working =
+        !split_has_streaming_tail && (is_streaming || split_remote_working || split_live_subs > 0);
     let view_entity = cx.entity();
     let key_for_list = split_key.clone();
 
     let transcript_el = list(list_state, move |idx, win, cx| {
-        let (msg, is_match, copied_feedback, visible_text_len) = {
+        let (msg, is_match, copied_feedback, visible_text_len, status_text, live_subs) = {
             let v = view_entity.read(cx);
-            let Some(m) = v
-                .state
-                .transcripts
-                .get(&key_for_list)
-                .and_then(|t| t.messages.get(idx))
-                .cloned()
-            else {
+            let Some(t) = v.state.transcripts.get(&key_for_list) else {
+                return div().into_any_element();
+            };
+            let Some(m) = t.messages.get(idx).cloned() else {
                 return div().into_any_element();
             };
             let vlen = (m.streaming && v.state.prefs.smooth_animations)
                 .then(|| v.stream_reveals.get(&m.id).map(|s| s.displayed_len))
                 .flatten();
-            (m, false, v.state.copied_feedback.clone(), vlen)
+            (
+                m,
+                false,
+                v.state.copied_feedback.clone(),
+                vlen,
+                t.status_text.clone(),
+                t.subagents.iter().filter(|s| s.is_live()).count(),
+            )
         };
         div()
             .w_full()
@@ -4331,6 +4523,8 @@ pub fn render_split_pane(
                 false,
                 copied_feedback.as_deref(),
                 visible_text_len,
+                status_text.as_deref(),
+                live_subs,
                 &remote_images,
                 select_input.clone(),
                 view_entity.clone(),
@@ -4458,6 +4652,28 @@ pub fn render_split_pane(
                 ),
         )
         .child(div().flex_1().w_full().overflow_hidden().child(transcript_el))
+        .when(split_show_fallback_working, |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(780.0))
+                            .px(px(20.0))
+                            .py(px(6.0))
+                            .child(render_thinking_wave(
+                                "split-working-fallback",
+                                split_fallback_label,
+                                p.text_brand,
+                                p.text_tertiary,
+                            )),
+                    ),
+            )
+        })
         .child(
             div()
                 .flex()

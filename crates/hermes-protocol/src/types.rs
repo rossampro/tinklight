@@ -435,6 +435,24 @@ pub struct SessionResumeParams {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct InflightTurnSnapshot {
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub assistant: String,
+    #[serde(default)]
+    pub streaming: bool,
+    #[serde(default)]
+    pub display_kind: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub corrections: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct SessionResumeResult {
     #[serde(default)]
     pub session_id: String,
@@ -448,6 +466,12 @@ pub struct SessionResumeResult {
     pub info: Option<SessionLiveInfo>,
     #[serde(default)]
     pub running: bool,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub turn_started_at: Option<f64>,
+    #[serde(default)]
+    pub inflight: Option<Box<InflightTurnSnapshot>>,
     #[serde(default)]
     pub revision: u64,
     #[serde(default)]
