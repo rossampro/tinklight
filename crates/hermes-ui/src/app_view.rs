@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Context, Entity, FocusHandle, FollowMode, KeyDownEvent, ListAlignment, ListState, ScrollHandle,
@@ -17,7 +20,9 @@ use crate::bridge::{AppCommand, GatewayUiUpdate};
 use crate::chat_views::{render_composer, render_server_requests, render_transcript};
 use crate::overlays::{PaletteCmd, palette_items, render_overlay, render_status_banner};
 use crate::pages::render_page;
-use crate::primitives::{TextInput, TextInputAction, extract_remote_image_urls};
+use crate::primitives::{
+    SmoothScrollState, StreamRevealState, TextInput, TextInputAction, extract_remote_image_urls,
+};
 use crate::right_sidebar::render_right_sidebar;
 use crate::shell_nav::render_global_nav;
 use crate::shell_sidebar::render_sidebar;
@@ -146,6 +151,10 @@ pub struct HermesAppView {
     pub state: AppState,
     pub transcript_list: ListState,
     pub split_transcript_list: ListState,
+    pub transcript_scroll_anim: Rc<RefCell<SmoothScrollState>>,
+    pub split_transcript_scroll_anim: Rc<RefCell<SmoothScrollState>>,
+    pub stream_reveals: HashMap<String, StreamRevealState>,
+    pub transcript_transition_seq: u64,
     pub palette_scroll: ScrollHandle,
     pub model_scroll: ScrollHandle,
     pub slash_scroll: ScrollHandle,
@@ -894,6 +903,7 @@ impl HermesAppView {
                     this.state.find_query = q.clone();
                     this.state.recompute_find_matches();
                     if let Some(&first) = this.state.find_matches.first() {
+                        this.transcript_scroll_anim.borrow_mut().cancel();
                         this.transcript_list.scroll_to_reveal_item(first);
                     }
                     cx.notify();
@@ -924,6 +934,10 @@ impl HermesAppView {
             state,
             transcript_list,
             split_transcript_list,
+            transcript_scroll_anim: Rc::new(RefCell::new(SmoothScrollState::new())),
+            split_transcript_scroll_anim: Rc::new(RefCell::new(SmoothScrollState::new())),
+            stream_reveals: HashMap::new(),
+            transcript_transition_seq: 0,
             palette_scroll: ScrollHandle::new(),
             model_scroll: ScrollHandle::new(),
             slash_scroll: ScrollHandle::new(),
@@ -2478,7 +2492,8 @@ impl HermesAppView {
     }
 
     pub fn ensure_spinner_running(&mut self, cx: &mut Context<Self>) {
-        if self.spinner_running
+        if self.state.prefs.smooth_animations
+            || self.spinner_running
             || self.state.active_page != ActivePage::Chat
             || !self.state.has_any_running_session()
         {
@@ -2526,6 +2541,8 @@ impl HermesAppView {
         }
         if active_key != self.last_synced_key {
             self.last_synced_key = active_key;
+            self.transcript_scroll_anim.borrow_mut().cancel();
+            self.transcript_transition_seq = self.transcript_transition_seq.wrapping_add(1);
             self.transcript_list.reset(len);
             if len > 0 {
                 self.transcript_list.scroll_to_end();
@@ -2535,7 +2552,7 @@ impl HermesAppView {
         } else if len < old_len {
             self.transcript_list.reset(len);
         } else if len > 0 {
-            self.transcript_list.splice((len - 1)..len, 1);
+            self.transcript_list.remeasure_items((len - 1)..len);
         }
         self.sync_split_transcript_list_len();
     }
@@ -2550,6 +2567,7 @@ impl HermesAppView {
         let old_len = self.split_transcript_list.item_count();
         if split_key != self.last_synced_split_key {
             self.last_synced_split_key = split_key;
+            self.split_transcript_scroll_anim.borrow_mut().cancel();
             self.split_transcript_list.reset(len);
             if len > 0 {
                 self.split_transcript_list.scroll_to_end();
@@ -2560,7 +2578,7 @@ impl HermesAppView {
         } else if len < old_len {
             self.split_transcript_list.reset(len);
         } else if len > 0 {
-            self.split_transcript_list.splice((len - 1)..len, 1);
+            self.split_transcript_list.remeasure_items((len - 1)..len);
         }
     }
 
@@ -4132,6 +4150,7 @@ impl HermesAppView {
         let next = ((self.state.find_cursor as isize + delta).rem_euclid(len as isize)) as usize;
         self.state.find_cursor = next;
         let row = self.state.find_matches[next];
+        self.transcript_scroll_anim.borrow_mut().cancel();
         self.transcript_list.scroll_to_reveal_item(row);
         cx.notify();
     }
@@ -4300,8 +4319,51 @@ impl HermesAppView {
         cx.notify();
     }
 
+    pub fn remeasure_message_row(&mut self, msg_id: &str) {
+        if let Some(idx) = self
+            .state
+            .active_transcript()
+            .and_then(|t| t.messages.iter().position(|m| m.id == msg_id))
+        {
+            self.transcript_list.remeasure_items(idx..(idx + 1));
+        }
+        if let Some(sk) = self.state.split_session.clone()
+            && let Some(idx) = self
+                .state
+                .transcripts
+                .get(&sk)
+                .and_then(|t| t.messages.iter().position(|m| m.id == msg_id))
+        {
+            self.split_transcript_list.remeasure_items(idx..(idx + 1));
+        }
+    }
+
     pub fn toggle_notice_expanded(&mut self, msg_id: &str, cx: &mut Context<Self>) {
         self.state.toggle_notice_expanded(msg_id);
+        self.remeasure_message_row(msg_id);
+        cx.notify();
+    }
+
+    pub fn toggle_thinking(&mut self, msg_id: &str, cx: &mut Context<Self>) {
+        self.state.toggle_thinking(msg_id);
+        self.remeasure_message_row(msg_id);
+        cx.notify();
+    }
+
+    pub fn toggle_tool(&mut self, msg_id: &str, tool_idx: usize, cx: &mut Context<Self>) {
+        self.state.toggle_tool(msg_id, tool_idx);
+        self.remeasure_message_row(msg_id);
+        cx.notify();
+    }
+
+    pub fn smooth_scroll_transcript_to_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.prefs.smooth_animations {
+            self.transcript_scroll_anim.borrow_mut().start_scroll_to_end();
+            window.request_animation_frame();
+        } else {
+            self.transcript_list.set_follow_mode(FollowMode::Tail);
+            self.transcript_list.scroll_to_end();
+        }
         cx.notify();
     }
 
@@ -5092,6 +5154,17 @@ impl HermesAppView {
         self.set_ui_text_scale(self.state.prefs.ui_text_scale + delta, cx);
     }
 
+    pub fn set_smooth_animations(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.set_smooth_animations(enabled);
+        cx.set_reduce_motion(!enabled);
+        if !enabled {
+            self.transcript_scroll_anim.borrow_mut().cancel();
+            self.split_transcript_scroll_anim.borrow_mut().cancel();
+            self.stream_reveals.clear();
+        }
+        cx.notify();
+    }
+
     fn apply_palette_cmd_no_win(&mut self, cmd: PaletteCmd, cx: &mut Context<Self>) {
         match cmd {
             PaletteCmd::NewChat => {
@@ -5130,6 +5203,9 @@ impl HermesAppView {
             PaletteCmd::UiTextSmaller => self.step_ui_text_scale(-0.05, cx),
             PaletteCmd::UiTextReset => {
                 self.set_ui_text_scale(crate::state::UI_TEXT_SCALE_DEFAULT, cx)
+            }
+            PaletteCmd::ToggleSmoothAnimations => {
+                self.set_smooth_animations(!self.state.prefs.smooth_animations, cx)
             }
             PaletteCmd::PopOutWindow => self.pop_out_active_session(cx),
             PaletteCmd::ModelPicker => self.state.overlay = ActiveOverlay::ModelPicker,
@@ -5514,6 +5590,74 @@ impl Render for HermesAppView {
         if (f32::from(window.rem_size()) - target_rem).abs() > 0.05 {
             window.set_rem_size(px(target_rem));
         }
+        let smooth_on = self.state.prefs.smooth_animations;
+        cx.set_reduce_motion(!smooth_on);
+
+        let now = Instant::now();
+        let mut need_frame = self
+            .transcript_scroll_anim
+            .borrow_mut()
+            .step(&self.transcript_list, now, smooth_on);
+        if self.state.split_session.is_some() {
+            need_frame |= self
+                .split_transcript_scroll_anim
+                .borrow_mut()
+                .step(&self.split_transcript_list, now, smooth_on);
+        }
+
+        if smooth_on {
+            let mut active_streaming_ids: HashSet<String> = HashSet::new();
+            let active_tail = self.state.active_transcript().and_then(|tr| {
+                let len = tr.messages.len();
+                tr.messages
+                    .last()
+                    .filter(|m| m.streaming)
+                    .map(|m| (m.id.clone(), m.text.clone(), len))
+            });
+            if let Some((id, text, len)) = active_tail {
+                active_streaming_ids.insert(id.clone());
+                let entry = self
+                    .stream_reveals
+                    .entry(id)
+                    .or_insert_with(|| StreamRevealState::new_for_text(&text, now));
+                let prev = entry.displayed_len;
+                let (shown, more) = entry.advance(&text, now);
+                if shown != prev && len > 0 {
+                    self.transcript_list.remeasure_items((len - 1)..len);
+                }
+                need_frame |= more;
+            }
+            if let Some(sk) = self.state.split_session.clone() {
+                let split_tail = self.state.transcripts.get(&sk).and_then(|tr| {
+                    let len = tr.messages.len();
+                    tr.messages
+                        .last()
+                        .filter(|m| m.streaming)
+                        .map(|m| (m.id.clone(), m.text.clone(), len))
+                });
+                if let Some((id, text, len)) = split_tail {
+                    active_streaming_ids.insert(id.clone());
+                    let entry = self
+                        .stream_reveals
+                        .entry(id)
+                        .or_insert_with(|| StreamRevealState::new_for_text(&text, now));
+                    let prev = entry.displayed_len;
+                    let (shown, more) = entry.advance(&text, now);
+                    if shown != prev && len > 0 {
+                        self.split_transcript_list.remeasure_items((len - 1)..len);
+                    }
+                    need_frame |= more;
+                }
+            }
+            self.stream_reveals
+                .retain(|k, _| active_streaming_ids.contains(k));
+        } else if !self.stream_reveals.is_empty() {
+            self.stream_reveals.clear();
+        }
+        if need_frame {
+            window.request_animation_frame();
+        }
+
         self.chat_selection.borrow_mut().begin_frame();
         if self.webview.is_some() {
             if let Some(html) = self.pending_preview_html.take() {

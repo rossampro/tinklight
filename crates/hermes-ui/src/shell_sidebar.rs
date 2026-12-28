@@ -5,7 +5,7 @@ use hermes_theme::{
 };
 
 use crate::app_view::HermesAppView;
-use crate::primitives::{PortalIcon, render_icon, render_spinner};
+use crate::primitives::{PortalIcon, render_icon, render_smooth_spinner};
 use crate::state::{AttentionLevel, ConnectionBanner};
 
 fn attention_dot_color(level: AttentionLevel, p: &hermes_theme::PortalPalette) -> Option<gpui::Rgba> {
@@ -311,7 +311,11 @@ pub fn render_sidebar(
                         .flex()
                         .items_center()
                         .mr(px(6.0))
-                        .child(render_spinner(view.spinner_frame, 12.0, p.text_brand)),
+                        .child(render_smooth_spinner(
+                            SharedString::from(format!("agent-spin-{pname}")),
+                            12.0,
+                            p.text_brand,
+                        )),
                 );
             } else if let Some(dot) = agent_attn {
                 agent_row = agent_row.child(
@@ -589,7 +593,11 @@ pub fn render_sidebar(
                                     .bottom(px(0.0))
                                     .flex()
                                     .items_center()
-                                    .child(render_spinner(view.spinner_frame, 11.0, p.text_brand)),
+                                    .child(render_smooth_spinner(
+                                        SharedString::from(format!("sess-spin-{sid}")),
+                                        11.0,
+                                        p.text_brand,
+                                    )),
                             )
                         })
                         .when(

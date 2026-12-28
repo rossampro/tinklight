@@ -1,7 +1,13 @@
+pub mod chat_motion;
 pub mod icons;
 pub mod markdown;
 pub mod selectable_text;
 pub mod text_input;
+
+pub use chat_motion::{
+    SmoothScrollState, StreamRevealState, render_animated_chevron, render_smooth_spinner,
+    render_streaming_pulse, render_thinking_wave, wrap_smooth_scroll,
+};
 
 pub use icons::{PortalIcon, SPINNER_FRAME_COUNT, render_icon, render_spinner, spinner_svg_bytes};
 pub use markdown::{

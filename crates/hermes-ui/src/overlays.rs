@@ -190,6 +190,7 @@ pub enum PaletteCmd {
     UiTextLarger,
     UiTextSmaller,
     UiTextReset,
+    ToggleSmoothAnimations,
     PopOutWindow,
     FindInPage,
 }
@@ -239,6 +240,10 @@ pub fn palette_items() -> Vec<(String, PaletteCmd)> {
         (
             "Reset interface text scale (100%)".to_string(),
             PaletteCmd::UiTextReset,
+        ),
+        (
+            "Toggle smooth chat animations".to_string(),
+            PaletteCmd::ToggleSmoothAnimations,
         ),
         (
             "Pop out active chat window".to_string(),

@@ -8,7 +8,7 @@ use crate::app_view::HermesAppView;
 use crate::bridge::AppCommand;
 use crate::bot_pages::input_field;
 use crate::pages::page_header;
-use crate::primitives::{PortalIcon, render_icon, render_markdown, render_spinner};
+use crate::primitives::{PortalIcon, render_icon, render_markdown, render_smooth_spinner};
 use crate::state::KanbanDetailTab;
 
 pub const KANBAN_LANES: &[(&str, &str)] = &[
@@ -1121,7 +1121,11 @@ pub fn render_board_page(
                                     .items_center()
                                     .gap(px(5.0))
                                     .when(is_running, |d| {
-                                        d.child(render_spinner(view.spinner_frame, 10.0, p.status_online))
+                                        d.child(render_smooth_spinner(
+                                            SharedString::from(format!("kb-card-spin-{tid}")),
+                                            10.0,
+                                            p.status_online,
+                                        ))
                                     })
                                     .child(
                                         div()
@@ -1790,7 +1794,7 @@ pub fn render_kanban_task_modal(
                                 .child(lane_display_label(&cur_status)),
                         )
                         .when(view.state.kanban_task_detail_loading, |d| {
-                            d.child(render_spinner(view.spinner_frame, 12.0, p.text_brand))
+                            d.child(render_smooth_spinner("kb-modal-spin", 12.0, p.text_brand))
                         }),
                 )
                 .child(

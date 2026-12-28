@@ -5,7 +5,7 @@ use gpui::{
 use hermes_theme::{FONT_MONO, TITLEBAR_HEIGHT, TYPE_KEYCAP, TYPE_META, to_hsla};
 
 use crate::app_view::HermesAppView;
-use crate::primitives::{PortalIcon, render_icon, render_spinner};
+use crate::primitives::{PortalIcon, render_icon, render_smooth_spinner};
 use crate::state::{
     ActiveOverlay, ActivePage, AttentionLevel, ConnectionBanner, TabContextMenuState,
 };
@@ -116,7 +116,11 @@ pub fn render_titlebar(
                         this.select_tab(idx, cx);
                     }))
                     .when(tab_attn == AttentionLevel::Running, |d| {
-                        d.child(render_spinner(view.spinner_frame, 11.0, p.text_brand))
+                        d.child(render_smooth_spinner(
+                            SharedString::from(format!("tab-spin-{idx}")),
+                            11.0,
+                            p.text_brand,
+                        ))
                     })
                     .when_some(tab_dot, |d, color| {
                         d.child(

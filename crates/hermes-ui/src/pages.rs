@@ -682,6 +682,95 @@ fn render_settings(
                         .child("Scales sidebars, tabs, menus, Kanban, and settings independently of chat text size."),
                 )
         })
+        .child({
+            let smooth_on = view.state.prefs.smooth_animations;
+            div()
+                .flex()
+                .flex_col()
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Smooth chat animations"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("set-smooth-anim-on")
+                                        .cursor_pointer()
+                                        .px(px(12.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .bg(to_hsla(if smooth_on {
+                                            p.surface_brand_selected
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .border_1()
+                                        .border_color(to_hsla(if smooth_on {
+                                            p.stroke_brand
+                                        } else {
+                                            p.stroke_hairline
+                                        }))
+                                        .hover(move |s| s.bg(hover))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
+                                        .text_color(to_hsla(p.text_primary))
+                                        .on_click(cx.listener(|this, _, _win, cx| {
+                                            this.set_smooth_animations(true, cx);
+                                        }))
+                                        .child("On"),
+                                )
+                                .child(
+                                    div()
+                                        .id("set-smooth-anim-off")
+                                        .cursor_pointer()
+                                        .px(px(12.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .bg(to_hsla(if !smooth_on {
+                                            p.surface_brand_selected
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .border_1()
+                                        .border_color(to_hsla(if !smooth_on {
+                                            p.stroke_brand
+                                        } else {
+                                            p.stroke_hairline
+                                        }))
+                                        .hover(move |s| s.bg(hover))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
+                                        .text_color(to_hsla(p.text_primary))
+                                        .on_click(cx.listener(|this, _, _win, cx| {
+                                            this.set_smooth_animations(false, cx);
+                                        }))
+                                        .child("Off"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child("Smooth wheel scrolling, paced streaming text reveal, and message transitions."),
+                )
+        })
         .child(
             div()
                 .flex()

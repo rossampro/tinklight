@@ -293,6 +293,8 @@ pub struct UiPreferences {
     pub pinned_sessions: Vec<String>,
     #[serde(default = "default_true")]
     pub show_thinking: bool,
+    #[serde(default = "default_true")]
+    pub smooth_animations: bool,
     #[serde(default)]
     pub minimize_to_tray: bool,
     #[serde(default)]
@@ -318,6 +320,7 @@ impl Default for UiPreferences {
             right_width: None,
             pinned_sessions: Vec::new(),
             show_thinking: true,
+            smooth_animations: true,
             minimize_to_tray: false,
             launch_at_login: false,
         }
@@ -388,6 +391,13 @@ pub struct ToolCallItem {
     pub image_path: Option<String>,
     pub done: bool,
     pub expanded: bool,
+    pub created_at: Option<std::time::Instant>,
+}
+
+impl ToolCallItem {
+    pub fn is_fresh(&self, window: std::time::Duration) -> bool {
+        self.created_at.is_some_and(|t| t.elapsed() < window)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,9 +425,14 @@ pub struct ChatMessage {
     pub timestamp: Option<String>,
     pub usage_summary: Option<String>,
     pub reactions: Vec<String>,
+    pub created_at: Option<std::time::Instant>,
 }
 
 impl ChatMessage {
+    pub fn is_fresh(&self, window: std::time::Duration) -> bool {
+        self.created_at.is_some_and(|t| t.elapsed() < window)
+    }
+
     pub fn user(text: String) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
@@ -435,6 +450,7 @@ impl ChatMessage {
             timestamp: Some(now_hm()),
             usage_summary: None,
             reactions: Vec::new(),
+            created_at: Some(std::time::Instant::now()),
         }
     }
 
@@ -455,6 +471,7 @@ impl ChatMessage {
             timestamp: Some(now_hm()),
             usage_summary: None,
             reactions: Vec::new(),
+            created_at: Some(std::time::Instant::now()),
         }
     }
 
@@ -489,6 +506,7 @@ impl ChatMessage {
             timestamp: Some(now_hm()),
             usage_summary: None,
             reactions: Vec::new(),
+            created_at: Some(std::time::Instant::now()),
         }
     }
 
@@ -509,6 +527,7 @@ impl ChatMessage {
             timestamp: Some(now_hm()),
             usage_summary: None,
             reactions: Vec::new(),
+            created_at: Some(std::time::Instant::now()),
         }
     }
 
@@ -612,6 +631,7 @@ impl ChatMessage {
                         .collect()
                 })
                 .unwrap_or_default(),
+            created_at: None,
         })
     }
 }
@@ -2436,6 +2456,14 @@ impl AppState {
         true
     }
 
+    pub fn set_smooth_animations(&mut self, enabled: bool) {
+        if self.prefs.smooth_animations == enabled {
+            return;
+        }
+        self.prefs.smooth_animations = enabled;
+        self.prefs.save();
+    }
+
     pub fn toggle_agent_hidden(&mut self, profile: &str) {
         if self.hidden_set.contains(profile) {
             self.hidden_set.remove(profile);
@@ -2992,6 +3020,7 @@ impl AppState {
                             image_path: None,
                             done: false,
                             expanded: false,
+                            created_at: Some(std::time::Instant::now()),
                         });
                     }
                 }
@@ -3523,6 +3552,13 @@ impl AppState {
             && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
         {
             msg.notice_expanded = !msg.notice_expanded;
+            return;
+        }
+        if let Some(sk) = self.split_session.clone()
+            && let Some(tr) = self.transcripts.get_mut(&sk)
+            && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
+        {
+            msg.notice_expanded = !msg.notice_expanded;
         }
     }
 
@@ -3613,11 +3649,26 @@ impl AppState {
             && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
         {
             msg.thinking_expanded = !msg.thinking_expanded;
+            return;
+        }
+        if let Some(sk) = self.split_session.clone()
+            && let Some(tr) = self.transcripts.get_mut(&sk)
+            && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
+        {
+            msg.thinking_expanded = !msg.thinking_expanded;
         }
     }
 
     pub fn toggle_tool(&mut self, msg_id: &str, tool_idx: usize) {
         if let Some(tr) = self.active_transcript_mut()
+            && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
+            && let Some(t) = msg.tools.get_mut(tool_idx)
+        {
+            t.expanded = !t.expanded;
+            return;
+        }
+        if let Some(sk) = self.split_session.clone()
+            && let Some(tr) = self.transcripts.get_mut(&sk)
             && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
             && let Some(t) = msg.tools.get_mut(tool_idx)
         {
@@ -4898,5 +4949,25 @@ mod tests {
         assert!((st.prefs.ui_text_scale - UI_TEXT_SCALE_DEFAULT).abs() < 0.001);
         assert!(st.set_ui_text_scale(1.25));
         assert!(!st.set_ui_text_scale(1.25));
+    }
+
+    #[test]
+    fn smooth_animations_pref_defaults_and_freshness() {
+        assert!(UiPreferences::default().smooth_animations);
+        let loaded: UiPreferences = serde_json::from_str("{}").expect("empty prefs json");
+        assert!(loaded.smooth_animations);
+
+        let live = ChatMessage::user("hello".to_string());
+        assert!(live.created_at.is_some());
+        assert!(live.is_fresh(std::time::Duration::from_secs(1)));
+
+        let hist = ChatMessage::from_transcript(&TranscriptMessage {
+            role: "user".to_string(),
+            content: Some(serde_json::Value::String("old".to_string())),
+            ..Default::default()
+        })
+        .expect("historical message");
+        assert!(hist.created_at.is_none());
+        assert!(!hist.is_fresh(std::time::Duration::from_secs(1)));
     }
 }

@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, MouseButton, SharedString, Window, div, list,
-    prelude::*, px,
+    Animation, AnimationExt, AnyElement, ClipboardItem, Context, FontWeight, MouseButton,
+    SharedString, Window, div, ease_out_quint, list, prelude::*, px,
 };
 use hermes_protocol::{ServerRequestKind, fuzzy_rank};
 use hermes_theme::{FONT_DISPLAY, FONT_MONO, TYPE_BODY, TYPE_DISPLAY_LG, TYPE_META, to_hsla};
@@ -8,9 +10,10 @@ use serde_json::json;
 
 use crate::app_view::HermesAppView;
 use crate::primitives::{
-    ImageClickCallback, PortalIcon, SelectFocusCallback, VideoClickCallback, render_icon,
-    render_image_card, render_markdown, render_selectable_text, render_video_card,
-    resolve_image_source,
+    ImageClickCallback, PortalIcon, SelectFocusCallback, StreamRevealState, VideoClickCallback,
+    render_animated_chevron, render_icon, render_image_card, render_markdown,
+    render_selectable_text, render_smooth_spinner, render_streaming_pulse, render_thinking_wave,
+    render_video_card, resolve_image_source, wrap_smooth_scroll,
 };
 use crate::state::{ChatMessage, MessageRole, PendingRequest, extract_html_code_block};
 
@@ -79,7 +82,6 @@ pub fn render_transcript(
         return render_empty_hero(view, cx).into_any_element();
     }
 
-    let msg_count = tr.messages.len();
     let show_ts = view.state.prefs.show_timestamps;
     let show_thinking = view.state.prefs.show_thinking;
     let chat_font_size = view.state.prefs.chat_font_size;
@@ -87,11 +89,18 @@ pub fn render_transcript(
     let selecting_id = view.state.selecting_message_id.clone();
     let select_input = view.select_msg_input.clone();
     let list_state = view.transcript_list.clone();
-    let scrolled_up = msg_count > 3 && list_state.logical_scroll_top().item_ix + 3 < msg_count;
+    let max_scroll = f32::from(list_state.max_offset_for_scrollbar().y).max(0.0);
+    let cur_scroll = (-f32::from(list_state.scroll_px_offset_for_scrollbar().y)).clamp(0.0, max_scroll);
+    let scrolled_up = max_scroll > 40.0
+        && !list_state.is_following_tail()
+        && (max_scroll - cur_scroll) > 48.0;
+    let smooth_on = view.state.prefs.smooth_animations;
+    let scroll_anim = std::rc::Rc::clone(&view.transcript_scroll_anim);
+    let transition_seq = view.transcript_transition_seq;
     let view_entity = cx.entity();
 
     let list_el = list(list_state, move |idx, win, cx| {
-        let (msg, is_match, copied_feedback) = {
+        let (msg, is_match, copied_feedback, visible_text_len) = {
             let v = view_entity.read(cx);
             let Some(m) = v
                 .state
@@ -101,10 +110,14 @@ pub fn render_transcript(
             else {
                 return div().into_any_element();
             };
+            let vlen = (m.streaming && v.state.prefs.smooth_animations)
+                .then(|| v.stream_reveals.get(&m.id).map(|s| s.displayed_len))
+                .flatten();
             (
                 m,
                 v.state.find_matches.contains(&idx),
                 v.state.copied_feedback.clone(),
+                vlen,
             )
         };
         let is_selecting = selecting_id.as_deref() == Some(msg.id.as_str());
@@ -122,6 +135,7 @@ pub fn render_transcript(
                 is_match,
                 is_selecting,
                 copied_feedback.as_deref(),
+                visible_text_len,
                 &remote_images,
                 select_input.clone(),
                 view_entity.clone(),
@@ -132,6 +146,8 @@ pub fn render_transcript(
     })
     .size_full();
 
+    let scroll_wrapped = wrap_smooth_scroll(list_el.into_any_element(), scroll_anim, smooth_on);
+
     let hover = to_hsla(p.surface_hover);
     div()
         .relative()
@@ -141,7 +157,17 @@ pub fn render_transcript(
         .w_full()
         .overflow_hidden()
         .bg(to_hsla(p.stage))
-        .child(div().flex_1().w_full().child(list_el))
+        .child(
+            div()
+                .flex_1()
+                .w_full()
+                .child(scroll_wrapped)
+                .with_animation(
+                    SharedString::from(format!("transcript-switch-{transition_seq}")),
+                    Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                    |el, d| el.opacity(0.35 + 0.65 * d),
+                ),
+        )
         .when(scrolled_up, |d| {
             d.child(
                 div()
@@ -160,11 +186,15 @@ pub fn render_transcript(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(to_hsla(p.text_primary))
                     .hover(move |s| s.bg(hover))
-                    .on_click(cx.listener(|this, _, _win, cx| {
-                        this.transcript_list.scroll_to_end();
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, win, cx| {
+                        this.smooth_scroll_transcript_to_end(win, cx);
                     }))
-                    .child("↓ Jump to latest"),
+                    .child("↓ Jump to latest")
+                    .with_animation(
+                        "jump-to-latest-enter",
+                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                        |el, d| el.opacity(d).mb(px(-6.0 * (1.0 - d))),
+                    ),
             )
         })
         .into_any_element()
@@ -309,12 +339,13 @@ fn render_message_row(
     is_find_match: bool,
     is_selecting: bool,
     copied_feedback: Option<&str>,
+    visible_text_len: Option<usize>,
     remote_images: &std::collections::HashMap<String, gpui::ImageSource>,
     select_input: gpui::Entity<crate::primitives::TextInput>,
     view_entity: gpui::Entity<HermesAppView>,
     window: &mut Window,
     cx: &mut gpui::App,
-) -> gpui::Div {
+) -> AnyElement {
     let chat_selection = view_entity.read(cx).chat_selection.clone();
     let on_sel_focus: SelectFocusCallback = {
         let ve = view_entity.clone();
@@ -338,7 +369,8 @@ fn render_message_row(
         .py(px(10.0))
         .when(is_find_match, |d| d.bg(to_hsla(p.surface_brand_selected)));
 
-    match msg.role {
+    let is_fresh = msg.is_fresh(Duration::from_millis(650));
+    let row = match msg.role {
         MessageRole::User => {
             let actions = render_message_actions(
                 msg,
@@ -479,11 +511,6 @@ fn render_message_row(
                     .unwrap_or("System message")
                     .trim();
                 let preview: String = first_line.chars().take(100).collect();
-                let chevron = if msg.notice_expanded {
-                    PortalIcon::ChevronDown
-                } else {
-                    PortalIcon::ChevronRight
-                };
                 let mid = msg.id.clone();
                 let ve_toggle = view_entity.clone();
                 let copy_text = msg.text.clone();
@@ -526,7 +553,12 @@ fn render_message_row(
                                     .min_w_0()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(render_icon(chevron, 10.0, p.text_quaternary))
+                                    .child(render_animated_chevron(
+                                        SharedString::from(format!("sys-chev-{}", msg.id)),
+                                        msg.notice_expanded,
+                                        10.0,
+                                        p.text_quaternary,
+                                    ))
                                     .child(
                                         div()
                                             .flex_1()
@@ -579,7 +611,13 @@ fn render_message_row(
                             .font_family(FONT_MONO)
                             .text_size(px((chat_font_size - 2.0).max(10.0)))
                             .text_color(to_hsla(p.text_secondary))
-                            .child(msg.text.clone()),
+                            .child(msg.text.clone())
+                            .with_animation(
+                                SharedString::from(format!("sys-expand-{}", msg.id)),
+                                Animation::new(Duration::from_millis(160))
+                                    .with_easing(ease_out_quint()),
+                                |el, d| el.opacity(d).mt(px(4.0 * (1.0 - d))),
+                            ),
                     );
                 }
                 outer.child(card)
@@ -633,11 +671,6 @@ fn render_message_row(
             } else {
                 format!("{} chars", msg.text.chars().count())
             };
-            let chevron = if msg.notice_expanded {
-                PortalIcon::ChevronDown
-            } else {
-                PortalIcon::ChevronRight
-            };
             let mid = msg.id.clone();
             let ve_toggle = view_entity.clone();
             let copy_text = msg.text.clone();
@@ -686,7 +719,12 @@ fn render_message_row(
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
-                                        .child(render_icon(chevron, 11.0, p.text_quaternary)),
+                                        .child(render_animated_chevron(
+                                            SharedString::from(format!("notice-chev-{}", msg.id)),
+                                            msg.notice_expanded,
+                                            11.0,
+                                            p.text_quaternary,
+                                        )),
                                 )
                                 .child(
                                     div()
@@ -778,7 +816,13 @@ fn render_message_row(
                             Some(on_img_n),
                             Some(on_vid_n),
                             Some((&chat_selection, &on_sel_focus)),
-                        )),
+                        ))
+                        .with_animation(
+                            SharedString::from(format!("notice-expand-{}", msg.id)),
+                            Animation::new(Duration::from_millis(160))
+                                .with_easing(ease_out_quint()),
+                            |el, d| el.opacity(d).mt(px(4.0 * (1.0 - d))),
+                        ),
                 );
             }
 
@@ -836,19 +880,22 @@ fn render_message_row(
                             .on_click(move |_, _, cx| {
                                 let mid = mid.clone();
                                 ve.update(cx, |v, cx| {
-                                    v.state.toggle_thinking(&mid);
-                                    cx.notify();
+                                    v.toggle_thinking(&mid, cx);
                                 });
                             })
-                            .child(render_icon(
-                                if msg.thinking_expanded {
-                                    PortalIcon::ChevronDown
-                                } else {
-                                    PortalIcon::ChevronRight
-                                },
+                            .child(render_animated_chevron(
+                                SharedString::from(format!("think-chev-{}", msg.id)),
+                                msg.thinking_expanded,
                                 10.0,
                                 p.text_quaternary,
                             ))
+                            .when(msg.streaming && msg.text.is_empty(), |d| {
+                                d.child(render_smooth_spinner(
+                                    SharedString::from(format!("think-spin-{}", msg.id)),
+                                    10.0,
+                                    p.text_brand,
+                                ))
+                            })
                             .child(div().flex_1().min_w_0().truncate().child(header_label)),
                     );
 
@@ -872,7 +919,13 @@ fn render_message_row(
                                 None,
                                 None,
                                 Some((&chat_selection, &on_sel_focus)),
-                            )),
+                            ))
+                            .with_animation(
+                                SharedString::from(format!("think-expand-{}", msg.id)),
+                                Animation::new(Duration::from_millis(160))
+                                    .with_easing(ease_out_quint()),
+                                |el, d| el.opacity(d).mt(px(4.0 * (1.0 - d))),
+                            ),
                     );
                 }
 
@@ -910,8 +963,7 @@ fn render_message_row(
                     .on_click(move |_, _, cx| {
                         let mid = mid.clone();
                         ve.update(cx, |v, cx| {
-                            v.state.toggle_tool(&mid, t_idx);
-                            cx.notify();
+                            v.toggle_tool(&mid, t_idx, cx);
                         });
                     })
                     .child(
@@ -920,17 +972,18 @@ fn render_message_row(
                             .flex_row()
                             .items_center()
                             .gap(px(8.0))
-                            .child(render_icon(
-                                if tool.expanded {
-                                    PortalIcon::ChevronDown
-                                } else {
-                                    PortalIcon::ChevronRight
-                                },
+                            .child(render_animated_chevron(
+                                SharedString::from(format!("tool-chev-{}-{t_idx}", msg.id)),
+                                tool.expanded,
                                 10.0,
                                 p.text_quaternary,
                             ))
                             .child(
                                 div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(4.0))
                                     .px(px(6.0))
                                     .py(px(1.0))
                                     .rounded(px(4.0))
@@ -938,6 +991,16 @@ fn render_message_row(
                                     .text_size(hermes_theme::ui_px(11.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(to_hsla(badge_ink))
+                                    .when(!tool.done, |d| {
+                                        d.child(render_smooth_spinner(
+                                            SharedString::from(format!(
+                                                "tool-spin-{}-{t_idx}",
+                                                msg.id
+                                            )),
+                                            10.0,
+                                            badge_ink,
+                                        ))
+                                    })
                                     .child(status_lbl),
                             )
                             .child(
@@ -996,8 +1059,15 @@ fn render_message_row(
                     );
                 }
                 if tool.expanded {
+                    let mut exp = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden();
                     if let Some(args) = &tool.args_preview {
-                        card = card.child(
+                        exp = exp.child(
                             div()
                                 .w_full()
                                 .min_w_0()
@@ -1009,7 +1079,7 @@ fn render_message_row(
                         );
                     }
                     if let Some(res) = &tool.result_text {
-                        card = card.child(
+                        exp = exp.child(
                             div()
                                 .w_full()
                                 .min_w_0()
@@ -1020,8 +1090,32 @@ fn render_message_row(
                                 .child(res.clone()),
                         );
                     }
+                    card = card.child(exp.with_animation(
+                        SharedString::from(format!("tool-expand-{}-{t_idx}", msg.id)),
+                        Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                        |el, d| el.opacity(d).mt(px(4.0 * (1.0 - d))),
+                    ));
                 }
-                body = body.child(card);
+                let card_el: AnyElement = if !tool.done {
+                    card.with_animation(
+                        SharedString::from(format!("tool-pulse-{}-{t_idx}", msg.id)),
+                        Animation::new(Duration::from_millis(1100))
+                            .repeat_synced()
+                            .with_easing(gpui::pulsating_between(0.65, 1.0)),
+                        |el, a| el.opacity(a),
+                    )
+                    .into_any_element()
+                } else if tool.is_fresh(Duration::from_millis(650)) {
+                    card.with_animation(
+                        SharedString::from(format!("tool-enter-{}-{t_idx}", msg.id)),
+                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                        |el, d| el.opacity(d).mt(px(6.0 * (1.0 - d))),
+                    )
+                    .into_any_element()
+                } else {
+                    card.into_any_element()
+                };
+                body = body.child(card_el);
             }
 
             let on_img_a: ImageClickCallback = {
@@ -1040,6 +1134,19 @@ fn render_message_row(
                     });
                 })
             };
+            let shown_text = if msg.streaming {
+                if let Some(vlen) = visible_text_len {
+                    let safe_len = StreamRevealState::snap_to_char_boundary(
+                        &msg.text,
+                        vlen.min(msg.text.len()),
+                    );
+                    &msg.text[..safe_len]
+                } else {
+                    &msg.text
+                }
+            } else {
+                &msg.text
+            };
             if is_selecting && !msg.text.is_empty() {
                 body = body.child(render_select_box(
                     msg.id.clone(),
@@ -1049,9 +1156,9 @@ fn render_message_row(
                     window,
                     cx,
                 ));
-            } else if !msg.text.is_empty() {
+            } else if !shown_text.is_empty() {
                 body = body.child(render_markdown(
-                    &msg.text,
+                    shown_text,
                     p,
                     chat_font_size,
                     &msg.id,
@@ -1062,13 +1169,31 @@ fn render_message_row(
                     Some(on_vid_a.clone()),
                     Some((&chat_selection, &on_sel_focus)),
                 ));
+                if msg.streaming {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .pt(px(2.0))
+                            .child(render_streaming_pulse(
+                                SharedString::from(format!("stream-pulse-{}", msg.id)),
+                                p.text_brand,
+                            )),
+                    );
+                }
             } else if msg.streaming {
-                body = body.child(
-                    div()
-                        .text_size(hermes_theme::ui_px(TYPE_META))
-                        .text_color(to_hsla(p.text_tertiary))
-                        .child("Thinking…"),
-                );
+                let wave_label = if msg.tools.iter().any(|t| !t.done) {
+                    "Working"
+                } else {
+                    "Thinking"
+                };
+                body = body.child(render_thinking_wave(
+                    SharedString::from(format!("think-wave-{}", msg.id)),
+                    wave_label,
+                    p.text_brand,
+                    p.text_tertiary,
+                ));
             }
 
             for (mi, raw_media) in msg.media_paths.iter().enumerate() {
@@ -1169,6 +1294,16 @@ fn render_message_row(
 
             outer.child(body)
         }
+    };
+    if is_fresh {
+        row.with_animation(
+            SharedString::from(format!("msg-enter-{}", msg.id)),
+            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+            |el, d| el.opacity(d).mt(px(8.0 * (1.0 - d))),
+        )
+        .into_any_element()
+    } else {
+        row.into_any_element()
     }
 }
 
@@ -2349,12 +2484,9 @@ pub fn render_composer(
                                 }
                                 cx.notify();
                             }))
-                            .child(render_icon(
-                                if collapsed {
-                                    PortalIcon::ChevronRight
-                                } else {
-                                    PortalIcon::ChevronDown
-                                },
+                            .child(render_animated_chevron(
+                                "subagents-header-chev",
+                                !collapsed,
                                 10.0,
                                 p.text_quaternary,
                             ))
@@ -4162,11 +4294,13 @@ pub fn render_split_pane(
     let remote_images = std::rc::Rc::clone(&view.state.remote_images);
     let select_input = view.select_msg_input.clone();
     let list_state = view.split_transcript_list.clone();
+    let smooth_on = view.state.prefs.smooth_animations;
+    let split_scroll_anim = std::rc::Rc::clone(&view.split_transcript_scroll_anim);
     let view_entity = cx.entity();
     let key_for_list = split_key.clone();
 
     let transcript_el = list(list_state, move |idx, win, cx| {
-        let (msg, is_match, copied_feedback) = {
+        let (msg, is_match, copied_feedback, visible_text_len) = {
             let v = view_entity.read(cx);
             let Some(m) = v
                 .state
@@ -4177,7 +4311,10 @@ pub fn render_split_pane(
             else {
                 return div().into_any_element();
             };
-            (m, false, v.state.copied_feedback.clone())
+            let vlen = (m.streaming && v.state.prefs.smooth_animations)
+                .then(|| v.stream_reveals.get(&m.id).map(|s| s.displayed_len))
+                .flatten();
+            (m, false, v.state.copied_feedback.clone(), vlen)
         };
         div()
             .w_full()
@@ -4193,6 +4330,7 @@ pub fn render_split_pane(
                 is_match,
                 false,
                 copied_feedback.as_deref(),
+                visible_text_len,
                 &remote_images,
                 select_input.clone(),
                 view_entity.clone(),
@@ -4202,6 +4340,8 @@ pub fn render_split_pane(
             .into_any_element()
     })
     .size_full();
+    let transcript_el =
+        wrap_smooth_scroll(transcript_el.into_any_element(), split_scroll_anim, smooth_on);
 
     let input_focused = view
         .split_composer_input
