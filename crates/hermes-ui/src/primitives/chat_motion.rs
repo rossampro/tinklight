@@ -3,10 +3,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, DispatchPhase, Element, ElementId, FollowMode,
-    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, ListState,
-    ParentElement, ScrollDelta, ScrollWheelEvent, SharedString, SpringAnimation, SpringConfig,
-    Styled, Transformation, Window, div, px, radians, svg,
+    Animation, AnimationExt, AnyElement, App, AppContext, DispatchPhase, Element, ElementId,
+    FollowMode, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
+    ListState, ParentElement, ScrollDelta, ScrollWheelEvent, SharedString, SpringAnimation,
+    SpringConfig, Styled, Transformation, Window, div, px, radians, svg,
 };
 use hermes_theme::to_hsla;
 
@@ -186,6 +186,7 @@ impl Element for SmoothScrollCapture {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let current_view = window.current_view();
         let hitbox_id = hitbox.id;
         let scroll_state = Rc::clone(&self.scroll_state);
         let enabled = self.enabled;
@@ -199,7 +200,7 @@ impl Element for SmoothScrollCapture {
                 {
                     cx.stop_propagation();
                     scroll_state.borrow_mut().add_wheel_lines(delta.y);
-                    window.request_animation_frame();
+                    cx.notify(current_view);
                 }
                 ScrollDelta::Pixels(delta) if delta.y > px(0.0) => {
                     let mut st = scroll_state.borrow_mut();

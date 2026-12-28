@@ -4356,10 +4356,9 @@ impl HermesAppView {
         cx.notify();
     }
 
-    pub fn smooth_scroll_transcript_to_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn smooth_scroll_transcript_to_end(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.state.prefs.smooth_animations {
             self.transcript_scroll_anim.borrow_mut().start_scroll_to_end();
-            window.request_animation_frame();
         } else {
             self.transcript_list.set_follow_mode(FollowMode::Tail);
             self.transcript_list.scroll_to_end();
@@ -5655,7 +5654,8 @@ impl Render for HermesAppView {
             self.stream_reveals.clear();
         }
         if need_frame {
-            window.request_animation_frame();
+            let entity = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(entity));
         }
 
         self.chat_selection.borrow_mut().begin_frame();
