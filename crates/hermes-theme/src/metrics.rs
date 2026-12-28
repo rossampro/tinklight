@@ -74,3 +74,10 @@ pub const TYPE_KEYCAP: f32 = 11.0;
 pub const FONT_DISPLAY: &str = "Oswald";
 pub const FONT_BODY: &str = "Mona Sans";
 pub const FONT_MONO: &str = "Cascadia Mono";
+
+/// Convert a nominal 16px-base UI font size into GPUI `Rems` so it scales
+/// dynamically with `window.set_rem_size(px(16.0 * ui_text_scale))`.
+#[inline]
+pub fn ui_px(size_px: f32) -> gpui::Rems {
+    gpui::rems(size_px / 16.0)
+}

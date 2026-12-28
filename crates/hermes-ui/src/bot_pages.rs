@@ -1,4 +1,4 @@
-﻿use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
 use hermes_theme::{FONT_MONO, TYPE_BODY, TYPE_META, to_hsla};
 use serde_json::Value;
 
@@ -142,7 +142,7 @@ pub fn render_agents_page(
                 ))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_primary))
                         .child(label),
                 )
@@ -214,7 +214,7 @@ pub fn render_agents_page(
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_primary))
                         .child(*label),
                 )
@@ -251,7 +251,7 @@ pub fn render_agents_page(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.surface_brand_selected))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_primary))
                     .child(msg),
             )
@@ -302,13 +302,13 @@ pub fn render_agents_page(
                                         .gap(px(2.0))
                                         .child(
                                             div()
-                                                .text_size(px(TYPE_BODY))
+                                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child("Live bot screen active"),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.0))
+                                                .text_size(hermes_theme::ui_px(11.0))
                                                 .text_color(to_hsla(p.text_tertiary))
                                                 .child("Open the Screen tab to view or take over."),
                                         ),
@@ -322,7 +322,7 @@ pub fn render_agents_page(
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(move |this, _, win, cx| {
                                     this.state.active_profile = open_prof.clone();
@@ -375,7 +375,7 @@ pub fn render_agents_page(
                                         .gap(px(4.0))
                                         .child(
                                             div()
-                                                .text_size(px(TYPE_BODY))
+                                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(to_hsla(p.text_primary))
                                                 .child(format!("Edit bot: {selected}")),
@@ -393,7 +393,7 @@ pub fn render_agents_page(
                                                         .py(px(3.0))
                                                         .rounded(px(4.0))
                                                         .bg(to_hsla(p.surface_keycap))
-                                                        .text_size(px(11.0))
+                                                        .text_size(hermes_theme::ui_px(11.0))
                                                         .text_color(to_hsla(p.text_secondary))
                                                         .hover(move |s| s.bg(hover))
                                                         .on_click(cx.listener(
@@ -415,7 +415,7 @@ pub fn render_agents_page(
                                                             .py(px(3.0))
                                                             .rounded(px(4.0))
                                                             .bg(to_hsla(p.danger_tint))
-                                                            .text_size(px(11.0))
+                                                            .text_size(hermes_theme::ui_px(11.0))
                                                             .text_color(to_hsla(p.text_danger))
                                                             .on_click(cx.listener(
                                                                 move |this, _, _win, cx| {
@@ -443,7 +443,7 @@ pub fn render_agents_page(
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     this.state.active_page = ActivePage::Chat;
@@ -456,14 +456,14 @@ pub fn render_agents_page(
                     d.child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_tertiary))
                             .child(sum),
                     )
                 })
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child("Default model"),
                 )
@@ -486,7 +486,7 @@ pub fn render_agents_page(
                                 .min_w_0()
                                 .truncate()
                                 .font_family(FONT_MONO)
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(if view.state.bot_model_pick.is_empty() {
                                     p.text_tertiary
                                 } else {
@@ -512,7 +512,7 @@ pub fn render_agents_page(
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_selected))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_primary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, win, cx| {
@@ -521,13 +521,13 @@ pub fn render_agents_page(
                                 .child("Choose modelâ€¦"),
                         ),
                 )
-                .child(div().text_size(px(TYPE_META)).text_color(to_hsla(p.text_secondary)).child("Display title"))
+                .child(div().text_size(hermes_theme::ui_px(TYPE_META)).text_color(to_hsla(p.text_secondary)).child("Display title"))
                 .child(input_field("bot-title-inp", &view.bot_title_input, window, p, false, cx))
-                .child(div().text_size(px(TYPE_META)).text_color(to_hsla(p.text_secondary)).child("Badge color"))
+                .child(div().text_size(hermes_theme::ui_px(TYPE_META)).text_color(to_hsla(p.text_secondary)).child("Badge color"))
                 .child(color_swatches)
-                .child(div().text_size(px(TYPE_META)).text_color(to_hsla(p.text_secondary)).child("Description"))
+                .child(div().text_size(hermes_theme::ui_px(TYPE_META)).text_color(to_hsla(p.text_secondary)).child("Description"))
                 .child(input_field("bot-desc-inp", &view.bot_desc_input, window, p, false, cx))
-                .child(div().text_size(px(TYPE_META)).text_color(to_hsla(p.text_secondary)).child("SOUL.md instructions"))
+                .child(div().text_size(hermes_theme::ui_px(TYPE_META)).text_color(to_hsla(p.text_secondary)).child("SOUL.md instructions"))
                 .child(input_field("bot-soul-inp", &view.bot_soul_input, window, p, true, cx))
                 .child(
                     div()
@@ -544,7 +544,7 @@ pub fn render_agents_page(
                                 .py(px(7.0))
                                 .rounded(px(6.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
@@ -589,7 +589,7 @@ pub fn render_agents_page(
                                     .py(px(7.0))
                                     .rounded(px(6.0))
                                     .bg(to_hsla(p.badge_red_fill))
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.badge_red_ink))
                                     .on_click(cx.listener(move |this, _, _win, cx| {
                                         let _ = this.cmd_tx.send(AppCommand::DeleteProfile {
@@ -616,7 +616,7 @@ pub fn render_agents_page(
                 .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.text_primary))
                         .child("Create new bot"),
@@ -643,7 +643,7 @@ pub fn render_agents_page(
                                 .py(px(7.0))
                                 .rounded(px(6.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -726,7 +726,7 @@ pub fn render_groups_page(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.surface_brand_selected))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_primary))
                     .child(msg),
             )
@@ -758,7 +758,7 @@ pub fn render_groups_page(
                     } else {
                         p.stroke_hairline
                     }))
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_primary))
                     .on_click(cx.listener(move |this, _, _win, cx| {
                         if this.state.new_group_members.contains(&n) {
@@ -804,7 +804,7 @@ pub fn render_groups_page(
                                 .py(px(7.0))
                                 .rounded(px(6.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     let name = this.group_name_input.read(cx).text.trim().to_string();
@@ -864,7 +864,7 @@ pub fn render_groups_page(
                 }))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_primary))
                         .child(format!("{} ({})", room.name, room.members.len())),
                 )
@@ -896,7 +896,7 @@ pub fn render_groups_page(
         if events.is_empty() {
             feed = feed.child(
                 div()
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_tertiary))
                     .child("No messages yet in this room."),
             );
@@ -925,14 +925,14 @@ pub fn render_groups_page(
                         .border_color(to_hsla(p.stroke_hairline))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(to_hsla(p.text_brand))
                                 .child(sender),
                         )
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .text_color(to_hsla(p.text_primary))
                                 .child(body),
                         ),
@@ -953,7 +953,7 @@ pub fn render_groups_page(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(to_hsla(p.text_primary))
                                 .child(room.name.clone()),
@@ -971,7 +971,7 @@ pub fn render_groups_page(
                                         .py(px(4.0))
                                         .rounded(px(5.0))
                                         .bg(to_hsla(p.surface_keycap))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_secondary))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
                                             let _ = this.cmd_tx.send(AppCommand::StopGroup {
@@ -989,7 +989,7 @@ pub fn render_groups_page(
                                         .py(px(4.0))
                                         .rounded(px(5.0))
                                         .bg(to_hsla(p.badge_red_fill))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.badge_red_ink))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
                                             let _ = this.cmd_tx.send(AppCommand::DisbandGroup {
@@ -1025,7 +1025,7 @@ pub fn render_groups_page(
                                     .py(px(8.0))
                                     .rounded(px(6.0))
                                     .bg(to_hsla(p.surface_brand))
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(to_hsla(p.text_on_brand))
                                     .on_click(cx.listener(move |this, _, _win, cx| {
@@ -1049,7 +1049,7 @@ pub fn render_groups_page(
     } else if view.state.group_rooms.is_empty() {
         page = page.child(
             div()
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child(if view.state.groups_caps.is_none() {
                     "Hosted groups not available on this gateway."

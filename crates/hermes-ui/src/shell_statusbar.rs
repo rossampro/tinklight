@@ -139,7 +139,7 @@ pub fn render_status_bar(
         .border_t_1()
         .border_color(to_hsla(p.stroke_divider))
         .font_family(FONT_MONO)
-        .text_size(px(11.0))
+        .text_size(hermes_theme::ui_px(11.0))
         .text_color(to_hsla(p.text_tertiary))
         // Left cluster
         .child(

@@ -40,14 +40,14 @@ pub fn render_provider_usage_panel(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.text_primary))
                         .child("Provider Usage & Quotas"),
                 )
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(if loading && !view.state.provider_usage_cards.is_empty() {
                             if let Some(ts) = &view.state.provider_usage_checked_at {
@@ -97,7 +97,7 @@ pub fn render_provider_usage_panel(
                                 } else {
                                     p.stroke_hairline
                                 }))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(if active {
                                     p.text_brand
                                 } else {
@@ -124,7 +124,7 @@ pub fn render_provider_usage_panel(
                         .py(px(4.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_brand))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_on_brand))
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             this.state.provider_usage_loading = true;
@@ -152,7 +152,7 @@ pub fn render_provider_usage_panel(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.surface_brand_selected))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_brand))
                     .child(note),
             )
@@ -172,7 +172,7 @@ pub fn render_provider_usage_panel(
                 .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(if loading {
                             "Querying attached providers (ChatGPT, Claude, Nous, OpenRouter)…"
@@ -191,7 +191,7 @@ pub fn render_provider_usage_panel(
                             .bg(to_hsla(p.surface_keycap))
                             .border_1()
                             .border_color(to_hsla(p.stroke_hairline))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_primary))
                             .hover(move |s| s.bg(hover))
                             .on_click(cx.listener(move |this, _, _win, cx| {
@@ -271,7 +271,7 @@ fn render_usage_card(
                         .gap(px(7.0))
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(to_hsla(p.text_primary))
                                 .child(card.display_name.clone()),
@@ -282,7 +282,7 @@ fn render_usage_card(
                                 .py(px(1.0))
                                 .rounded(px(999.0))
                                 .bg(to_hsla(status_bg))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(to_hsla(status_fg))
                                 .child(status_label),
@@ -294,7 +294,7 @@ fn render_usage_card(
                                     .py(px(1.0))
                                     .rounded(px(999.0))
                                     .bg(to_hsla(p.surface_brand_selected))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(to_hsla(p.text_brand))
                                     .child(plan),
@@ -308,7 +308,7 @@ fn render_usage_card(
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.surface_keycap))
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .child(src),
                             )
@@ -324,7 +324,7 @@ fn render_usage_card(
                             d.child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .child(format!("Cached {ts}")),
                             )
@@ -340,7 +340,7 @@ fn render_usage_card(
                                     .bg(to_hsla(p.surface_brand_selected))
                                     .border_1()
                                     .border_color(to_hsla(p.stroke_brand))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_brand))
                                     .hover(move |s| s.bg(hover))
                                     .on_click(cx.listener(move |this, _, _win, cx| {
@@ -366,7 +366,7 @@ fn render_usage_card(
                                     .bg(to_hsla(p.surface_keycap))
                                     .border_1()
                                     .border_color(to_hsla(p.stroke_hairline))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_primary))
                                     .hover(move |s| s.bg(hover))
                                     .on_click(cx.listener(move |this, _, _win, cx| {
@@ -407,7 +407,7 @@ fn render_usage_card(
                         .rounded(px(5.0))
                         .bg(to_hsla(p.canvas))
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .child(line.clone())
                 })),
@@ -421,7 +421,7 @@ fn render_usage_card(
                 .py(px(6.0))
                 .rounded(px(6.0))
                 .bg(to_hsla(p.badge_amber_fill))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.badge_amber_ink))
                 .child(note.clone()),
         );
@@ -439,7 +439,7 @@ fn render_usage_card(
                 } else {
                     p.danger_tint
                 }))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(if is_unavail {
                     p.text_tertiary
                 } else {
@@ -469,7 +469,7 @@ fn render_usage_card(
                 .border_t_1()
                 .border_color(to_hsla(p.stroke_divider))
                 .font_family(FONT_MONO)
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_tertiary))
                 .child(local_parts.join(" · ")),
         );
@@ -520,7 +520,7 @@ fn render_usage_window(win: &UsageWindowRow, p: &hermes_theme::PortalPalette) ->
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(to_hsla(p.text_primary))
                                 .child(win.label.clone()),
@@ -532,7 +532,7 @@ fn render_usage_window(win: &UsageWindowRow, p: &hermes_theme::PortalPalette) ->
                                     .py(px(1.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.surface_keycap))
-                                    .text_size(px(9.0))
+                                    .text_size(hermes_theme::ui_px(9.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .child("model"),
                             )
@@ -541,7 +541,7 @@ fn render_usage_window(win: &UsageWindowRow, p: &hermes_theme::PortalPalette) ->
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(right_parts.join(" · ")),
                 ),
@@ -565,7 +565,7 @@ fn render_usage_window(win: &UsageWindowRow, p: &hermes_theme::PortalPalette) ->
             d.child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(10.0))
+                    .text_size(hermes_theme::ui_px(10.0))
                     .text_color(to_hsla(p.text_tertiary))
                     .child(detail),
             )

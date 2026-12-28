@@ -97,7 +97,7 @@ pub fn render_status_banner(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(ink))
                     .child(label),
             )
@@ -116,7 +116,7 @@ pub fn render_status_banner(
                                 .py(px(2.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     this.request_reconnect(cx);
@@ -132,7 +132,7 @@ pub fn render_status_banner(
                             .py(px(2.0))
                             .rounded(px(4.0))
                             .bg(to_hsla(p.surface_keycap))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_secondary))
                             .on_click(|_, _, _| {
                                 let _ = hermes_host::open_logs_dir();
@@ -187,6 +187,9 @@ pub enum PaletteCmd {
     ChatFontLarger,
     ChatFontSmaller,
     ChatFontReset,
+    UiTextLarger,
+    UiTextSmaller,
+    UiTextReset,
     PopOutWindow,
     FindInPage,
 }
@@ -224,6 +227,18 @@ pub fn palette_items() -> Vec<(String, PaletteCmd)> {
         (
             "Reset chat text size (Ctrl+0)".to_string(),
             PaletteCmd::ChatFontReset,
+        ),
+        (
+            "Increase interface text scale".to_string(),
+            PaletteCmd::UiTextLarger,
+        ),
+        (
+            "Decrease interface text scale".to_string(),
+            PaletteCmd::UiTextSmaller,
+        ),
+        (
+            "Reset interface text scale (100%)".to_string(),
+            PaletteCmd::UiTextReset,
         ),
         (
             "Pop out active chat window".to_string(),
@@ -308,7 +323,7 @@ fn render_command_palette(
                     cx.stop_propagation();
                     this.exec_palette_cmd(cmd.clone(), win, cx);
                 }))
-                .text_size(px(TYPE_BODY))
+                .text_size(hermes_theme::ui_px(TYPE_BODY))
                 .text_color(to_hsla(p.text_primary))
                 .truncate()
                 .child(label),
@@ -350,7 +365,7 @@ fn render_command_palette(
                 .child(
                     div()
                         .font_family(FONT_DISPLAY)
-                        .text_size(px(TYPE_DISPLAY_SM))
+                        .text_size(hermes_theme::ui_px(TYPE_DISPLAY_SM))
                         .text_color(to_hsla(p.text_primary))
                         .child("COMMAND PALETTE"),
                 )
@@ -421,7 +436,7 @@ fn render_model_picker(
         list = list.child(
             div()
                 .p(px(12.0))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child("No matching models reported by gateway."),
         );
@@ -437,7 +452,7 @@ fn render_model_picker(
                         .px(px(10.0))
                         .pt(px(8.0))
                         .pb(px(3.0))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.text_quaternary))
                         .child(prov_name.to_ascii_uppercase()),
@@ -484,7 +499,7 @@ fn render_model_picker(
                             .min_w_0()
                             .truncate()
                             .font_family(FONT_MONO)
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_primary))
                             .child(model.clone()),
                     )
@@ -496,7 +511,7 @@ fn render_model_picker(
                                 .py(px(1.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(to_hsla(p.text_on_brand))
                                 .child("Active"),
@@ -545,7 +560,7 @@ fn render_model_picker(
                         .child(
                             div()
                                 .font_family(FONT_DISPLAY)
-                                .text_size(px(TYPE_DISPLAY_SM))
+                                .text_size(hermes_theme::ui_px(TYPE_DISPLAY_SM))
                                 .text_color(to_hsla(p.text_primary))
                                 .child(if view.state.model_picker_for_bot {
                                     "BOT DEFAULT MODEL"
@@ -555,7 +570,7 @@ fn render_model_picker(
                         )
                         .child(
                             div()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_quaternary))
                                 .child(format!("{} models", ranked.len())),
                         ),
@@ -660,7 +675,7 @@ fn render_find_bar(
         .child(
             div()
                 .font_family(FONT_MONO)
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child(count_lbl),
         )
@@ -669,7 +684,7 @@ fn render_find_bar(
                 .id("find-prev")
                 .cursor_pointer()
                 .px(px(4.0))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_secondary))
                 .on_click(cx.listener(|this, _, _win, cx| {
                     this.step_find_match(-1, cx);
@@ -681,7 +696,7 @@ fn render_find_bar(
                 .id("find-next")
                 .cursor_pointer()
                 .px(px(4.0))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_secondary))
                 .on_click(cx.listener(|this, _, _win, cx| {
                     this.step_find_match(1, cx);
@@ -752,7 +767,7 @@ fn render_session_picker(
             div()
                 .px(px(12.0))
                 .py(px(10.0))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child("No matching chats."),
         );
@@ -782,14 +797,14 @@ fn render_session_picker(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .text_color(to_hsla(p.text_primary))
                         .child(title),
                 )
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(prof),
                 ),
@@ -828,7 +843,7 @@ fn render_session_picker(
                 .child(
                     div()
                         .font_family(FONT_DISPLAY)
-                        .text_size(px(TYPE_DISPLAY_SM))
+                        .text_size(hermes_theme::ui_px(TYPE_DISPLAY_SM))
                         .text_color(to_hsla(p.text_primary))
                         .child("SWITCH CHAT"),
                 )
@@ -976,7 +991,7 @@ fn render_image_lightbox(
                         .min_w_0()
                         .truncate()
                         .font_family(FONT_MONO)
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_primary))
                         .child(lb.label),
                 )
@@ -995,7 +1010,7 @@ fn render_image_lightbox(
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -1018,7 +1033,7 @@ fn render_image_lightbox(
                                 } else {
                                     p.surface_keycap
                                 }))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(if zoom <= 0.0 {
                                     p.text_brand
                                 } else {
@@ -1044,7 +1059,7 @@ fn render_image_lightbox(
                                 } else {
                                     p.surface_keycap
                                 }))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_secondary))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     if let Some(ref mut s) = this.state.image_lightbox {
@@ -1062,7 +1077,7 @@ fn render_image_lightbox(
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -1080,7 +1095,7 @@ fn render_image_lightbox(
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_machine))
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child(zoom_label),
                         )
@@ -1093,7 +1108,7 @@ fn render_image_lightbox(
                                     .py(px(3.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.surface_keycap))
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.text_brand))
                                     .hover(move |s| s.bg(hover))
                                     .on_click(move |_, _, _| {
@@ -1114,7 +1129,7 @@ fn render_image_lightbox(
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, win, cx| {
@@ -1190,7 +1205,7 @@ fn render_video_player_modal(
                                 .min_w_0()
                                 .truncate()
                                 .font_family(FONT_MONO)
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .child(vp_state.label),
                         )
@@ -1210,7 +1225,7 @@ fn render_video_player_modal(
                                             .py(px(3.0))
                                             .rounded(px(4.0))
                                             .bg(to_hsla(p.surface_keycap))
-                                            .text_size(px(TYPE_META))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
                                             .text_color(to_hsla(p.text_brand))
                                             .hover(move |s| s.bg(hover))
                                             .on_click(move |_, _, _| {
@@ -1231,7 +1246,7 @@ fn render_video_player_modal(
                                         .py(px(3.0))
                                         .rounded(px(4.0))
                                         .bg(to_hsla(p.surface_keycap))
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(p.text_primary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(|this, _, win, cx| {
@@ -1249,7 +1264,7 @@ fn render_video_player_modal(
                         .items_center()
                         .justify_center()
                         .bg(gpui::rgb(0x000000))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(if let Some(ref err) = view.video_webview_error {
                             err.clone()

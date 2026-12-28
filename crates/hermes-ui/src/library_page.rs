@@ -254,7 +254,7 @@ pub fn render_library_page(
                             } else {
                                 p.stroke_hairline
                             }))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .font_weight(if active {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -317,7 +317,7 @@ pub fn render_library_page(
                             .bg(to_hsla(p.surface_brand_selected))
                             .border_1()
                             .border_color(to_hsla(p.stroke_brand))
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_brand))
                             .hover(move |s| s.bg(hover))
                             .on_click(cx.listener(|this, _, win, cx| {
@@ -351,7 +351,7 @@ pub fn render_library_page(
                 .bg(to_hsla(p.surface_machine))
                 .border_1()
                 .border_color(to_hsla(p.stroke_hairline))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child("No images, artifacts, files, or links found in loaded chats yet."),
         );
@@ -435,7 +435,7 @@ pub fn render_library_page(
                                             .py(px(1.0))
                                             .rounded(px(4.0))
                                             .bg(to_hsla(p.surface_brand_selected))
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(to_hsla(p.text_brand))
                                             .child(kind.label()),
@@ -445,7 +445,7 @@ pub fn render_library_page(
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(TYPE_BODY))
+                                            .text_size(hermes_theme::ui_px(TYPE_BODY))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(to_hsla(p.text_primary))
                                             .child(item.title),
@@ -466,7 +466,7 @@ pub fn render_library_page(
                                                 .py(px(3.0))
                                                 .rounded(px(4.0))
                                                 .bg(to_hsla(p.surface_brand))
-                                                .text_size(px(11.0))
+                                                .text_size(hermes_theme::ui_px(11.0))
                                                 .text_color(to_hsla(p.text_on_brand))
                                                 .on_click(cx.listener(move |this, _, win, cx| {
                                                     this.state.active_page = ActivePage::Chat;
@@ -484,7 +484,7 @@ pub fn render_library_page(
                                                 .py(px(3.0))
                                                 .rounded(px(4.0))
                                                 .bg(to_hsla(p.surface_brand))
-                                                .text_size(px(11.0))
+                                                .text_size(hermes_theme::ui_px(11.0))
                                                 .text_color(to_hsla(p.text_on_brand))
                                                 .on_click(cx.listener(move |this, _, win, cx| {
                                                     let (lp, ru) = if kind == LibraryKind::Link {
@@ -519,7 +519,7 @@ pub fn render_library_page(
                                                     .py(px(3.0))
                                                     .rounded(px(4.0))
                                                     .bg(to_hsla(p.surface_keycap))
-                                                    .text_size(px(11.0))
+                                                    .text_size(hermes_theme::ui_px(11.0))
                                                     .text_color(to_hsla(p.text_primary))
                                                     .hover(move |s| s.bg(hover))
                                                     .on_click(move |_, _, _| {
@@ -543,7 +543,7 @@ pub fn render_library_page(
                                             .py(px(3.0))
                                             .rounded(px(4.0))
                                             .bg(to_hsla(p.surface_keycap))
-                                            .text_size(px(11.0))
+                                            .text_size(hermes_theme::ui_px(11.0))
                                             .text_color(to_hsla(p.text_secondary))
                                             .hover(move |s| s.bg(hover))
                                             .on_click(move |_, _, cx| {
@@ -561,7 +561,7 @@ pub fn render_library_page(
                                             .py(px(3.0))
                                             .rounded(px(4.0))
                                             .bg(to_hsla(p.surface_selected))
-                                            .text_size(px(11.0))
+                                            .text_size(hermes_theme::ui_px(11.0))
                                             .text_color(to_hsla(p.text_primary))
                                             .on_click(cx.listener(move |this, _, _win, cx| {
                                                 this.state.active_page = ActivePage::Chat;
@@ -578,7 +578,7 @@ pub fn render_library_page(
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_tertiary))
                             .truncate()
                             .child(format!(

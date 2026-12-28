@@ -48,6 +48,7 @@ pub struct TextInput {
     pub max_height: Option<f32>,
     pub intercept_arrows: bool,
     pub font_size: f32,
+    pub scale_with_rem: bool,
     pub focus_handle: FocusHandle,
     dragging: bool,
     scroll_y: Rc<RefCell<f32>>,
@@ -84,6 +85,7 @@ impl TextInput {
             max_height: if multiline { Some(160.0) } else { None },
             intercept_arrows: false,
             font_size: TYPE_BODY,
+            scale_with_rem: true,
             focus_handle: cx.focus_handle(),
             dragging: false,
             scroll_y: Rc::new(RefCell::new(0.0)),
@@ -95,6 +97,11 @@ impl TextInput {
 
     pub fn with_font_size(mut self, size: f32) -> Self {
         self.font_size = size;
+        self
+    }
+
+    pub fn with_fixed_font_size(mut self) -> Self {
+        self.scale_with_rem = false;
         self
     }
 
@@ -682,8 +689,14 @@ impl TextInput {
             .w_full()
             .min_w_0()
             .overflow_hidden()
-            .text_size(px(self.font_size))
-            .line_height(px(self.font_size + 7.0))
+            .when(self.scale_with_rem, |d| {
+                d.text_size(hermes_theme::ui_px(self.font_size))
+                    .line_height(hermes_theme::ui_px(self.font_size + 7.0))
+            })
+            .when(!self.scale_with_rem, |d| {
+                d.text_size(px(self.font_size))
+                    .line_height(px(self.font_size + 7.0))
+            })
             .child(TextInputElement {
                 display_text,
                 is_placeholder,

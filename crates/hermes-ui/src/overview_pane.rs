@@ -414,7 +414,7 @@ pub fn render_overview_tab(
                 .min_w_0()
                 .text_center()
                 .font_family(FONT_DISPLAY)
-                .text_size(px(24.0))
+                .text_size(hermes_theme::ui_px(24.0))
                 .line_height(px(26.0))
                 .text_color(to_hsla(p.text_primary))
                 .child(display_label),
@@ -435,7 +435,7 @@ pub fn render_overview_tab(
                 )
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child(status.label()),
                 ),
@@ -452,7 +452,7 @@ pub fn render_overview_tab(
                 .border_1()
                 .border_color(to_hsla(p.stroke_hairline))
                 .font_family(FONT_MONO)
-                .text_size(px(10.0))
+                .text_size(hermes_theme::ui_px(10.0))
                 .text_color(to_hsla(p.text_tertiary))
                 .child(model_short),
         );
@@ -511,7 +511,7 @@ pub fn render_overview_tab(
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.text_primary))
                                     .child(summary),
                             ),
@@ -527,7 +527,7 @@ pub fn render_overview_tab(
                             .bg(to_hsla(p.surface_keycap))
                             .border_1()
                             .border_color(to_hsla(p.stroke_hairline))
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(to_hsla(p.text_primary))
                             .hover(move |s| s.bg(hover))
@@ -548,7 +548,7 @@ pub fn render_overview_tab(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_quaternary))
                         .child("Needs you"),
                 )
@@ -587,7 +587,7 @@ pub fn render_overview_tab(
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_danger))
                         .child(err.clone()),
                 )
@@ -601,7 +601,7 @@ pub fn render_overview_tab(
                         .bg(to_hsla(p.surface_keycap))
                         .border_1()
                         .border_color(to_hsla(p.stroke_hairline))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_primary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, cx| {
@@ -621,7 +621,7 @@ pub fn render_overview_tab(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child("No routines yet"),
                 )
@@ -635,7 +635,7 @@ pub fn render_overview_tab(
                         .bg(to_hsla(p.surface_keycap))
                         .border_1()
                         .border_color(to_hsla(p.stroke_hairline))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_primary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, win, cx| {
@@ -692,7 +692,7 @@ pub fn render_overview_tab(
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(if enabled {
                                         p.text_primary
                                     } else {
@@ -721,7 +721,7 @@ pub fn render_overview_tab(
                                 } else {
                                     p.stroke_hairline
                                 }))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(to_hsla(if is_pending {
                                     p.text_quaternary
@@ -777,7 +777,7 @@ pub fn render_overview_tab(
                             .flex_row()
                             .items_center()
                             .gap(px(4.0))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_brand))
                             .on_click(cx.listener(|this, _, win, cx| {
                                 this.open_page(ActivePage::Routines, win, cx);
@@ -795,7 +795,7 @@ pub fn render_overview_tab(
                             .w(px(22.0))
                             .h(px(22.0))
                             .rounded(px(5.0))
-                            .text_size(px(14.0))
+                            .text_size(hermes_theme::ui_px(14.0))
                             .text_color(to_hsla(p.text_quaternary))
                             .hover(move |s| s.bg(hover))
                             .on_click(cx.listener(|this, _, win, cx| {
@@ -840,7 +840,7 @@ pub fn render_overview_tab(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_quaternary))
                         .child("Items"),
                 )
@@ -852,7 +852,7 @@ pub fn render_overview_tab(
                             .rounded(px(99.0))
                             .bg(to_hsla(p.surface_brand_selected))
                             .font_family(FONT_MONO)
-                            .text_size(px(10.0))
+                            .text_size(hermes_theme::ui_px(10.0))
                             .text_color(to_hsla(p.text_brand))
                             .child(total_items.to_string()),
                     )
@@ -932,7 +932,7 @@ pub fn render_overview_tab(
     if total_items == 0 {
         items_card = items_card.child(
             div()
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child("Files from this chat show up here"),
         );
@@ -971,7 +971,7 @@ pub fn render_overview_tab(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .child(art.title.clone()),
                         )
@@ -979,7 +979,7 @@ pub fn render_overview_tab(
                             div()
                                 .flex_shrink_0()
                                 .font_family(FONT_MONO)
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child(meta),
                         ),
@@ -1017,7 +1017,7 @@ pub fn render_overview_tab(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .child(file.label.clone()),
                         )
@@ -1025,7 +1025,7 @@ pub fn render_overview_tab(
                             div()
                                 .flex_shrink_0()
                                 .font_family(FONT_MONO)
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child(meta),
                         ),
@@ -1058,7 +1058,7 @@ pub fn render_overview_tab(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_brand))
                                 .child(link.label.clone()),
                         )
@@ -1066,7 +1066,7 @@ pub fn render_overview_tab(
                             div()
                                 .flex_shrink_0()
                                 .font_family(FONT_MONO)
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child("LINK"),
                         ),
@@ -1124,7 +1124,7 @@ fn filter_chip(
         } else {
             p.stroke_hairline
         }))
-        .text_size(px(10.0))
+        .text_size(hermes_theme::ui_px(10.0))
         .font_weight(if active {
             FontWeight::SEMIBOLD
         } else {

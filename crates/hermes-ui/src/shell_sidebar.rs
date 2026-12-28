@@ -131,7 +131,7 @@ pub(crate) fn render_bot_avatar(
             .h(px(size_px))
             .rounded(px(radius_px))
             .bg(to_hsla(tile_color))
-            .text_size(px((size_px * 0.55).max(9.0)))
+            .text_size(hermes_theme::ui_px((size_px * 0.55).max(9.0)))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(to_hsla(rgb(0xf2f2f2)))
             .child(initial)
@@ -226,7 +226,7 @@ pub fn render_sidebar(
                 .flex_row()
                 .items_center()
                 .w_full()
-                .h(px(density.agent_row_height()))
+                .min_h(px(density.agent_row_height()))
                 .px(px(8.0))
                 .rounded(px(9.0))
                 .bg(to_hsla(if is_active_profile {
@@ -292,7 +292,7 @@ pub fn render_sidebar(
                                 .flex_1()
                                 .min_w_0()
                                 .pl(px(8.0))
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(if is_active_profile {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -327,7 +327,7 @@ pub fn render_sidebar(
             if density.show_inline_count() && !filtered.is_empty() {
                 agent_row = agent_row.child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_quaternary))
                         .mr(px(4.0))
                         .child(filtered.len().to_string()),
@@ -342,7 +342,7 @@ pub fn render_sidebar(
                         .px(px(4.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_quaternary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, win, cx| {
@@ -358,7 +358,7 @@ pub fn render_sidebar(
                         .px(px(5.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
-                        .text_size(px(13.0))
+                        .text_size(hermes_theme::ui_px(13.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -373,7 +373,7 @@ pub fn render_sidebar(
                         .px(px(4.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_quaternary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -512,7 +512,7 @@ pub fn render_sidebar(
                                     .py(px(2.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.surface_brand))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_on_brand))
                                     .on_click(cx.listener(|this, _, _win, cx| {
                                         this.commit_rename_session(cx);
@@ -525,7 +525,7 @@ pub fn render_sidebar(
                                     .cursor_pointer()
                                     .px(px(4.0))
                                     .py(px(2.0))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .on_click(cx.listener(|this, _, _win, cx| {
                                         this.cancel_rename_session(cx);
@@ -546,7 +546,7 @@ pub fn render_sidebar(
                         .items_center()
                         .mx(px(4.0))
                         .my(px(2.0))
-                        .h(px(density.session_row_height()))
+                        .min_h(px(density.session_row_height()))
                         .pr(px(8.0))
                         .rounded(px(6.0))
                         .when(is_active, |d| {
@@ -620,7 +620,7 @@ pub fn render_sidebar(
                                 .flex_1()
                                 .min_w_0()
                                 .pl(px(TITLE_ALIGN_X + 4.0))
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .text_color(to_hsla(if is_active {
                                     p.text_primary
                                 } else {
@@ -644,7 +644,7 @@ pub fn render_sidebar(
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_brand_selected))
                                 .font_family(hermes_theme::FONT_MONO)
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_brand))
                                 .child(format!("⚡{live_subs}")),
                         );
@@ -653,7 +653,7 @@ pub fn render_sidebar(
                             div()
                                 .flex_shrink_0()
                                 .mr(px(4.0))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_brand))
                                 .child("Working"),
                         );
@@ -675,7 +675,7 @@ pub fn render_sidebar(
                                 .py(px(1.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.danger_tint))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(to_hsla(p.text_danger))
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
@@ -695,7 +695,7 @@ pub fn render_sidebar(
                                 .cursor_pointer()
                                 .flex_shrink_0()
                                 .px(px(3.0))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_quaternary))
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
@@ -743,7 +743,7 @@ pub fn render_sidebar(
                                         .px(px(6.0))
                                         .py(px(2.0))
                                         .rounded(px(4.0))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_primary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(move |this, _, win, cx| {
@@ -764,7 +764,7 @@ pub fn render_sidebar(
                                         .px(px(6.0))
                                         .py(px(2.0))
                                         .rounded(px(4.0))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_secondary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener({
@@ -784,7 +784,7 @@ pub fn render_sidebar(
                                         .px(px(6.0))
                                         .py(px(2.0))
                                         .rounded(px(4.0))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_secondary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -806,7 +806,7 @@ pub fn render_sidebar(
                                         .px(px(6.0))
                                         .py(px(2.0))
                                         .rounded(px(4.0))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(if is_pinned {
                                             p.text_brand
                                         } else {
@@ -827,7 +827,7 @@ pub fn render_sidebar(
                                         .px(px(6.0))
                                         .py(px(2.0))
                                         .rounded(px(4.0))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_secondary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -843,7 +843,7 @@ pub fn render_sidebar(
                                         .px(px(6.0))
                                         .py(px(2.0))
                                         .rounded(px(4.0))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_danger))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -858,7 +858,7 @@ pub fn render_sidebar(
                                         .cursor_pointer()
                                         .px(px(4.0))
                                         .py(px(2.0))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_quaternary))
                                         .on_click(cx.listener(|this, _, _win, cx| {
                                             this.state.context_menu_session = None;
@@ -891,7 +891,7 @@ pub fn render_sidebar(
         .items_center()
         .justify_between()
         .w_full()
-        .h(px(density.machine_header_height()))
+        .min_h(px(density.machine_header_height()))
         .px(px(10.0))
         .bg(to_hsla(p.surface_machine_header))
         .rounded_t(px(MACHINE_RADIUS))
@@ -919,7 +919,7 @@ pub fn render_sidebar(
                 ))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.text_primary))
                         .child(view.state.machine_label.clone()),
@@ -941,7 +941,7 @@ pub fn render_sidebar(
                 .when(show_status_word, |d| {
                     d.child(
                         div()
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(machine_status.1))
                             .child(machine_status.0),
                     )
@@ -978,7 +978,7 @@ pub fn render_sidebar(
                     .items_center()
                     .justify_between()
                     .py(px(4.0))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_tertiary))
                     .on_click(cx.listener(|this, _, _win, cx| {
                         this.state.prefs.hidden_agents_expanded =
@@ -1032,7 +1032,7 @@ pub fn render_sidebar(
                                     .child(render_bot_avatar(havatar, &hlabel, hcolor, 16.0, 3.0))
                                     .child(
                                         div()
-                                            .text_size(px(TYPE_META))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
                                             .text_color(to_hsla(p.text_secondary))
                                             .child(hlabel),
                                     ),
@@ -1041,7 +1041,7 @@ pub fn render_sidebar(
                                 div()
                                     .id(SharedString::from(format!("show-agent-{hname}")))
                                     .cursor_pointer()
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.text_brand))
                                     .on_click(cx.listener(move |this, _, _win, cx| {
                                         this.state.toggle_agent_hidden(&hname);
@@ -1064,7 +1064,7 @@ pub fn render_sidebar(
                 .pt(px(4.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_quaternary))
                         .child("Density"),
                 )
@@ -1080,7 +1080,7 @@ pub fn render_sidebar(
                         } else {
                             p.surface_keycap
                         }))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(if view.state.show_archived_sidebar {
                             p.text_brand
                         } else {
@@ -1117,7 +1117,7 @@ pub fn render_sidebar(
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(4.0))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .bg(to_hsla(if active {
                                     p.surface_brand_selected
                                 } else {
@@ -1167,7 +1167,7 @@ pub fn render_sidebar(
                         .child(
                             div()
                                 .font_family(hermes_theme::FONT_DISPLAY)
-                                .text_size(px(26.0))
+                                .text_size(hermes_theme::ui_px(26.0))
                                 .text_color(to_hsla(p.text_primary))
                                 .child("Chats"),
                         )
@@ -1195,7 +1195,7 @@ pub fn render_sidebar(
                                         } else {
                                             p.stroke_hairline
                                         }))
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(if show_search {
                                             p.text_brand
                                         } else {
@@ -1254,7 +1254,7 @@ pub fn render_sidebar(
                         .border_1()
                         .border_color(to_hsla(p.stroke_hairline))
                         .text_color(to_hsla(p.text_primary))
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, cx| {
@@ -1269,7 +1269,7 @@ pub fn render_sidebar(
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_machine))
                                 .font_family(hermes_theme::FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child("Ctrl+N"),
                         ),
@@ -1331,7 +1331,7 @@ pub fn render_sidebar(
                                 .bg(to_hsla(p.surface_brand_selected))
                                 .border_1()
                                 .border_color(to_hsla(p.stroke_brand))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_brand))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, win, cx| {
@@ -1386,7 +1386,7 @@ pub fn render_sidebar(
                         .border_color(to_hsla(p.stroke_hairline))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child(format!("Archived ({})", archived.len())),
@@ -1413,7 +1413,7 @@ pub fn render_sidebar(
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_secondary))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
                                             this.resume_session(&aprof, &asid, cx);
@@ -1425,7 +1425,7 @@ pub fn render_sidebar(
                                         .id(SharedString::from(format!("arch-rest-{ai}")))
                                         .cursor_pointer()
                                         .flex_shrink_0()
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.text_brand))
                                         .on_click(cx.listener(move |this, _, _win, _cx| {
                                             let _ = this.cmd_tx.send(

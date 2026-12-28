@@ -70,7 +70,7 @@ pub fn render_right_sidebar(
                         } else {
                             p.canvas
                         }))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -101,7 +101,7 @@ pub fn render_right_sidebar(
                         .px(px(6.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, win, cx| {
@@ -121,7 +121,7 @@ pub fn render_right_sidebar(
                         .px(px(6.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
-                        .text_size(px(12.0))
+                        .text_size(hermes_theme::ui_px(12.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, win, cx| {
@@ -198,7 +198,7 @@ fn render_terminal_tab(
         .bg(to_hsla(p.code_bg))
         .overflow_y_scroll()
         .font_family(FONT_MONO)
-        .text_size(px(12.0))
+        .text_size(hermes_theme::ui_px(12.0))
         .line_height(px(17.0))
         .text_color(to_hsla(p.text_primary))
         .track_focus(&fh)
@@ -288,7 +288,7 @@ fn render_terminal_tab(
                         .min_w_0()
                         .truncate()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(cwd_label),
                 )
@@ -305,7 +305,7 @@ fn render_terminal_tab(
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(4.0))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_secondary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -323,7 +323,7 @@ fn render_terminal_tab(
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(4.0))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_secondary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -364,7 +364,7 @@ fn render_files_tab(
             tree = tree.child(
                 div()
                     .p(px(12.0))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_tertiary))
                     .child("No remote entries loaded. Click ↻ to fetch."),
             );
@@ -425,7 +425,7 @@ fn render_files_tab(
                         }))
                         .child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_quaternary))
                                 .child(if is_dir { "▸" } else { "·" }),
                         )
@@ -434,7 +434,7 @@ fn render_files_tab(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(if is_dir {
                                     p.text_primary
                                 } else {
@@ -514,7 +514,7 @@ fn render_files_tab(
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(if is_dir {
                                 p.text_primary
                             } else {
@@ -587,7 +587,7 @@ fn render_files_tab(
                             .min_w_0()
                             .truncate()
                             .font_family(FONT_MONO)
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_secondary))
                             .child(name),
                     )
@@ -600,7 +600,7 @@ fn render_files_tab(
                                 .py(px(1.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_brand_selected))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_brand))
                                 .on_click(cx.listener(move |this, _, win, cx| {
                                     this.load_preview_url(
@@ -618,7 +618,7 @@ fn render_files_tab(
                                 .id("file-edit-save")
                                 .cursor_pointer()
                                 .px(px(5.0))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_brand))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     let new_text = this.fs_edit_input.read(cx).text.clone();
@@ -655,7 +655,7 @@ fn render_files_tab(
                                 .id("file-edit-cancel")
                                 .cursor_pointer()
                                 .px(px(5.0))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     this.state.fs_editing_file = false;
@@ -670,7 +670,7 @@ fn render_files_tab(
                                 .id("file-edit-start")
                                 .cursor_pointer()
                                 .px(px(4.0))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_brand))
                                 .on_click(cx.listener(move |this, _, win, cx| {
                                     this.fs_edit_input
@@ -688,7 +688,7 @@ fn render_files_tab(
                                     .id("file-rename-btn")
                                     .cursor_pointer()
                                     .px(px(4.0))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_secondary))
                                     .on_click(cx.listener(move |this, _, _win, cx| {
                                         let new_name = this
@@ -734,7 +734,7 @@ fn render_files_tab(
                                 .id("file-delete-btn")
                                 .cursor_pointer()
                                 .px(px(4.0))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(if confirm_del {
                                     p.text_danger
                                 } else {
@@ -780,7 +780,7 @@ fn render_files_tab(
                             div()
                                 .id("file-copy-path")
                                 .cursor_pointer()
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_secondary))
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -851,7 +851,7 @@ fn render_files_tab(
                         .min_w_0()
                         .truncate()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(if remote {
                             view.state.fs_remote_path.clone()
@@ -872,7 +872,7 @@ fn render_files_tab(
                         } else {
                             p.surface_keycap
                         }))
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(if remote {
                             p.text_brand
                         } else {
@@ -903,7 +903,7 @@ fn render_files_tab(
                             .py(px(2.0))
                             .rounded(px(4.0))
                             .bg(to_hsla(p.surface_keycap))
-                            .text_size(px(10.0))
+                            .text_size(hermes_theme::ui_px(10.0))
                             .text_color(to_hsla(p.text_secondary))
                             .hover(move |s| s.bg(hover))
                             .on_click(cx.listener(|this, _, _win, cx| {
@@ -920,7 +920,7 @@ fn render_files_tab(
                         .px(px(5.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -989,7 +989,7 @@ fn render_files_tab(
                         .py(px(3.0))
                         .rounded(px(4.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -1035,7 +1035,7 @@ fn render_files_tab(
                         .py(px(3.0))
                         .rounded(px(4.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -1079,7 +1079,7 @@ fn render_files_tab(
                     .px(px(10.0))
                     .py(px(4.0))
                     .bg(to_hsla(p.surface_machine))
-                    .text_size(px(10.0))
+                    .text_size(hermes_theme::ui_px(10.0))
                     .text_color(to_hsla(p.text_secondary))
                     .child(note),
             )
@@ -1136,7 +1136,7 @@ fn render_review_tab(
         list = list.child(
             div()
                 .p(px(12.0))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child("Working tree clean."),
         );
@@ -1171,7 +1171,7 @@ fn render_review_tab(
                         div()
                             .flex_shrink_0()
                             .font_family(FONT_MONO)
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(to_hsla(badge_col))
                             .child(badge.to_string()),
@@ -1182,7 +1182,7 @@ fn render_review_tab(
                             .min_w_0()
                             .truncate()
                             .font_family(FONT_MONO)
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_primary))
                             .child(f.path),
                     )
@@ -1195,7 +1195,7 @@ fn render_review_tab(
                             .py(px(1.0))
                             .rounded(px(3.0))
                             .bg(to_hsla(p.surface_keycap))
-                            .text_size(px(10.0))
+                            .text_size(hermes_theme::ui_px(10.0))
                             .text_color(to_hsla(p.text_secondary))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 cx.stop_propagation();
@@ -1212,7 +1212,7 @@ fn render_review_tab(
                                 .px(px(5.0))
                                 .py(px(1.0))
                                 .rounded(px(3.0))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_danger))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     cx.stop_propagation();
@@ -1236,7 +1236,7 @@ fn render_review_tab(
             .border_t_1()
             .border_color(to_hsla(p.stroke_divider))
             .font_family(FONT_MONO)
-            .text_size(px(11.0))
+            .text_size(hermes_theme::ui_px(11.0))
             .line_height(px(16.0));
         for line in view.state.git_diff_text.lines().take(300) {
             let color = if line.starts_with('+') && !line.starts_with("+++") {
@@ -1288,7 +1288,7 @@ fn render_review_tab(
                                     p.surface_brand_selected
                                 }))
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(if view.state.git_branches_open {
                                     p.text_on_brand
                                 } else {
@@ -1315,7 +1315,7 @@ fn render_review_tab(
                                     } else {
                                         p.surface_keycap
                                     }))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_secondary))
                                     .on_click(cx.listener(|this, _, _win, cx| {
                                         this.state.git_worktrees_open =
@@ -1338,7 +1338,7 @@ fn render_review_tab(
                                     } else {
                                         p.surface_keycap
                                     }))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_secondary))
                                     .on_click(cx.listener(|this, _, _win, cx| {
                                         this.state.git_prs_open = !this.state.git_prs_open;
@@ -1365,7 +1365,7 @@ fn render_review_tab(
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(4.0))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_brand))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, _cx| {
@@ -1387,7 +1387,7 @@ fn render_review_tab(
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(4.0))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_secondary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -1453,7 +1453,7 @@ fn render_review_tab(
                                     .py(px(3.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.surface_brand))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_on_brand))
                                     .on_click(cx.listener(|this, _, _win, cx| {
                                         let name = this
@@ -1492,7 +1492,7 @@ fn render_review_tab(
                                         p.surface_keycap
                                     }))
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(if is_cur {
                                         p.text_brand
                                     } else {
@@ -1569,7 +1569,7 @@ fn render_review_tab(
                                     .py(px(3.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.surface_brand))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_on_brand))
                                     .on_click(cx.listener(|this, _, _win, cx| {
                                         let name = this
@@ -1613,7 +1613,7 @@ fn render_review_tab(
                                     .min_w_0()
                                     .truncate()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_primary))
                                     .on_click(cx.listener(move |this, _, _win, cx| {
                                         this.state.workspace_root =
@@ -1629,7 +1629,7 @@ fn render_review_tab(
                                     div()
                                         .id(SharedString::from(format!("git-wt-rm-{wi}")))
                                         .cursor_pointer()
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.text_danger))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
                                             this.git_remove_worktree(wt_rm.clone(), cx);
@@ -1696,7 +1696,7 @@ fn render_review_tab(
                                     .py(px(3.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.surface_brand))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_on_brand))
                                     .on_click(cx.listener(|this, _, _win, cx| {
                                         let title = this
@@ -1717,7 +1717,7 @@ fn render_review_tab(
                     .when_some(view.state.git_pr_error.clone(), |d, e| {
                         d.child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_danger))
                                 .child(e),
                         )
@@ -1725,7 +1725,7 @@ fn render_review_tab(
                     .when(view.state.git_prs.is_empty() && view.state.git_pr_error.is_none(), |d| {
                         d.child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child("No open PRs found."),
                         )
@@ -1754,14 +1754,14 @@ fn render_review_tab(
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_primary))
                                     .child(format!("#{} {}", pr.number, pr.title)),
                             )
                             .child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(9.0))
+                                    .text_size(hermes_theme::ui_px(9.0))
                                     .text_color(to_hsla(p.text_brand))
                                     .child(pr.head_ref.clone()),
                             )
@@ -1803,7 +1803,7 @@ fn render_review_tab(
                                 .child(
                                     div()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.text_brand))
                                         .child(if !stat.is_empty() {
                                             format!("Session checkpoints: {stat}")
@@ -1819,7 +1819,7 @@ fn render_review_tab(
                                         .py(px(1.0))
                                         .rounded(px(3.0))
                                         .bg(to_hsla(p.danger_tint))
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.text_danger))
                                         .on_click(cx.listener(|this, _, _win, cx| {
                                             this.submit_text("/rollback".to_string(), cx);
@@ -1830,7 +1830,7 @@ fn render_review_tab(
                         .when_some(err, |d, e| {
                             d.child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_danger))
                                     .child(e),
                             )
@@ -1839,7 +1839,7 @@ fn render_review_tab(
                             d.child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_secondary))
                                     .child(snippet),
                             )
@@ -1859,7 +1859,7 @@ fn render_review_tab(
                 .border_color(to_hsla(p.stroke_divider))
                 .children(view.state.git_status_msg.as_ref().map(|m| {
                     div()
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .child(m.clone())
                 }))
@@ -1904,7 +1904,7 @@ fn render_review_tab(
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -1921,7 +1921,7 @@ fn render_review_tab(
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_selected))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     this.git_push_changes(cx);
@@ -1976,7 +1976,7 @@ fn render_preview_tab(
                     } else {
                         p.surface_keycap
                     }))
-                    .text_size(px(10.0))
+                    .text_size(hermes_theme::ui_px(10.0))
                     .text_color(to_hsla(if active {
                         p.text_brand
                     } else {
@@ -2028,7 +2028,7 @@ fn render_preview_tab(
                         .px(px(6.0))
                         .py(px(4.0))
                         .rounded(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, _cx| {
@@ -2046,7 +2046,7 @@ fn render_preview_tab(
                         .px(px(6.0))
                         .py(px(4.0))
                         .rounded(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, _cx| {
@@ -2064,7 +2064,7 @@ fn render_preview_tab(
                         .px(px(6.0))
                         .py(px(4.0))
                         .rounded(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, _cx| {
@@ -2110,7 +2110,7 @@ fn render_preview_tab(
                         .py(px(4.0))
                         .rounded(px(4.0))
                         .bg(to_hsla(p.surface_brand))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_on_brand))
                         .on_click(cx.listener(|this, _, win, cx| {
                             let url = this.preview_url_input.read(cx).text.clone();
@@ -2127,7 +2127,7 @@ fn render_preview_tab(
                         .py(px(4.0))
                         .rounded(px(4.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, win, cx| {
@@ -2143,7 +2143,7 @@ fn render_preview_tab(
                             .py(px(2.0))
                             .rounded(px(4.0))
                             .bg(to_hsla(p.surface_brand_selected))
-                            .text_size(px(10.0))
+                            .text_size(hermes_theme::ui_px(10.0))
                             .text_color(to_hsla(p.text_brand))
                             .child(lbl),
                     )
@@ -2156,7 +2156,7 @@ fn render_preview_tab(
                         .px(px(6.0))
                         .py(px(4.0))
                         .rounded(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, _cx| {
@@ -2181,7 +2181,7 @@ fn render_preview_tab(
                 .px(px(10.0))
                 .py(px(4.0))
                 .bg(to_hsla(p.danger_tint))
-                .text_size(px(TYPE_COMPACT))
+                .text_size(hermes_theme::ui_px(TYPE_COMPACT))
                 .text_color(to_hsla(p.text_danger))
                 .child(e.clone())
         }))
@@ -2196,7 +2196,7 @@ fn render_preview_tab(
                 .p(px(16.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(if view.webview_creating {
                             "Initializing Preview (WebView2)…"
@@ -2307,7 +2307,7 @@ fn render_screen_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                         )
                         .child(
                             div()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(to_hsla(p.text_primary))
                                 .child(summary.status_label),
@@ -2321,7 +2321,7 @@ fn render_screen_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                         .py(px(2.0))
                         .rounded(px(4.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _win, _cx| {
@@ -2352,7 +2352,7 @@ fn render_screen_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(
@@ -2373,7 +2373,7 @@ fn render_screen_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.danger_tint))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_danger))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(
@@ -2394,7 +2394,7 @@ fn render_screen_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                                     .py(px(3.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.surface_selected))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_primary))
                                     .on_click(cx.listener(move |this, _, _win, _cx| {
                                         let _ = this.cmd_tx.send(
@@ -2415,7 +2415,7 @@ fn render_screen_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                                     .py(px(3.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.surface_keycap))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_secondary))
                                     .on_click(cx.listener(move |this, _, _win, _cx| {
                                         let _ = this.cmd_tx.send(
@@ -2437,7 +2437,7 @@ fn render_screen_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                     .px(px(10.0))
                     .py(px(5.0))
                     .bg(to_hsla(p.surface_brand_selected))
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_brand))
                     .child(note),
             )
@@ -2461,22 +2461,22 @@ fn render_screen_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                         .child(gpui::img(src).w_full())
                 } else if unavailable {
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child("Bot Desktop (Xvnc/Xfce) is not installed or enabled on this host.")
                 } else if view.state.screen_suppressed.is_some() {
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child("Human holds control — thumbnail paused for privacy.")
                 } else if summary.running {
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child("Waiting for screen frame…")
                 } else {
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child("Screen is stopped. Click Start to launch the bot desktop.")
                 }),

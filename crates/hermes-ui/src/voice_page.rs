@@ -134,7 +134,7 @@ pub fn render_voice_tab(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.surface_brand_selected))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_brand))
                     .child(note),
             )
@@ -157,7 +157,7 @@ pub fn render_voice_tab(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("STT & TTS (native Win32 audio)"),
                         )
@@ -169,7 +169,7 @@ pub fn render_voice_tab(
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::FetchVoiceStatus {
@@ -182,7 +182,7 @@ pub fn render_voice_tab(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(format!(
                             "STT: {stt_prov} ({stt_mode}) · TTS: {tts_prov} ({tts_mode})"
@@ -197,7 +197,7 @@ pub fn render_voice_tab(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child("STT provider:"),
                         )
@@ -215,7 +215,7 @@ pub fn render_voice_tab(
                                 } else {
                                     p.surface_keycap
                                 }))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(if active {
                                     p.text_brand
                                 } else {
@@ -242,7 +242,7 @@ pub fn render_voice_tab(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child("TTS provider:"),
                         )
@@ -260,7 +260,7 @@ pub fn render_voice_tab(
                                 } else {
                                     p.surface_keycap
                                 }))
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(if active {
                                     p.text_brand
                                 } else {
@@ -287,7 +287,7 @@ pub fn render_voice_tab(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child("TTS voice:"),
                         )
@@ -316,7 +316,7 @@ pub fn render_voice_tab(
                                         } else {
                                             p.surface_keycap
                                         }))
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(if active {
                                             p.text_brand
                                         } else {
@@ -354,7 +354,7 @@ pub fn render_voice_tab(
                                 } else {
                                     p.surface_keycap
                                 }))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(if auto_speak {
                                     p.text_on_brand
                                 } else {
@@ -381,7 +381,7 @@ pub fn render_voice_tab(
                                 } else {
                                     p.surface_keycap
                                 }))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(if hands_free {
                                     p.text_on_brand
                                 } else {
@@ -405,7 +405,7 @@ pub fn render_voice_tab(
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_selected))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     this.speak_message(
@@ -423,7 +423,7 @@ pub fn render_voice_tab(
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.danger_tint))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_danger))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     this.stop_speaking(cx);
@@ -450,7 +450,7 @@ pub fn render_voice_tab(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Live Voice engine mode"),
                         )
@@ -483,7 +483,7 @@ pub fn render_voice_tab(
                                         } else {
                                             p.surface_keycap
                                         }))
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(if wake_on {
                                             p.text_brand
                                         } else {
@@ -517,7 +517,7 @@ pub fn render_voice_tab(
                                         } else {
                                             p.surface_brand
                                         }))
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(if lv_active {
                                             p.text_danger
                                         } else {
@@ -573,7 +573,7 @@ pub fn render_voice_tab(
                                     } else {
                                         p.surface_keycap
                                     }))
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(if active {
                                         p.text_on_brand
                                     } else {
@@ -601,14 +601,14 @@ pub fn render_voice_tab(
                         .bg(to_hsla(p.canvas))
                         .child(
                             div()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .child(eng.label),
                         )
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(if eng.ready {
                                     p.status_online
                                 } else {
@@ -639,7 +639,7 @@ pub fn render_voice_tab(
                         .border_color(to_hsla(p.stroke_hairline))
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Available voices & live models"),
                         )
@@ -658,7 +658,7 @@ pub fn render_voice_tab(
                                 .collect();
                             d.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .child(format!("ElevenLabs: {}", names.join(", "))),
                             )
@@ -678,7 +678,7 @@ pub fn render_voice_tab(
                                 .collect();
                             d.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .child(format!("Gemini Live: {}", names.join(", "))),
                             )

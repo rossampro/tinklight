@@ -269,6 +269,7 @@ impl HermesAppView {
         let composer_input = cx.new(|cx| {
             TextInput::new(cx, "Message Hermes, or type / for commands…", true, false)
                 .with_font_size(init_chat_fs + 1.0)
+                .with_fixed_font_size()
                 .with_intercept_arrows(true)
         });
         let search_input = cx.new(|cx| TextInput::new(cx, "Filter chats…", false, false));
@@ -334,7 +335,9 @@ impl HermesAppView {
         let ep_model_input = cx.new(|cx| TextInput::new(cx, "Model ID", false, false));
         let ep_key_input = cx.new(|cx| TextInput::new(cx, "API key (optional)", false, true));
         let split_composer_input = cx.new(|cx| {
-            TextInput::new(cx, "Message split chat…", true, false).with_font_size(init_chat_fs)
+            TextInput::new(cx, "Message split chat…", true, false)
+                .with_font_size(init_chat_fs)
+                .with_fixed_font_size()
         });
         let library_search_input =
             cx.new(|cx| TextInput::new(cx, "Filter library…", false, false));
@@ -425,6 +428,7 @@ impl HermesAppView {
         let select_msg_input = cx.new(|cx| {
             let mut inp = TextInput::new(cx, "", true, false)
                 .with_font_size(init_chat_fs)
+                .with_fixed_font_size()
                 .with_max_height(None);
             inp.read_only = true;
             inp
@@ -5077,6 +5081,17 @@ impl HermesAppView {
         self.set_chat_font_size(self.state.prefs.chat_font_size + delta, cx);
     }
 
+    pub fn set_ui_text_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        if !self.state.set_ui_text_scale(scale) {
+            return;
+        }
+        cx.notify();
+    }
+
+    pub fn step_ui_text_scale(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.set_ui_text_scale(self.state.prefs.ui_text_scale + delta, cx);
+    }
+
     fn apply_palette_cmd_no_win(&mut self, cmd: PaletteCmd, cx: &mut Context<Self>) {
         match cmd {
             PaletteCmd::NewChat => {
@@ -5110,6 +5125,11 @@ impl HermesAppView {
             PaletteCmd::ChatFontSmaller => self.step_chat_font_size(-1.0, cx),
             PaletteCmd::ChatFontReset => {
                 self.set_chat_font_size(crate::state::CHAT_FONT_SIZE_DEFAULT, cx)
+            }
+            PaletteCmd::UiTextLarger => self.step_ui_text_scale(0.05, cx),
+            PaletteCmd::UiTextSmaller => self.step_ui_text_scale(-0.05, cx),
+            PaletteCmd::UiTextReset => {
+                self.set_ui_text_scale(crate::state::UI_TEXT_SCALE_DEFAULT, cx)
             }
             PaletteCmd::PopOutWindow => self.pop_out_active_session(cx),
             PaletteCmd::ModelPicker => self.state.overlay = ActiveOverlay::ModelPicker,
@@ -5490,6 +5510,10 @@ impl HermesAppView {
 
 impl Render for HermesAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let target_rem = 16.0 * self.state.prefs.ui_text_scale;
+        if (f32::from(window.rem_size()) - target_rem).abs() > 0.05 {
+            window.set_rem_size(px(target_rem));
+        }
         self.chat_selection.borrow_mut().begin_frame();
         if self.webview.is_some() {
             if let Some(html) = self.pending_preview_html.take() {
@@ -5590,7 +5614,7 @@ impl Render for HermesAppView {
                                 } else {
                                     p.surface_brand
                                 }))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -5610,7 +5634,7 @@ impl Render for HermesAppView {
                                 .py(px(2.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_secondary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, win, cx| {
@@ -5625,7 +5649,7 @@ impl Render for HermesAppView {
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(5.0))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, cx| {

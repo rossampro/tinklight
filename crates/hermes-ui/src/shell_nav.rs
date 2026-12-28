@@ -82,7 +82,7 @@ fn nav_row(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.0))
+                    .text_size(hermes_theme::ui_px(13.0))
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
@@ -160,7 +160,7 @@ pub fn render_global_nav(
                         .child(
                             div()
                                 .font_family(FONT_DISPLAY)
-                                .text_size(px(TYPE_DISPLAY_SM))
+                                .text_size(hermes_theme::ui_px(TYPE_DISPLAY_SM))
                                 .text_color(to_hsla(p.text_primary))
                                 .child(if collapsed { "H" } else { "HERMES" }),
                         )
@@ -249,7 +249,7 @@ pub fn render_global_nav(
                 .h(px(30.0))
                 .px(px(if collapsed { 0.0 } else { 10.0 }))
                 .rounded(px(6.0))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .hover(move |s| s.bg(hover))
                 .on_click(cx.listener(move |this, _, _win, cx| {

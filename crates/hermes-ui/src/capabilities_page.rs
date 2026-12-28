@@ -191,7 +191,7 @@ pub fn render_capabilities_tab_bar(
                     } else {
                         p.stroke_hairline
                     }))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
@@ -274,7 +274,7 @@ pub fn render_mcp_tab(
                 } else {
                     p.surface_brand_selected
                 }))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(if is_err {
                     p.text_danger
                 } else {
@@ -303,7 +303,7 @@ pub fn render_mcp_tab(
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(TYPE_BODY))
+                            .text_size(hermes_theme::ui_px(TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Add MCP Server"),
                     )
@@ -315,7 +315,7 @@ pub fn render_mcp_tab(
                             .py(px(4.0))
                             .rounded(px(5.0))
                             .bg(to_hsla(p.surface_keycap))
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .hover(move |s| s.bg(hover))
                             .on_click(cx.listener(move |this, _, _win, _cx| {
                                 let _ = this.cmd_tx.send(AppCommand::FetchMcpServers {
@@ -422,7 +422,7 @@ pub fn render_mcp_tab(
                             .py(px(5.0))
                             .rounded(px(5.0))
                             .bg(to_hsla(p.surface_brand))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_on_brand))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 let name = this.mcp_name_input.read(cx).text.trim().to_string();
@@ -453,7 +453,7 @@ pub fn render_mcp_tab(
                 .p(px(14.0))
                 .rounded(px(8.0))
                 .bg(to_hsla(p.surface_machine))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child(if view.state.mcp_data.is_none() {
                     "Loading MCP servers…".to_string()
@@ -506,7 +506,7 @@ pub fn render_mcp_tab(
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(TYPE_BODY))
+                                            .text_size(hermes_theme::ui_px(TYPE_BODY))
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(srv.name.clone()),
                                     )
@@ -517,7 +517,7 @@ pub fn render_mcp_tab(
                                             .rounded(px(99.0))
                                             .bg(to_hsla(p.badge_neutral_fill))
                                             .font_family(FONT_MONO)
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(p.badge_neutral_ink))
                                             .child(srv.transport.clone()),
                                     )
@@ -531,7 +531,7 @@ pub fn render_mcp_tab(
                                             } else {
                                                 p.badge_neutral_fill
                                             }))
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(if enabled {
                                                 p.badge_green_ink
                                             } else {
@@ -551,7 +551,7 @@ pub fn render_mcp_tab(
                                     div()
                                         .truncate()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.text_tertiary))
                                         .child(srv.target.clone()),
                                 )
@@ -571,7 +571,7 @@ pub fn render_mcp_tab(
                                     .py(px(4.0))
                                     .rounded(px(5.0))
                                     .bg(to_hsla(p.surface_keycap))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .hover(move |s| s.bg(hover))
                                     .on_click(cx.listener(move |this, _, _win, _cx| {
                                         let _ = this.cmd_tx.send(AppCommand::TestMcpServer {
@@ -592,7 +592,7 @@ pub fn render_mcp_tab(
                                     .py(px(4.0))
                                     .rounded(px(5.0))
                                     .bg(to_hsla(p.surface_keycap))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_brand))
                                     .hover(move |s| s.bg(hover))
                                     .on_click(cx.listener(move |this, _, _win, _cx| {
@@ -615,7 +615,7 @@ pub fn render_mcp_tab(
                                     } else {
                                         p.surface_keycap
                                     }))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(if enabled {
                                         p.text_brand
                                     } else {
@@ -639,7 +639,7 @@ pub fn render_mcp_tab(
                                     .py(px(4.0))
                                     .rounded(px(5.0))
                                     .bg(to_hsla(p.danger_tint))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_danger))
                                     .on_click(cx.listener(move |this, _, _win, _cx| {
                                         let _ = this.cmd_tx.send(AppCommand::DeleteMcpServer {
@@ -682,7 +682,7 @@ pub fn render_mcp_tab(
                     .rounded(px(5.0))
                     .bg(to_hsla(p.canvas))
                     .font_family(FONT_MONO)
-                    .text_size(px(10.0))
+                    .text_size(hermes_theme::ui_px(10.0))
                     .text_color(to_hsla(if ok {
                         p.status_online
                     } else {
@@ -729,7 +729,7 @@ pub fn render_toolsets_or_plugins_tab(
                 } else {
                     p.surface_brand_selected
                 }))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(if is_err {
                     p.text_danger
                 } else {
@@ -747,7 +747,7 @@ pub fn render_toolsets_or_plugins_tab(
             .justify_between()
             .child(
                 div()
-                    .text_size(px(TYPE_BODY))
+                    .text_size(hermes_theme::ui_px(TYPE_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{heading} ({})", rows.len())),
             )
@@ -759,7 +759,7 @@ pub fn render_toolsets_or_plugins_tab(
                     .py(px(4.0))
                     .rounded(px(5.0))
                     .bg(to_hsla(p.surface_keycap))
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .hover(move |s| s.bg(hover))
                     .on_click(cx.listener(move |this, _, _win, _cx| {
                         let _ = this.cmd_tx.send(AppCommand::FetchToolsets {
@@ -776,7 +776,7 @@ pub fn render_toolsets_or_plugins_tab(
                 .p(px(14.0))
                 .rounded(px(8.0))
                 .bg(to_hsla(p.surface_machine))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child(if view.state.toolsets_data.is_none() {
                     format!("Loading {heading}…")
@@ -821,7 +821,7 @@ pub fn render_toolsets_or_plugins_tab(
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(TYPE_BODY))
+                                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(row.label.clone()),
                                 )
@@ -829,7 +829,7 @@ pub fn render_toolsets_or_plugins_tab(
                                     d.child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(p.text_tertiary))
                                             .child(format!("v{ver}")),
                                     )
@@ -841,7 +841,7 @@ pub fn render_toolsets_or_plugins_tab(
                                         .rounded(px(99.0))
                                         .bg(to_hsla(p.badge_neutral_fill))
                                         .font_family(FONT_MONO)
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.badge_neutral_ink))
                                         .child(format!("{} tools", row.tool_count)),
                                 )
@@ -852,7 +852,7 @@ pub fn render_toolsets_or_plugins_tab(
                                             .py(px(1.0))
                                             .rounded(px(99.0))
                                             .bg(to_hsla(p.badge_amber_fill))
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(p.badge_amber_ink))
                                             .child("Needs setup"),
                                     )
@@ -862,7 +862,7 @@ pub fn render_toolsets_or_plugins_tab(
                             d.child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .child(row.description.clone()),
                             )
@@ -887,7 +887,7 @@ pub fn render_toolsets_or_plugins_tab(
                         } else {
                             p.stroke_hairline
                         }))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(to_hsla(if enabled {
                             p.text_brand
@@ -936,7 +936,7 @@ pub fn render_skills_hub_tab(
             |d, msg| {
                 d.child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_brand))
                         .child(msg),
                 )
@@ -983,7 +983,7 @@ pub fn render_skills_hub_tab(
                         .py(px(6.0))
                         .rounded(px(6.0))
                         .bg(to_hsla(p.surface_brand))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_on_brand))
                         .on_click(cx.listener(move |this, _, _win, _cx| {
                             let q = this.skill_hub_search_input.read(_cx).text.trim().to_string();
@@ -1002,7 +1002,7 @@ pub fn render_skills_hub_tab(
                         .py(px(6.0))
                         .rounded(px(6.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _win, _cx| {
                             let _ = this.cmd_tx.send(AppCommand::FetchSkillsHub {
@@ -1020,7 +1020,7 @@ pub fn render_skills_hub_tab(
                             .py(px(6.0))
                             .rounded(px(6.0))
                             .bg(to_hsla(p.badge_amber_fill))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.badge_amber_ink))
                             .on_click(cx.listener(move |this, _, _win, _cx| {
                                 let _ = this.cmd_tx.send(AppCommand::UpdateSkillsHub {
@@ -1040,7 +1040,7 @@ pub fn render_skills_hub_tab(
                 .bg(to_hsla(p.surface_machine))
                 .border_1()
                 .border_color(to_hsla(p.stroke_hairline))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .child(format!("Security scan ({id}): {verdict}")),
         );
     }
@@ -1064,7 +1064,7 @@ pub fn render_skills_hub_tab(
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(id.clone()),
                         )
@@ -1072,7 +1072,7 @@ pub fn render_skills_hub_tab(
                             div()
                                 .id("hub-prev-close")
                                 .cursor_pointer()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     this.state.skill_hub_preview = None;
@@ -1084,7 +1084,7 @@ pub fn render_skills_hub_tab(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .child(preview_txt),
                 ),
@@ -1103,7 +1103,7 @@ pub fn render_skills_hub_tab(
                 .p(px(12.0))
                 .rounded(px(8.0))
                 .bg(to_hsla(p.surface_machine))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child("No hub skills loaded yet. Click Check updates or search above."),
         );
@@ -1156,7 +1156,7 @@ pub fn render_skills_hub_tab(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .truncate()
                                 .child(name),
@@ -1164,7 +1164,7 @@ pub fn render_skills_hub_tab(
                         .when(!desc.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .truncate()
                                     .child(desc),
@@ -1185,7 +1185,7 @@ pub fn render_skills_hub_tab(
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::PreviewSkillHub {
                                         profile: p_prev.clone(),
@@ -1202,7 +1202,7 @@ pub fn render_skills_hub_tab(
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::ScanSkillHub {
                                         profile: p_scan.clone(),
@@ -1223,7 +1223,7 @@ pub fn render_skills_hub_tab(
                                 } else {
                                     p.surface_brand
                                 }))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(if installed {
                                     p.text_danger
                                 } else {

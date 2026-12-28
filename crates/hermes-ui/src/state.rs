@@ -243,6 +243,22 @@ pub fn clamp_chat_font_size(size: f32) -> f32 {
     size.round().clamp(CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_MAX)
 }
 
+pub const UI_TEXT_SCALE_DEFAULT: f32 = 1.0;
+pub const UI_TEXT_SCALE_MIN: f32 = 0.80;
+pub const UI_TEXT_SCALE_MAX: f32 = 1.50;
+
+fn default_ui_text_scale() -> f32 {
+    UI_TEXT_SCALE_DEFAULT
+}
+
+pub fn clamp_ui_text_scale(scale: f32) -> f32 {
+    if !scale.is_finite() {
+        return UI_TEXT_SCALE_DEFAULT;
+    }
+    let stepped = (scale * 20.0).round() / 20.0;
+    stepped.clamp(UI_TEXT_SCALE_MIN, UI_TEXT_SCALE_MAX)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiPreferences {
     #[serde(default)]
@@ -253,6 +269,8 @@ pub struct UiPreferences {
     pub sidebar_style: SidebarStyle,
     #[serde(default = "default_chat_font_size")]
     pub chat_font_size: f32,
+    #[serde(default = "default_ui_text_scale")]
+    pub ui_text_scale: f32,
     #[serde(default)]
     pub show_timestamps: bool,
     #[serde(default)]
@@ -288,6 +306,7 @@ impl Default for UiPreferences {
             accent: PortalAccent::Blue,
             sidebar_style: SidebarStyle::Cards,
             chat_font_size: CHAT_FONT_SIZE_DEFAULT,
+            ui_text_scale: UI_TEXT_SCALE_DEFAULT,
             show_timestamps: false,
             nav_collapsed: false,
             notifications_enabled: true,
@@ -312,6 +331,7 @@ impl UiPreferences {
             && let Ok(mut prefs) = serde_json::from_str::<Self>(&raw)
         {
             prefs.chat_font_size = clamp_chat_font_size(prefs.chat_font_size);
+            prefs.ui_text_scale = clamp_ui_text_scale(prefs.ui_text_scale);
             return prefs;
         }
         Self::default()
@@ -2402,6 +2422,16 @@ impl AppState {
             return false;
         }
         self.prefs.chat_font_size = clamped;
+        self.prefs.save();
+        true
+    }
+
+    pub fn set_ui_text_scale(&mut self, scale: f32) -> bool {
+        let clamped = clamp_ui_text_scale(scale);
+        if (self.prefs.ui_text_scale - clamped).abs() < 0.001 {
+            return false;
+        }
+        self.prefs.ui_text_scale = clamped;
         self.prefs.save();
         true
     }
@@ -4856,5 +4886,17 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert!(!notices[0].notice_expanded);
         assert_eq!(notices[0].text, "Found 0 errors.");
+    }
+
+    #[test]
+    fn ui_text_scale_clamps_steps_and_defaults() {
+        assert!((clamp_ui_text_scale(f32::NAN) - UI_TEXT_SCALE_DEFAULT).abs() < 0.001);
+        assert!((clamp_ui_text_scale(0.5) - UI_TEXT_SCALE_MIN).abs() < 0.001);
+        assert!((clamp_ui_text_scale(2.0) - UI_TEXT_SCALE_MAX).abs() < 0.001);
+        assert!((clamp_ui_text_scale(1.13) - 1.15).abs() < 0.001);
+        let mut st = AppState::default();
+        assert!((st.prefs.ui_text_scale - UI_TEXT_SCALE_DEFAULT).abs() < 0.001);
+        assert!(st.set_ui_text_scale(1.25));
+        assert!(!st.set_ui_text_scale(1.25));
     }
 }

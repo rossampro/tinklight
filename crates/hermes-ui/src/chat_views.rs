@@ -156,7 +156,7 @@ pub fn render_transcript(
                     .bg(to_hsla(p.floating))
                     .border_1()
                     .border_color(to_hsla(p.stroke_floating))
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(to_hsla(p.text_primary))
                     .hover(move |s| s.bg(hover))
@@ -232,7 +232,7 @@ fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                 ))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(to_hsla(p.text_secondary))
                         .child(bot_label),
@@ -241,7 +241,7 @@ fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
         .child(
             div()
                 .font_family(FONT_DISPLAY)
-                .text_size(px(TYPE_DISPLAY_LG))
+                .text_size(hermes_theme::ui_px(TYPE_DISPLAY_LG))
                 .text_color(to_hsla(p.text_primary))
                 .child("WHAT SHOULD WE BUILD?"),
         )
@@ -257,7 +257,7 @@ fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                         .py(px(3.0))
                         .rounded(px(999.0))
                         .bg(to_hsla(p.surface_brand_selected))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_brand))
                         .child(model),
                 )
@@ -265,7 +265,7 @@ fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                     d.child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_quaternary))
                             .child(timing),
                     )
@@ -288,7 +288,7 @@ fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                         .bg(to_hsla(p.surface_machine))
                         .border_1()
                         .border_color(to_hsla(p.stroke_hairline))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -459,7 +459,7 @@ fn render_message_row(
                             .when(show_ts && msg.timestamp.is_some(), |d| {
                                 d.child(
                                     div()
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(p.text_quaternary))
                                         .child(msg.timestamp.clone().unwrap_or_default()),
                                 )
@@ -541,7 +541,7 @@ fn render_message_row(
                                         div()
                                             .flex_shrink_0()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(p.text_quaternary))
                                             .child(format!("{char_count} chars")),
                                     ),
@@ -554,7 +554,7 @@ fn render_message_row(
                                     .px(px(6.0))
                                     .py(px(2.0))
                                     .rounded(px(4.0))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .hover(move |s| s.bg(hover))
                                     .on_click(move |_, _win, cx| {
@@ -695,7 +695,7 @@ fn render_message_row(
                                         .py(px(1.0))
                                         .rounded(px(99.0))
                                         .bg(to_hsla(p.surface_brand_selected))
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(to_hsla(p.text_brand))
                                         .child(badge),
@@ -705,7 +705,7 @@ fn render_message_row(
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(p.text_primary))
                                         .child(title),
                                 )
@@ -713,7 +713,7 @@ fn render_message_row(
                                     div()
                                         .flex_shrink_0()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.text_quaternary))
                                         .child(hint),
                                 ),
@@ -727,7 +727,7 @@ fn render_message_row(
                                     .px(px(6.0))
                                     .py(px(2.0))
                                     .rounded(px(4.0))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .hover(move |s| s.bg(hover))
                                     .on_click(move |_, _win, cx| {
@@ -935,7 +935,7 @@ fn render_message_row(
                                     .py(px(1.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(badge_fill))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(to_hsla(badge_ink))
                                     .child(status_lbl),
@@ -943,7 +943,7 @@ fn render_message_row(
                             .child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(to_hsla(p.text_primary))
                                     .child(format!("{}{}", tool.name, dur)),
@@ -970,7 +970,7 @@ fn render_message_row(
                                     .py(px(1.0))
                                     .rounded(px(99.0))
                                     .bg(to_hsla(p.surface_brand_selected))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_brand))
                                     .child("Sub-agent"),
                             )
@@ -979,7 +979,7 @@ fn render_message_row(
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_secondary))
                                     .child(goal),
                             )
@@ -988,7 +988,7 @@ fn render_message_row(
                                     div()
                                         .flex_shrink_0()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.text_tertiary))
                                         .child(s),
                                 )
@@ -1065,7 +1065,7 @@ fn render_message_row(
             } else if msg.streaming {
                 body = body.child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child("Thinking…"),
                 );
@@ -1126,7 +1126,7 @@ fn render_message_row(
                         .py(px(6.0))
                         .rounded(px(6.0))
                         .bg(to_hsla(p.danger_tint))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_danger))
                         .child(err.clone()),
                 );
@@ -1150,7 +1150,7 @@ fn render_message_row(
                     if !meta_parts.is_empty() {
                         footer = footer.child(
                             div()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_quaternary))
                                 .child(meta_parts.join(" · ")),
                         );
@@ -1210,7 +1210,7 @@ fn render_select_box(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(p.text_brand))
                         .child("Drag to select text · Ctrl+C to copy · Esc to close"),
                 )
@@ -1222,7 +1222,7 @@ fn render_select_box(
                         .py(px(2.0))
                         .rounded(px(4.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_primary))
                         .hover(move |s| s.bg(hover))
                         .on_click(move |_, win, cx| {
@@ -1305,7 +1305,7 @@ fn render_message_actions(
                     .px(px(5.0))
                     .py(px(2.0))
                     .rounded(px(4.0))
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_tertiary))
                     .hover(move |s| s.bg(hover))
                     .on_click(move |_, _, cx| {
@@ -1322,7 +1322,7 @@ fn render_message_actions(
                 .px(px(5.0))
                 .py(px(2.0))
                 .rounded(px(4.0))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(if is_copied {
                     p.status_online
                 } else {
@@ -1344,7 +1344,7 @@ fn render_message_actions(
                     .px(px(5.0))
                     .py(px(2.0))
                     .rounded(px(4.0))
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(if is_selecting {
                         p.text_brand
                     } else {
@@ -1366,7 +1366,7 @@ fn render_message_actions(
                 .px(px(5.0))
                 .py(px(2.0))
                 .rounded(px(4.0))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_quaternary))
                 .hover(move |s| s.bg(hover))
                 .on_click(move |_, _, cx| {
@@ -1383,7 +1383,7 @@ fn render_message_actions(
                 .px(px(5.0))
                 .py(px(2.0))
                 .rounded(px(4.0))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_quaternary))
                 .hover(move |s| s.bg(hover))
                 .on_click(move |_, _, cx| {
@@ -1401,7 +1401,7 @@ fn render_message_actions(
                 .px(px(5.0))
                 .py(px(2.0))
                 .rounded(px(4.0))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_quaternary))
                 .hover(move |s| s.bg(hover))
                 .on_click(move |_, _, cx| {
@@ -1421,7 +1421,7 @@ fn render_message_actions(
                 .py(px(2.0))
                 .rounded(px(4.0))
                 .bg(to_hsla(p.surface_brand_selected))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_brand))
                 .hover(move |s| s.bg(hover))
                 .on_click(move |_, win, cx| {
@@ -1449,7 +1449,7 @@ fn render_message_actions(
                     } else {
                         p.stage
                     }))
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .hover(move |s| s.bg(hover))
                     .on_click(move |_, _, cx| {
                         let e = emo.clone();
@@ -1553,7 +1553,7 @@ fn render_single_request(
                         .py(px(5.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(btn_bg))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(if choice == "once" {
                             FontWeight::MEDIUM
                         } else {
@@ -1577,7 +1577,7 @@ fn render_single_request(
                     .bg(to_hsla(p.surface_keycap))
                     .border_1()
                     .border_color(to_hsla(p.stroke_hairline))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
                     .on_click(cx.listener(move |this, _, _win, cx| {
                         if let Some(key) = this.state.active_key().cloned() {
@@ -1594,7 +1594,7 @@ fn render_single_request(
 
             let mut out = card.child(
                 div()
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(to_hsla(p.status_attention))
                     .child("Approval required"),
@@ -1602,7 +1602,7 @@ fn render_single_request(
             if let Some(d) = desc {
                 out = out.child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .text_color(to_hsla(p.text_primary))
                         .child(d),
                 );
@@ -1610,7 +1610,7 @@ fn render_single_request(
             if let Some(w) = why {
                 out = out.child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child(w),
                 );
@@ -1621,7 +1621,7 @@ fn render_single_request(
                     .rounded(px(5.0))
                     .bg(to_hsla(p.code_bg))
                     .font_family(FONT_MONO)
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_primary))
                     .child(cmd),
             )
@@ -1649,14 +1649,14 @@ fn render_single_request(
             let mut el = card
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.status_pending))
                         .child("Clarification"),
                 )
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .text_color(to_hsla(p.text_primary))
                         .child(prompt),
                 );
@@ -1674,7 +1674,7 @@ fn render_single_request(
                             .py(px(4.0))
                             .rounded(px(5.0))
                             .bg(to_hsla(p.surface_selected))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_primary))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 this.answer_clarify(&rid, &qk, val.clone(), cx);
@@ -1722,7 +1722,7 @@ fn render_single_request(
                             .py(px(4.0))
                             .rounded(px(5.0))
                             .bg(to_hsla(p.surface_brand))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_on_brand))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 let ans = this.clarify_input.read(cx).text.clone();
@@ -1739,7 +1739,7 @@ fn render_single_request(
                             .py(px(4.0))
                             .rounded(px(5.0))
                             .bg(to_hsla(p.surface_keycap))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_secondary))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 this.answer_clarify(&req_id_cancel, &qid_cancel, String::new(), cx);
@@ -1787,14 +1787,14 @@ fn render_single_request(
             let rid_deny = req.id.clone();
             card.child(
                 div()
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(to_hsla(p.text_primary))
                     .child(format!("Connection request: {service}")),
             )
             .child(
                 div()
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
                     .child(message),
             )
@@ -1813,7 +1813,7 @@ fn render_single_request(
                                 .py(px(4.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_brand))
                                 .on_click(move |_, _, _| {
                                     let _ = hermes_host::open_external_url(&u);
@@ -1829,7 +1829,7 @@ fn render_single_request(
                             .py(px(4.0))
                             .rounded(px(4.0))
                             .bg(to_hsla(p.surface_brand))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_on_brand))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 if let Some(h) = &h_ok {
@@ -1851,7 +1851,7 @@ fn render_single_request(
                             .py(px(4.0))
                             .rounded(px(4.0))
                             .bg(to_hsla(p.danger_tint))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_danger))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 if let Some(h) = &h_deny {
@@ -1872,7 +1872,7 @@ fn render_single_request(
             let rid = req.id.clone();
             card.child(
                 div()
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
                     .child(format!("Request: {}", req.method)),
             )
@@ -1884,7 +1884,7 @@ fn render_single_request(
                     .py(px(4.0))
                     .rounded(px(4.0))
                     .bg(to_hsla(p.surface_keycap))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_primary))
                     .on_click(cx.listener(move |this, _, _win, cx| {
                         if let Some(h) = &h {
@@ -1927,7 +1927,7 @@ fn render_secret_prompt_card(
         .border_color(to_hsla(p.status_pending))
         .child(
             div()
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(to_hsla(p.text_primary))
                 .child(label),
@@ -1966,7 +1966,7 @@ fn render_secret_prompt_card(
                         .py(px(5.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_brand))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_on_brand))
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             let val = this.secret_input.read(cx).text.clone();
@@ -1987,7 +1987,7 @@ fn render_secret_prompt_card(
                         .py(px(5.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             if let Some(h) = &h_cancel {
@@ -2134,7 +2134,7 @@ pub fn render_composer(
                         div()
                             .flex_shrink_0()
                             .font_family(FONT_MONO)
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(to_hsla(if item.is_extension {
                                 p.text_brand
@@ -2147,7 +2147,7 @@ pub fn render_composer(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_tertiary))
                             .child(if item.description.is_empty() && item.is_extension {
                                 "skill / custom".to_string()
@@ -2210,7 +2210,7 @@ pub fn render_composer(
                         div()
                             .truncate()
                             .font_family(FONT_MONO)
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_primary))
                             .child(label.clone()),
                     ),
@@ -2236,7 +2236,7 @@ pub fn render_composer(
                 .py(px(5.0))
                 .rounded(px(6.0))
                 .bg(to_hsla(p.surface_brand_selected))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_primary))
                 .child(div().flex_1().min_w_0().child(notice.clone()))
                 .child(
@@ -2273,7 +2273,7 @@ pub fn render_composer(
                 .bg(to_hsla(p.surface_machine))
                 .border_l_2()
                 .border_color(to_hsla(p.stroke_brand))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_secondary))
                 .child(div().flex_1().min_w_0().truncate().child(format!("Quoting: {snippet}")))
                 .child(
@@ -2360,7 +2360,7 @@ pub fn render_composer(
                             ))
                             .child(
                                 div()
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(to_hsla(p.text_primary))
                                     .child("Sub-agents"),
@@ -2375,7 +2375,7 @@ pub fn render_composer(
                                     } else {
                                         p.badge_neutral_fill
                                     }))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(if live_count > 0 {
                                         p.text_brand
                                     } else {
@@ -2389,7 +2389,7 @@ pub fn render_composer(
                             div()
                                 .id("subagents-clear-done")
                                 .cursor_pointer()
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -2479,7 +2479,7 @@ pub fn render_composer(
                                             .min_w_0()
                                             .overflow_hidden()
                                             .truncate()
-                                            .text_size(px(TYPE_META))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
                                             .text_color(to_hsla(p.text_primary))
                                             .child(goal_summary),
                                     )
@@ -2494,7 +2494,7 @@ pub fn render_composer(
                                                     .rounded(px(4.0))
                                                     .bg(to_hsla(p.surface_keycap))
                                                     .font_family(FONT_MONO)
-                                                    .text_size(px(10.0))
+                                                    .text_size(hermes_theme::ui_px(10.0))
                                                     .text_color(to_hsla(p.text_secondary))
                                                     .child(format!("⚙ {tool}")),
                                             )
@@ -2504,7 +2504,7 @@ pub fn render_composer(
                                         div()
                                             .flex_shrink_0()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(p.text_tertiary))
                                             .child(meta_text),
                                     ),
@@ -2519,7 +2519,7 @@ pub fn render_composer(
                                         .py(px(2.0))
                                         .rounded(px(4.0))
                                         .bg(to_hsla(p.surface_keycap))
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.text_secondary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -2538,7 +2538,7 @@ pub fn render_composer(
                                         .py(px(2.0))
                                         .rounded(px(4.0))
                                         .bg(to_hsla(p.danger_tint))
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.text_danger))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
                                             this.interrupt_subagent(sub_id_stop.clone(), cx);
@@ -2563,7 +2563,7 @@ pub fn render_composer(
                                 .w_full()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_secondary))
                                 .child(goal_label),
                         )
@@ -2575,7 +2575,7 @@ pub fn render_composer(
                                     .overflow_hidden()
                                     .truncate()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .child(format!("Model: {m}")),
                             )
@@ -2593,7 +2593,7 @@ pub fn render_composer(
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.code_bg))
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_secondary))
                                     .children(tail.into_iter().map(|line| {
                                         div()
@@ -2610,7 +2610,7 @@ pub fn render_composer(
                                     .w_full()
                                     .min_w_0()
                                     .overflow_hidden()
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_primary))
                                     .child(sum),
                             )
@@ -2693,7 +2693,7 @@ pub fn render_composer(
                                             .py(px(3.0))
                                             .rounded(px(4.0))
                                             .bg(to_hsla(p.surface_brand))
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(p.text_on_brand))
                                             .on_click(cx.listener(move |this, _, _win, cx| {
                                                 let txt = this
@@ -2734,7 +2734,7 @@ pub fn render_composer(
                 .bg(to_hsla(p.danger_tint))
                 .border_1()
                 .border_color(to_hsla(p.text_danger))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_danger))
                 .gap(px(8.0))
                 .child(
@@ -2790,7 +2790,7 @@ pub fn render_composer(
                 .mb(px(6.0))
                 .rounded(px(6.0))
                 .bg(to_hsla(p.badge_amber_fill))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.badge_amber_ink))
                 .gap(px(8.0))
                 .child(
@@ -2905,7 +2905,7 @@ pub fn render_composer(
                     .bg(to_hsla(p.surface_machine))
                     .border_1()
                     .border_color(to_hsla(p.stroke_hairline))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .gap(px(8.0))
                     .child(
                         div()
@@ -3009,7 +3009,7 @@ pub fn render_composer(
                     .bg(to_hsla(p.surface_machine))
                     .border_1()
                     .border_color(to_hsla(p.stroke_hairline))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .gap(px(8.0))
                     .child(
                         div()
@@ -3096,7 +3096,7 @@ pub fn render_composer(
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_tertiary))
                     .child(format!("Tasks {done}/{total}")),
             );
@@ -3112,7 +3112,7 @@ pub fn render_composer(
                     .flex()
                     .flex_row()
                     .gap(px(6.0))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(if item.status == "completed" {
                         p.text_tertiary
                     } else {
@@ -3147,7 +3147,7 @@ pub fn render_composer(
                 .bg(to_hsla(p.surface_keycap))
                 .border_1()
                 .border_color(to_hsla(p.stroke_hairline))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_secondary))
                 .hover(move |s| s.bg(hover))
                 .on_click(cx.listener(move |this, _, _win, cx| {
@@ -3217,7 +3217,7 @@ pub fn render_composer(
                             div()
                                 .id("q-edit-save")
                                 .cursor_pointer()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_brand))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     let txt = this.queued_edit_input.read(cx).text.trim().to_string();
@@ -3242,7 +3242,7 @@ pub fn render_composer(
                             div()
                                 .id("q-edit-cancel")
                                 .cursor_pointer()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     this.state.editing_queued_admission = None;
@@ -3266,7 +3266,7 @@ pub fn render_composer(
                     .py(px(5.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.badge_amber_fill))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.badge_amber_ink))
                     .child(
                         div()
@@ -3366,7 +3366,7 @@ pub fn render_composer(
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(to_hsla(p.text_primary))
                             .child("Context usage"),
@@ -3375,7 +3375,7 @@ pub fn render_composer(
                         div()
                             .id("ctx-pop-close")
                             .cursor_pointer()
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_tertiary))
                             .on_click(cx.listener(|this, _, _win, cx| {
                                 this.state.context_popover_open = false;
@@ -3390,7 +3390,7 @@ pub fn render_composer(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .child(format!(
                             "{} / {} tok ({:.0}%){}",
@@ -3422,7 +3422,7 @@ pub fn render_composer(
                         .flex()
                         .flex_row()
                         .justify_between()
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(lbl.clone())
                         .child(div().font_family(FONT_MONO).child(format!("~{toks}"))),
@@ -3431,7 +3431,7 @@ pub fn render_composer(
         } else {
             pop = pop.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_tertiary))
                     .child("Loading context breakdown…"),
             );
@@ -3474,7 +3474,7 @@ pub fn render_composer(
                         .py(px(4.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_brand))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_on_brand))
                         .on_click(cx.listener(|this, _, _win, cx| {
                             let focus = this.compact_focus_input.read(cx).text.trim().to_string();
@@ -3512,7 +3512,7 @@ pub fn render_composer(
                     .py(px(3.0))
                     .rounded(px(4.0))
                     .bg(to_hsla(p.surface_machine))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
                     .child(name)
                     .child(
@@ -3592,7 +3592,7 @@ pub fn render_composer(
                                     .px(px(8.0))
                                     .py(px(4.0))
                                     .rounded(px(5.0))
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.text_secondary))
                                     .hover(move |s| s.bg(hover))
                                     .on_click(cx.listener(|this, _, _win, cx| {
@@ -3613,7 +3613,7 @@ pub fn render_composer(
                                     } else {
                                         p.surface_keycap
                                     }))
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(if recording {
                                         p.text_danger
                                     } else {
@@ -3633,7 +3633,7 @@ pub fn render_composer(
                                     .py(px(4.0))
                                     .rounded(px(5.0))
                                     .bg(to_hsla(p.surface_keycap))
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.text_secondary))
                                     .hover(move |s| s.bg(hover))
                                     .on_click(cx.listener(|this, _, win, cx| {
@@ -3688,7 +3688,7 @@ pub fn render_composer(
                                             } else {
                                                 p.stroke_hairline
                                             }))
-                                            .text_size(px(TYPE_META))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
                                             .text_color(to_hsla(if thinking_on {
                                                 p.text_primary
                                             } else {
@@ -3723,7 +3723,7 @@ pub fn render_composer(
                                         .px(px(7.0))
                                         .py(px(4.0))
                                         .rounded(px(5.0))
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(p.text_tertiary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(|this, _, _win, cx| {
@@ -3753,7 +3753,7 @@ pub fn render_composer(
                                         } else {
                                             p.stroke_hairline
                                         }))
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(if yolo_on {
                                             p.badge_amber_ink
                                         } else {
@@ -3796,7 +3796,7 @@ pub fn render_composer(
                                             .bg(to_hsla(p.surface_keycap))
                                             .border_1()
                                             .border_color(to_hsla(p.stroke_hairline))
-                                            .text_size(px(TYPE_META))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
                                             .text_color(to_hsla(p.text_secondary))
                                             .hover(move |s| s.bg(hover))
                                             .on_click(cx.listener(move |this, _, _win, cx| {
@@ -3827,7 +3827,7 @@ pub fn render_composer(
                                         .px(px(8.0))
                                         .py(px(4.0))
                                         .rounded(px(5.0))
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(p.text_tertiary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(|this, _, _win, cx| {
@@ -3851,7 +3851,7 @@ pub fn render_composer(
                                     d.child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(11.0))
+                                            .text_size(hermes_theme::ui_px(11.0))
                                             .text_color(to_hsla(p.text_quaternary))
                                             .child(lbl),
                                     )
@@ -3870,7 +3870,7 @@ pub fn render_composer(
                             .rounded_full()
                             .bg(to_hsla(p.composer_cta_fill))
                             .font_family(FONT_MONO)
-                            .text_size(px(13.0))
+                            .text_size(hermes_theme::ui_px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(to_hsla(p.composer_cta_ink))
                             .on_click(cx.listener(move |this, _, _win, cx| {
@@ -3934,7 +3934,7 @@ pub fn render_reasoning_menu(
             div()
                 .px(px(8.0))
                 .py(px(3.0))
-                .text_size(px(10.0))
+                .text_size(hermes_theme::ui_px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(to_hsla(p.text_quaternary))
                 .child("THINKING"),
@@ -3958,7 +3958,7 @@ pub fn render_reasoning_menu(
                 }))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_primary))
                         .child("Thinking"),
                 )
@@ -3972,7 +3972,7 @@ pub fn render_reasoning_menu(
                         } else {
                             p.surface_keycap
                         }))
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(if thinking_on {
                             p.text_on_brand
@@ -4002,7 +4002,7 @@ pub fn render_reasoning_menu(
                 }))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_primary))
                         .child("Show in chat"),
                 )
@@ -4016,7 +4016,7 @@ pub fn render_reasoning_menu(
                         } else {
                             p.surface_keycap
                         }))
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(if show_thinking {
                             p.text_brand
@@ -4037,7 +4037,7 @@ pub fn render_reasoning_menu(
             div()
                 .px(px(8.0))
                 .py(px(3.0))
-                .text_size(px(10.0))
+                .text_size(hermes_theme::ui_px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(to_hsla(p.text_quaternary))
                 .child("EFFORT"),
@@ -4077,7 +4077,7 @@ pub fn render_reasoning_menu(
                 }))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(if is_selected {
                             FontWeight::SEMIBOLD
                         } else {
@@ -4093,7 +4093,7 @@ pub fn render_reasoning_menu(
                 .when(is_selected, |d| {
                     d.child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(to_hsla(p.text_brand))
                             .child("✓"),
@@ -4260,7 +4260,7 @@ pub fn render_split_pane(
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_brand_selected))
                                 .font_family(FONT_MONO)
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_brand))
                                 .child(bot_label),
                         )
@@ -4269,7 +4269,7 @@ pub fn render_split_pane(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(to_hsla(p.text_primary))
                                 .child(title),
@@ -4288,7 +4288,7 @@ pub fn render_split_pane(
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(4.0))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_secondary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -4306,7 +4306,7 @@ pub fn render_split_pane(
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(4.0))
-                                .text_size(px(12.0))
+                                .text_size(hermes_theme::ui_px(12.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -4376,7 +4376,7 @@ pub fn render_split_pane(
                         .rounded_full()
                         .bg(to_hsla(p.composer_cta_fill))
                         .font_family(FONT_MONO)
-                        .text_size(px(12.0))
+                        .text_size(hermes_theme::ui_px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.composer_cta_ink))
                         .on_click(cx.listener(move |this, _, _win, cx| {

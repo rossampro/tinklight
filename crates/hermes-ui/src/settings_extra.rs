@@ -248,7 +248,7 @@ pub fn render_config_routing_tab(
                 .items_center()
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Approval & safety policy"),
                 )
@@ -260,7 +260,7 @@ pub fn render_config_routing_tab(
                         .py(px(3.0))
                         .rounded(px(4.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, _cx| {
@@ -280,7 +280,7 @@ pub fn render_config_routing_tab(
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child("Command approval mode"),
                 )
@@ -303,7 +303,7 @@ pub fn render_config_routing_tab(
                                 } else {
                                     p.surface_keycap
                                 }))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(if active {
                                     p.text_on_brand
                                 } else {
@@ -329,7 +329,7 @@ pub fn render_config_routing_tab(
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child("Terminal backend"),
                 )
@@ -362,7 +362,7 @@ pub fn render_config_routing_tab(
                                         } else {
                                             p.stroke_hairline
                                         }))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(if active {
                                             p.text_brand
                                         } else {
@@ -388,7 +388,7 @@ pub fn render_config_routing_tab(
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child("Terminal timeout"),
                 )
@@ -417,7 +417,7 @@ pub fn render_config_routing_tab(
                                 } else {
                                     p.stroke_hairline
                                 }))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(if active {
                                     p.text_brand
                                 } else {
@@ -442,7 +442,7 @@ pub fn render_config_routing_tab(
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child("Auto-archive chats"),
                 )
@@ -474,7 +474,7 @@ pub fn render_config_routing_tab(
                                         } else {
                                             p.stroke_hairline
                                         }))
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(if active {
                                             p.text_brand
                                         } else {
@@ -506,14 +506,14 @@ pub fn render_config_routing_tab(
         .border_color(to_hsla(p.stroke_hairline))
         .child(
             div()
-                .text_size(px(TYPE_BODY))
+                .text_size(hermes_theme::ui_px(TYPE_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Fallback models"),
         )
         .when(fallbacks.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_tertiary))
                     .child("No fallback models configured."),
             )
@@ -534,7 +534,7 @@ pub fn render_config_routing_tab(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_primary))
                         .child(entry.clone()),
                 )
@@ -546,7 +546,7 @@ pub fn render_config_routing_tab(
                         .py(px(2.0))
                         .rounded(px(4.0))
                         .bg(to_hsla(p.danger_tint))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_danger))
                         .on_click(cx.listener(move |this, _, _win, _cx| {
                             let _ = this.cmd_tx.send(AppCommand::UpdateConfigPatch {
@@ -597,7 +597,7 @@ pub fn render_config_routing_tab(
                         .py(px(6.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_brand))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_on_brand))
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             let raw = this.cfg_fallback_input.read(cx).text.trim().to_string();
@@ -687,14 +687,14 @@ pub fn render_config_routing_tab(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Delegation routing"),
                 )
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_brand))
                         .child(format!("active: {configured_backend}")),
                 ),
@@ -706,7 +706,7 @@ pub fn render_config_routing_tab(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.danger_tint))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_danger))
                     .child(reason.to_string()),
             )
@@ -737,7 +737,7 @@ pub fn render_config_routing_tab(
                             } else {
                                 p.surface_keycap
                             }))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(if active {
                                 p.text_on_brand
                             } else {
@@ -756,7 +756,7 @@ pub fn render_config_routing_tab(
         .when(!model_routes.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_tertiary))
                     .child(format!("Model routes: {}", model_routes.join(", "))),
             )
@@ -764,7 +764,7 @@ pub fn render_config_routing_tab(
         .when(!profile_routes.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_tertiary))
                     .child(format!("Profile routes: {}", profile_routes.join(", "))),
             )
@@ -858,7 +858,7 @@ pub fn render_config_routing_tab(
                         .py(px(5.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_brand))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_on_brand))
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             let alias = this
@@ -934,7 +934,7 @@ pub fn render_config_routing_tab(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Auxiliary & Mixture-of-Agents (MoA)"),
                 )
@@ -950,7 +950,7 @@ pub fn render_config_routing_tab(
                         } else {
                             p.surface_keycap
                         }))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(if moa_enabled {
                             p.text_on_brand
                         } else {
@@ -971,7 +971,7 @@ pub fn render_config_routing_tab(
                 d.child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(format!(
                             "vision: {} · compression: {} · aggregator: {}",
@@ -1087,7 +1087,7 @@ pub fn render_config_routing_tab(
                         .py(px(5.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_brand))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_on_brand))
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             let vision = this
@@ -1145,7 +1145,7 @@ pub fn render_config_routing_tab(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.surface_brand_selected))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_brand))
                     .child(note),
             )
@@ -1209,7 +1209,7 @@ pub fn render_env_endpoints_tab(
                 .items_center()
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Custom endpoints (OpenAI-compatible)"),
                 )
@@ -1221,7 +1221,7 @@ pub fn render_env_endpoints_tab(
                         .py(px(3.0))
                         .rounded(px(4.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, _cx| {
@@ -1267,7 +1267,7 @@ pub fn render_env_endpoints_tab(
                                 .gap(px(6.0))
                                 .child(
                                     div()
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(to_hsla(p.text_primary))
                                         .child(ep.name),
@@ -1279,7 +1279,7 @@ pub fn render_env_endpoints_tab(
                                             .py(px(1.0))
                                             .rounded(px(999.0))
                                             .bg(to_hsla(p.surface_brand_selected))
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(p.text_brand))
                                             .child("Active"),
                                     )
@@ -1288,7 +1288,7 @@ pub fn render_env_endpoints_tab(
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .truncate()
                                 .child(format!(
@@ -1316,7 +1316,7 @@ pub fn render_env_endpoints_tab(
                                     .py(px(3.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.surface_brand))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_on_brand))
                                     .on_click(cx.listener(move |this, _, _win, _cx| {
                                         let _ = this.cmd_tx.send(
@@ -1337,7 +1337,7 @@ pub fn render_env_endpoints_tab(
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.danger_tint))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_danger))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::DeleteCustomEndpoint {
@@ -1357,7 +1357,7 @@ pub fn render_env_endpoints_tab(
                     .rounded(px(5.0))
                     .bg(to_hsla(p.canvas))
                     .font_family(FONT_MONO)
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_secondary))
                     .child(msg),
             )
@@ -1501,7 +1501,7 @@ pub fn render_env_endpoints_tab(
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
@@ -1530,7 +1530,7 @@ pub fn render_env_endpoints_tab(
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_selected))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     let name = this.ep_name_input.read(cx).text.trim().to_string();
@@ -1566,7 +1566,7 @@ pub fn render_env_endpoints_tab(
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     let name = this.ep_name_input.read(cx).text.trim().to_string();
@@ -1616,7 +1616,7 @@ pub fn render_env_endpoints_tab(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Environment variables (.env)"),
                 )
@@ -1713,7 +1713,7 @@ pub fn render_env_endpoints_tab(
                         .py(px(5.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_brand))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_on_brand))
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             let key = this.env_key_input.read(cx).text.trim().to_string();
@@ -1761,7 +1761,7 @@ pub fn render_env_endpoints_tab(
                                 .child(
                                     div()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(to_hsla(p.text_primary))
                                         .child(row.key),
@@ -1773,7 +1773,7 @@ pub fn render_env_endpoints_tab(
                                             .py(px(1.0))
                                             .rounded(px(4.0))
                                             .bg(to_hsla(p.surface_keycap))
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(p.text_tertiary))
                                             .child(row.category),
                                     )
@@ -1782,7 +1782,7 @@ pub fn render_env_endpoints_tab(
                         .when(!row.description.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .truncate()
                                     .child(row.description),
@@ -1798,7 +1798,7 @@ pub fn render_env_endpoints_tab(
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(if row.is_set {
                                     p.status_online
                                 } else {
@@ -1823,7 +1823,7 @@ pub fn render_env_endpoints_tab(
                                     .py(px(2.0))
                                     .rounded(px(4.0))
                                     .bg(to_hsla(p.danger_tint))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_danger))
                                     .on_click(cx.listener(move |this, _, _win, _cx| {
                                         let _ = this.cmd_tx.send(AppCommand::DeleteEnvVar {
@@ -1848,7 +1848,7 @@ pub fn render_env_endpoints_tab(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.surface_brand_selected))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_brand))
                     .child(note),
             )
@@ -1882,7 +1882,7 @@ pub fn render_backup_import_tab(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.surface_brand_selected))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_brand))
                     .child(note),
             )
@@ -1899,14 +1899,14 @@ pub fn render_backup_import_tab(
                 .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Session export & import"),
                 )
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(match &active_sid {
                             Some(sid) => format!("Active session: {sid} (profile: {profile})"),
@@ -1926,7 +1926,7 @@ pub fn render_backup_import_tab(
                                 .py(px(6.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     let Some(sid) = active_sid.clone() else {
@@ -1947,7 +1947,7 @@ pub fn render_backup_import_tab(
                                 .py(px(6.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
@@ -1969,13 +1969,13 @@ pub fn render_backup_import_tab(
                 .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Profile backup pack"),
                 )
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child(
                             "Packs this profile's config and state into the gateway's backup folder without modifying live data.",
@@ -1993,7 +1993,7 @@ pub fn render_backup_import_tab(
                                 .py(px(6.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_selected))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_primary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
@@ -2025,7 +2025,7 @@ pub fn render_backup_import_tab(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Restore from backup archive"),
                         )
@@ -2037,7 +2037,7 @@ pub fn render_backup_import_tab(
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_secondary))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::FetchBackupArchives {
@@ -2050,7 +2050,7 @@ pub fn render_backup_import_tab(
                 .when(view.state.backup_archives.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_tertiary))
                             .child("No backup archives listed. Click Refresh to check."),
                     )
@@ -2091,7 +2091,7 @@ pub fn render_backup_import_tab(
                                         .min_w_0()
                                         .truncate()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_primary))
                                         .child(archive),
                                 )
@@ -2107,7 +2107,7 @@ pub fn render_backup_import_tab(
                                         } else {
                                             p.surface_keycap
                                         }))
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(if confirming {
                                             p.text_danger
                                         } else {
@@ -2167,7 +2167,7 @@ pub fn render_memory_learning_tab(
         .when_some(view.state.memory_notice.clone(), |d, msg| {
             d.child(
                 div()
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_brand))
                     .child(msg),
             )
@@ -2190,7 +2190,7 @@ pub fn render_memory_learning_tab(
                         .items_center()
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Memory"),
                         )
@@ -2202,7 +2202,7 @@ pub fn render_memory_learning_tab(
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::FetchMemoryLearning {
@@ -2215,7 +2215,7 @@ pub fn render_memory_learning_tab(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .child(mem_summary),
                 )
@@ -2241,7 +2241,7 @@ pub fn render_memory_learning_tab(
                                     .py(px(4.0))
                                     .rounded(px(5.0))
                                     .bg(to_hsla(p.danger_tint))
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_danger))
                                     .on_click(cx.listener(move |this, _, _win, _cx| {
                                         let _ = this.cmd_tx.send(AppCommand::ResetMemory {
@@ -2267,7 +2267,7 @@ pub fn render_memory_learning_tab(
                 .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(format!(
                             "Curator ({})",
@@ -2288,7 +2288,7 @@ pub fn render_memory_learning_tab(
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::SetCuratorPaused {
                                         profile: pr.clone(),
@@ -2305,7 +2305,7 @@ pub fn render_memory_learning_tab(
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::RunCuratorNow {
@@ -2336,7 +2336,7 @@ pub fn render_memory_learning_tab(
                 .border_color(to_hsla(p.stroke_brand))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(format!("Edit node: {label}")),
                 )
@@ -2371,7 +2371,7 @@ pub fn render_memory_learning_tab(
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     let txt = this.learning_node_input.read(cx).text.clone();
@@ -2391,7 +2391,7 @@ pub fn render_memory_learning_tab(
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.danger_tint))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_danger))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     this.state.selected_learning_node = None;
@@ -2423,7 +2423,7 @@ pub fn render_memory_learning_tab(
             .bg(to_hsla(p.surface_machine))
             .child(
                 div()
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("Learning graph ({} nodes)", nodes.len())),
             );
@@ -2463,12 +2463,12 @@ pub fn render_memory_learning_tab(
                             id: id_click.clone(),
                         });
                     }))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .child(label)
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(10.0))
+                            .text_size(hermes_theme::ui_px(10.0))
                             .text_color(to_hsla(p.text_tertiary))
                             .child(kind),
                     ),

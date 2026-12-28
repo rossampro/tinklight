@@ -358,7 +358,7 @@ pub fn render_board_page(
                 } else {
                     p.stroke_hairline
                 }))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .font_weight(if slug.is_empty() {
                     FontWeight::SEMIBOLD
                 } else {
@@ -418,7 +418,7 @@ pub fn render_board_page(
                 } else {
                     p.stroke_hairline
                 }))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -454,7 +454,7 @@ pub fn render_board_page(
                         .py(px(4.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.danger_tint))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.text_danger))
                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -475,7 +475,7 @@ pub fn render_board_page(
                         .py(px(4.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .on_click(cx.listener(|this, _, _win, cx| {
                             this.state.kanban_confirm_delete_board = None;
@@ -492,7 +492,7 @@ pub fn render_board_page(
                         .py(px(4.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _win, cx| {
@@ -519,7 +519,7 @@ pub fn render_board_page(
                 .py(px(4.0))
                 .rounded(px(5.0))
                 .bg(to_hsla(p.surface_keycap))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_secondary))
                 .hover(move |s| s.bg(hover))
                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -560,7 +560,7 @@ pub fn render_board_page(
                 } else {
                     p.surface_keycap
                 }))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(if view.state.kanban_filter_assignee.is_empty() {
                     p.text_brand
                 } else {
@@ -586,7 +586,7 @@ pub fn render_board_page(
                         p.surface_keycap
                     },
                 ))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(
                     if view.state.kanban_filter_assignee == "__unassigned__" {
                         p.text_brand
@@ -614,7 +614,7 @@ pub fn render_board_page(
                 } else {
                     p.surface_keycap
                 }))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(if active {
                     p.text_brand
                 } else {
@@ -639,7 +639,7 @@ pub fn render_board_page(
                 } else {
                     p.surface_keycap
                 }))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(if include_archived {
                     p.text_brand
                 } else {
@@ -668,7 +668,7 @@ pub fn render_board_page(
                 .py(px(4.0))
                 .rounded(px(5.0))
                 .bg(to_hsla(p.surface_keycap))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_brand))
                 .hover(move |s| s.bg(hover))
                 .on_click(cx.listener({
@@ -690,7 +690,7 @@ pub fn render_board_page(
                 .py(px(4.0))
                 .rounded(px(5.0))
                 .bg(to_hsla(p.surface_keycap))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_secondary))
                 .hover(move |s| s.bg(hover))
                 .on_click(cx.listener({
@@ -739,7 +739,7 @@ pub fn render_board_page(
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_keycap))
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, cx| {
@@ -761,7 +761,7 @@ pub fn render_board_page(
                         .py(px(6.0))
                         .rounded(px(6.0))
                         .bg(to_hsla(p.surface_brand))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(to_hsla(p.text_on_brand))
                         .on_click(cx.listener({
@@ -801,7 +801,7 @@ pub fn render_board_page(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(p.text_quaternary))
                         .pr(px(2.0))
                         .child("Lane:"),
@@ -820,7 +820,7 @@ pub fn render_board_page(
                         } else {
                             p.surface_keycap
                         }))
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(if active {
                             p.text_brand
                         } else {
@@ -834,7 +834,7 @@ pub fn render_board_page(
                 }))
                 .child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(p.text_quaternary))
                         .pl(px(8.0))
                         .pr(px(2.0))
@@ -852,7 +852,7 @@ pub fn render_board_page(
                         } else {
                             p.surface_keycap
                         }))
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(if view.state.kanban_assignee.is_empty() {
                             p.text_brand
                         } else {
@@ -878,7 +878,7 @@ pub fn render_board_page(
                         } else {
                             p.surface_keycap
                         }))
-                        .text_size(px(10.0))
+                        .text_size(hermes_theme::ui_px(10.0))
                         .text_color(to_hsla(if active {
                             p.text_brand
                         } else {
@@ -948,13 +948,13 @@ pub fn render_board_page(
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(10.0))
+                            .text_size(hermes_theme::ui_px(10.0))
                             .text_color(to_hsla(p.text_quaternary))
                             .child(filtered.len().to_string()),
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(hermes_theme::ui_px(10.0))
                             .text_color(to_hsla(p.text_secondary))
                             .truncate()
                             .max_w(px(36.0))
@@ -1001,7 +1001,7 @@ pub fn render_board_page(
                             .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(to_hsla(accent)))
                             .child(
                                 div()
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(to_hsla(p.text_primary))
                                     .child(lane_label.clone()),
@@ -1010,7 +1010,7 @@ pub fn render_board_page(
                     .child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_quaternary))
                             .child(filtered.len().to_string()),
                     ),
@@ -1021,7 +1021,7 @@ pub fn render_board_page(
                 div()
                     .px(px(6.0))
                     .py(px(12.0))
-                    .text_size(px(11.0))
+                    .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_quaternary))
                     .child("No tasks"),
             );
@@ -1126,7 +1126,7 @@ pub fn render_board_page(
                                     .child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(p.text_quaternary))
                                             .child(short_id(&tid)),
                                     ),
@@ -1145,7 +1145,7 @@ pub fn render_board_page(
                                                 .rounded(px(3.0))
                                                 .bg(to_hsla(bg))
                                                 .font_family(FONT_MONO)
-                                                .text_size(px(9.0))
+                                                .text_size(hermes_theme::ui_px(9.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(to_hsla(ink))
                                                 .child(lbl),
@@ -1159,7 +1159,7 @@ pub fn render_board_page(
                                                 .rounded(px(3.0))
                                                 .bg(to_hsla(p.danger_tint))
                                                 .font_family(FONT_MONO)
-                                                .text_size(px(9.0))
+                                                .text_size(hermes_theme::ui_px(9.0))
                                                 .text_color(to_hsla(p.text_danger))
                                                 .child(format!("!{warn_count}")),
                                         )
@@ -1170,7 +1170,7 @@ pub fn render_board_page(
                         div()
                             .w_full()
                             .min_w_0()
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(to_hsla(p.text_primary))
                             .child(title),
@@ -1181,7 +1181,7 @@ pub fn render_board_page(
                                 .w_full()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child(s),
                         )
@@ -1195,7 +1195,7 @@ pub fn render_board_page(
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.danger_tint))
                                 .font_family(FONT_MONO)
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_danger))
                                 .child(format!("blocked: {bk}")),
                         )
@@ -1219,7 +1219,7 @@ pub fn render_board_page(
                                         d.child(
                                             div()
                                                 .truncate()
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(p.text_brand))
                                                 .child(format!("@{assignee}")),
                                         )
@@ -1228,7 +1228,7 @@ pub fn render_board_page(
                                         d.child(
                                             div()
                                                 .font_family(FONT_MONO)
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(p.text_tertiary))
                                                 .child(format!("{done}/{total}")),
                                         )
@@ -1237,7 +1237,7 @@ pub fn render_board_page(
                                         d.child(
                                             div()
                                                 .font_family(FONT_MONO)
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(p.text_quaternary))
                                                 .child(format!("{comment_count}c")),
                                         )
@@ -1258,7 +1258,7 @@ pub fn render_board_page(
                                                     .px(px(5.0))
                                                     .rounded(px(3.0))
                                                     .bg(to_hsla(p.surface_brand_selected))
-                                                    .text_size(px(10.0))
+                                                    .text_size(hermes_theme::ui_px(10.0))
                                                     .text_color(to_hsla(p.text_brand))
                                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                         cx.stop_propagation();
@@ -1285,7 +1285,7 @@ pub fn render_board_page(
                                                     .px(px(5.0))
                                                     .rounded(px(3.0))
                                                     .bg(to_hsla(p.surface_keycap))
-                                                    .text_size(px(10.0))
+                                                    .text_size(hermes_theme::ui_px(10.0))
                                                     .text_color(to_hsla(p.text_secondary))
                                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                         cx.stop_propagation();
@@ -1312,7 +1312,7 @@ pub fn render_board_page(
                                                     .px(px(5.0))
                                                     .rounded(px(3.0))
                                                     .bg(to_hsla(p.surface_keycap))
-                                                    .text_size(px(10.0))
+                                                    .text_size(hermes_theme::ui_px(10.0))
                                                     .text_color(to_hsla(p.text_secondary))
                                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                         cx.stop_propagation();
@@ -1357,7 +1357,7 @@ pub fn render_board_page(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.danger_tint))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_danger))
                     .child(msg),
             )
@@ -1457,7 +1457,7 @@ pub fn render_kanban_task_modal(
             } else {
                 p.surface_keycap
             }))
-            .text_size(px(11.0))
+            .text_size(hermes_theme::ui_px(11.0))
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
@@ -1508,7 +1508,7 @@ pub fn render_kanban_task_modal(
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(hermes_theme::ui_px(10.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(to_hsla(p.text_brand))
                             .child(author),
@@ -1518,7 +1518,7 @@ pub fn render_kanban_task_modal(
                             .w_full()
                             .min_w_0()
                             .overflow_hidden()
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(p.text_primary))
                             .child(body),
                     )
@@ -1526,7 +1526,7 @@ pub fn render_kanban_task_modal(
             .when(comments.is_empty(), |d| {
                 d.child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_quaternary))
                         .child("No comments yet."),
                 )
@@ -1553,7 +1553,7 @@ pub fn render_kanban_task_modal(
                             .py(px(6.0))
                             .rounded(px(5.0))
                             .bg(to_hsla(p.surface_brand))
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_on_brand))
                             .on_click(cx.listener({
                                 let sl = slug.clone();
@@ -1625,14 +1625,14 @@ pub fn render_kanban_task_modal(
                             .child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(to_hsla(p.text_primary))
                                     .child(status),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_brand))
                                     .child(format!("@{prof}")),
                             ),
@@ -1642,7 +1642,7 @@ pub fn render_kanban_task_modal(
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_secondary))
                                 .child(summary),
                         )
@@ -1651,7 +1651,7 @@ pub fn render_kanban_task_modal(
             .when(runs.is_empty(), |d| {
                 d.child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_quaternary))
                         .child("No runs recorded yet."),
                 )
@@ -1666,7 +1666,7 @@ pub fn render_kanban_task_modal(
             .border_1()
             .border_color(to_hsla(p.stroke_hairline))
             .font_family(FONT_MONO)
-            .text_size(px(11.0))
+            .text_size(hermes_theme::ui_px(11.0))
             .text_color(to_hsla(if log_content.is_empty() {
                 p.text_quaternary
             } else {
@@ -1695,7 +1695,7 @@ pub fn render_kanban_task_modal(
                     .border_color(to_hsla(p.stroke_hairline))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_primary))
                             .child(label),
                     )
@@ -1706,7 +1706,7 @@ pub fn render_kanban_task_modal(
                                 .min_w_0()
                                 .truncate()
                                 .font_family(FONT_MONO)
-                                .text_size(px(10.0))
+                                .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child(dt),
                         )
@@ -1715,7 +1715,7 @@ pub fn render_kanban_task_modal(
             .when(events.is_empty(), |d| {
                 d.child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_quaternary))
                         .child("No activity events yet."),
                 )
@@ -1775,7 +1775,7 @@ pub fn render_kanban_task_modal(
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_quaternary))
                                 .child(short_id(&task_id)),
                         )
@@ -1785,7 +1785,7 @@ pub fn render_kanban_task_modal(
                                 .py(px(2.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(lane_accent_color(&cur_status, p)))
                                 .child(lane_display_label(&cur_status)),
                         )
@@ -1833,7 +1833,7 @@ pub fn render_kanban_task_modal(
                                     .p(px(8.0))
                                     .rounded(px(6.0))
                                     .bg(to_hsla(p.danger_tint))
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.text_danger))
                                     .child(err),
                             )
@@ -1859,7 +1859,7 @@ pub fn render_kanban_task_modal(
                                     .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(11.0))
+                                            .text_size(hermes_theme::ui_px(11.0))
                                             .text_color(to_hsla(p.text_danger))
                                             .child(msg),
                                     )
@@ -1876,7 +1876,7 @@ pub fn render_kanban_task_modal(
                                                     .py(px(3.0))
                                                     .rounded(px(4.0))
                                                     .bg(to_hsla(p.canvas))
-                                                    .text_size(px(10.0))
+                                                    .text_size(hermes_theme::ui_px(10.0))
                                                     .text_color(to_hsla(p.text_primary))
                                                     .on_click(cx.listener({
                                                         let sl = slug.clone();
@@ -1901,7 +1901,7 @@ pub fn render_kanban_task_modal(
                                                     .py(px(3.0))
                                                     .rounded(px(4.0))
                                                     .bg(to_hsla(p.canvas))
-                                                    .text_size(px(10.0))
+                                                    .text_size(hermes_theme::ui_px(10.0))
                                                     .text_color(to_hsla(p.text_brand))
                                                     .on_click(cx.listener({
                                                         let sl = slug.clone();
@@ -1929,7 +1929,7 @@ pub fn render_kanban_task_modal(
                                 .gap(px(6.0))
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(to_hsla(p.text_quaternary))
                                         .child("TITLE & DESCRIPTION"),
@@ -1963,7 +1963,7 @@ pub fn render_kanban_task_modal(
                                                 .py(px(5.0))
                                                 .rounded(px(5.0))
                                                 .bg(to_hsla(p.surface_brand))
-                                                .text_size(px(11.0))
+                                                .text_size(hermes_theme::ui_px(11.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(to_hsla(p.text_on_brand))
                                                 .on_click(cx.listener(move |this, _, _win, cx| {
@@ -2011,7 +2011,7 @@ pub fn render_kanban_task_modal(
                                     .border_color(to_hsla(p.stroke_hairline))
                                     .child(
                                         div()
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(to_hsla(p.text_quaternary))
                                             .child("RESULT"),
@@ -2024,7 +2024,7 @@ pub fn render_kanban_task_modal(
                                             .child(render_markdown(
                                                 &res,
                                                 p,
-                                                12.5,
+                                                12.5 * view.state.prefs.ui_text_scale,
                                                 &format!("kb-res-{task_id}"),
                                                 &view.state.remote_images,
                                                 view.state.copied_feedback.as_deref(),
@@ -2073,7 +2073,7 @@ pub fn render_kanban_task_modal(
                                 .gap(px(5.0))
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(to_hsla(p.text_quaternary))
                                         .child("STATUS"),
@@ -2100,7 +2100,7 @@ pub fn render_kanban_task_modal(
                                                 } else {
                                                     p.surface_keycap
                                                 }))
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(if active {
                                                     p.text_brand
                                                 } else {
@@ -2131,7 +2131,7 @@ pub fn render_kanban_task_modal(
                                 .gap(px(5.0))
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(to_hsla(p.text_quaternary))
                                         .child("ASSIGNEE"),
@@ -2154,7 +2154,7 @@ pub fn render_kanban_task_modal(
                                                 } else {
                                                     p.surface_keycap
                                                 }))
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(if cur_assignee.is_empty() {
                                                     p.text_brand
                                                 } else {
@@ -2196,7 +2196,7 @@ pub fn render_kanban_task_modal(
                                                 } else {
                                                     p.surface_keycap
                                                 }))
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(if active {
                                                     p.text_brand
                                                 } else {
@@ -2223,7 +2223,7 @@ pub fn render_kanban_task_modal(
                                 .gap(px(5.0))
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(to_hsla(p.text_quaternary))
                                         .child("PRIORITY"),
@@ -2249,7 +2249,7 @@ pub fn render_kanban_task_modal(
                                                 } else {
                                                     p.surface_keycap
                                                 }))
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(if active {
                                                     p.text_brand
                                                 } else {
@@ -2281,7 +2281,7 @@ pub fn render_kanban_task_modal(
                                     .gap(px(3.0))
                                     .child(
                                         div()
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(to_hsla(p.text_quaternary))
                                             .child("WORKSPACE"),
@@ -2290,7 +2290,7 @@ pub fn render_kanban_task_modal(
                                         w.child(
                                             div()
                                                 .font_family(FONT_MONO)
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(p.text_brand))
                                                 .child(b),
                                         )
@@ -2302,7 +2302,7 @@ pub fn render_kanban_task_modal(
                                                 .min_w_0()
                                                 .overflow_hidden()
                                                 .font_family(FONT_MONO)
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(p.text_tertiary))
                                                 .child(wp),
                                         )
@@ -2323,7 +2323,7 @@ pub fn render_kanban_task_modal(
                                         .py(px(5.0))
                                         .rounded(px(5.0))
                                         .bg(to_hsla(p.surface_brand_selected))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_brand))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2344,7 +2344,7 @@ pub fn render_kanban_task_modal(
                                         .py(px(5.0))
                                         .rounded(px(5.0))
                                         .bg(to_hsla(p.surface_keycap))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_secondary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2364,7 +2364,7 @@ pub fn render_kanban_task_modal(
                                         .py(px(5.0))
                                         .rounded(px(5.0))
                                         .bg(to_hsla(p.surface_keycap))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_secondary))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2393,7 +2393,7 @@ pub fn render_kanban_task_modal(
                                                 .py(px(5.0))
                                                 .rounded(px(5.0))
                                                 .bg(to_hsla(p.danger_tint))
-                                                .text_size(px(11.0))
+                                                .text_size(hermes_theme::ui_px(11.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(to_hsla(p.text_danger))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2417,7 +2417,7 @@ pub fn render_kanban_task_modal(
                                                 .py(px(5.0))
                                                 .rounded(px(5.0))
                                                 .bg(to_hsla(p.surface_keycap))
-                                                .text_size(px(11.0))
+                                                .text_size(hermes_theme::ui_px(11.0))
                                                 .text_color(to_hsla(p.text_secondary))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.state.kanban_confirm_delete_task = None;
@@ -2434,7 +2434,7 @@ pub fn render_kanban_task_modal(
                                         .py(px(5.0))
                                         .rounded(px(5.0))
                                         .bg(to_hsla(p.surface_keycap))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_danger))
                                         .hover(move |s| s.bg(hover))
                                         .on_click(cx.listener(move |this, _, _, cx| {

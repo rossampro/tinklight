@@ -169,7 +169,7 @@ fn action_pill(
         .py(px(4.0))
         .rounded(px(5.0))
         .bg(to_hsla(bg))
-        .text_size(px(11.0))
+        .text_size(hermes_theme::ui_px(11.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(to_hsla(fg))
         .hover(move |s| s.bg(hover))
@@ -201,7 +201,7 @@ pub fn render_local_models_tab(
                 } else {
                     p.surface_brand_selected
                 }))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(if is_err {
                     p.text_danger
                 } else {
@@ -254,7 +254,7 @@ pub fn render_local_models_tab(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Hardware Budget"),
                         )
@@ -265,7 +265,7 @@ pub fn render_local_models_tab(
                                     .py(px(1.0))
                                     .rounded(px(99.0))
                                     .bg(to_hsla(p.surface_brand_selected))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_brand))
                                     .child("Unified Memory"),
                             )
@@ -274,7 +274,7 @@ pub fn render_local_models_tab(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .child(format!(
                             "Device: {gpu_name} · VRAM: {vram_usable} usable / {vram_label}{}",
@@ -284,7 +284,7 @@ pub fn render_local_models_tab(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(format!("System RAM: {ram_avail} free / {ram_total} total")),
                 ),
@@ -360,7 +360,7 @@ pub fn render_local_models_tab(
                             )
                             .child(
                                 div()
-                                    .text_size(px(TYPE_BODY))
+                                    .text_size(hermes_theme::ui_px(TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(if server_running {
                                         "llama.cpp Server · Running"
@@ -375,7 +375,7 @@ pub fn render_local_models_tab(
                                         .py(px(1.0))
                                         .rounded(px(99.0))
                                         .bg(to_hsla(p.badge_amber_fill))
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.badge_amber_ink))
                                         .child("Update available"),
                                 )
@@ -435,7 +435,7 @@ pub fn render_local_models_tab(
             .child(
                 div()
                     .font_family(FONT_MONO)
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
                     .child(if runtime_installed {
                         if server_running && !server_url.is_empty() {
@@ -523,7 +523,7 @@ pub fn render_local_models_tab(
             .border_color(to_hsla(p.stroke_brand))
             .child(
                 div()
-                    .text_size(px(TYPE_BODY))
+                    .text_size(hermes_theme::ui_px(TYPE_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("Active Jobs ({})", active_jobs.len())),
             );
@@ -553,7 +553,7 @@ pub fn render_local_models_tab(
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.text_primary))
                                     .child(format!("{} · {} ({}%)", job.label, job.status, job.percent)),
                             )
@@ -606,14 +606,14 @@ pub fn render_local_models_tab(
         .border_color(to_hsla(p.stroke_hairline))
         .child(
             div()
-                .text_size(px(TYPE_BODY))
+                .text_size(hermes_theme::ui_px(TYPE_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(format!("Installed Local Models ({})", staged.len())),
         );
     if staged.is_empty() {
         staged_card = staged_card.child(
             div()
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child("No local GGUF models downloaded yet."),
         );
@@ -651,7 +651,7 @@ pub fn render_local_models_tab(
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(TYPE_META))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(m.display_name.clone()),
                                     )
@@ -662,7 +662,7 @@ pub fn render_local_models_tab(
                                                 .py(px(1.0))
                                                 .rounded(px(99.0))
                                                 .bg(to_hsla(p.surface_brand_selected))
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(p.text_brand))
                                                 .child("Active"),
                                         )
@@ -674,7 +674,7 @@ pub fn render_local_models_tab(
                                                 .py(px(1.0))
                                                 .rounded(px(99.0))
                                                 .bg(to_hsla(p.badge_green_fill))
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(p.badge_green_ink))
                                                 .child("Loaded"),
                                         )
@@ -683,7 +683,7 @@ pub fn render_local_models_tab(
                             .child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .child(format!("{} · {}", m.id, format_bytes(m.size_bytes))),
                             ),
@@ -768,7 +768,7 @@ pub fn render_local_models_tab(
             .border_color(to_hsla(p.stroke_hairline))
             .child(
                 div()
-                    .text_size(px(TYPE_BODY))
+                    .text_size(hermes_theme::ui_px(TYPE_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Curated Catalog"),
             );
@@ -828,7 +828,7 @@ pub fn render_local_models_tab(
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(TYPE_META))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(name),
                                     )
@@ -839,7 +839,7 @@ pub fn render_local_models_tab(
                                                 .py(px(1.0))
                                                 .rounded(px(99.0))
                                                 .bg(to_hsla(p.surface_brand_selected))
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(p.text_brand))
                                                 .child("Recommended"),
                                         )
@@ -848,7 +848,7 @@ pub fn render_local_models_tab(
                                         d.child(
                                             div()
                                                 .font_family(FONT_MONO)
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(p.text_tertiary))
                                                 .child(ctx_lbl.to_string()),
                                         )
@@ -858,7 +858,7 @@ pub fn render_local_models_tab(
                                 d.child(
                                     div()
                                         .truncate()
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_tertiary))
                                         .child(desc),
                                 )
@@ -927,7 +927,7 @@ pub fn render_local_models_tab(
         .border_color(to_hsla(p.stroke_hairline))
         .child(
             div()
-                .text_size(px(TYPE_BODY))
+                .text_size(hermes_theme::ui_px(TYPE_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Hugging Face GGUF Search & Sideload"),
         )
@@ -1013,7 +1013,7 @@ pub fn render_local_models_tab(
                             .min_w_0()
                             .truncate()
                             .font_family(FONT_MONO)
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .child(format!("{repo} ({dls} dl)")),
                     )
                     .child(
@@ -1041,7 +1041,7 @@ pub fn render_local_models_tab(
         browse_card = browse_card.child(
             div()
                 .pt(px(4.0))
-                .text_size(px(11.0))
+                .text_size(hermes_theme::ui_px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(to_hsla(p.text_secondary))
                 .child(format!("GGUF files in {repo}")),
@@ -1094,7 +1094,7 @@ pub fn render_local_models_tab(
                                 div()
                                     .truncate()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .child(format!("{label} ({})", format_bytes(bytes))),
                             )
                             .child(
@@ -1104,7 +1104,7 @@ pub fn render_local_models_tab(
                                     .py(px(1.0))
                                     .rounded(px(99.0))
                                     .bg(to_hsla(fit_bg))
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(fit_fg))
                                     .child(fit.to_string()),
                             ),

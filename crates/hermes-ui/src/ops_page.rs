@@ -179,7 +179,7 @@ pub fn render_ops_page(
                     } else {
                         p.stroke_hairline
                     }))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
@@ -224,7 +224,7 @@ pub fn render_ops_page(
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.surface_brand_selected))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_brand))
                     .child(note),
             )
@@ -269,7 +269,7 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
             .bg(to_hsla(p.badge_amber_fill))
             .child(
                 div()
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(to_hsla(p.badge_amber_ink))
                     .child("Needs your attention"),
@@ -283,7 +283,7 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                     .py(px(5.0))
                     .rounded(px(5.0))
                     .bg(to_hsla(p.canvas))
-                    .text_size(px(TYPE_META))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_primary))
                     .on_click(cx.listener(move |this, _, _win, cx| {
                         this.state.active_page = ActivePage::Chat;
@@ -301,7 +301,7 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                 .p(px(12.0))
                 .rounded(px(8.0))
                 .bg(to_hsla(p.danger_tint))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_danger))
                 .child(err.clone()),
         );
@@ -313,7 +313,7 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                 .bg(to_hsla(p.surface_machine))
                 .border_1()
                 .border_color(to_hsla(p.stroke_hairline))
-                .text_size(px(TYPE_META))
+                .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child("Inbox is clear. Finished routine runs will appear here."),
         );
@@ -371,7 +371,7 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                                     })
                                     .child(
                                         div()
-                                            .text_size(px(TYPE_BODY))
+                                            .text_size(hermes_theme::ui_px(TYPE_BODY))
                                             .font_weight(if row.unread {
                                                 FontWeight::SEMIBOLD
                                             } else {
@@ -387,7 +387,7 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                                                 .py(px(1.0))
                                                 .rounded(px(4.0))
                                                 .bg(to_hsla(p.badge_amber_fill))
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(p.badge_amber_ink))
                                                 .child("running"),
                                         )
@@ -396,7 +396,7 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                             .when(!row.preview.is_empty(), |d| {
                                 d.child(
                                     div()
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(p.text_tertiary))
                                         .truncate()
                                         .child(row.preview),
@@ -412,7 +412,7 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                             .py(px(3.0))
                             .rounded(px(4.0))
                             .bg(to_hsla(p.surface_keycap))
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_secondary))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 cx.stop_propagation();
@@ -445,7 +445,7 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                         .py(px(4.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.surface_keycap))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, _cx| {
@@ -503,7 +503,7 @@ fn render_webhooks_tab(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(if enabled {
                                     "Webhooks enabled"
@@ -515,7 +515,7 @@ fn render_webhooks_tab(
                             d.child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_tertiary))
                                     .child(base_url),
                             )
@@ -535,7 +535,7 @@ fn render_webhooks_tab(
                                     .py(px(4.0))
                                     .rounded(px(5.0))
                                     .bg(to_hsla(p.surface_brand))
-                                    .text_size(px(TYPE_META))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.text_on_brand))
                                     .on_click(cx.listener(move |this, _, _win, _cx| {
                                         let _ = this.cmd_tx.send(AppCommand::EnableWebhooks {
@@ -553,7 +553,7 @@ fn render_webhooks_tab(
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_secondary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, _cx| {
@@ -588,7 +588,7 @@ fn render_webhooks_tab(
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(TYPE_META))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(to_hsla(p.badge_amber_ink))
                                         .child(format!(
@@ -598,7 +598,7 @@ fn render_webhooks_tab(
                                 .child(
                                     div()
                                         .font_family(FONT_MONO)
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(p.text_primary))
                                         .truncate()
                                         .child(secret),
@@ -617,7 +617,7 @@ fn render_webhooks_tab(
                                         .py(px(3.0))
                                         .rounded(px(4.0))
                                         .bg(to_hsla(p.canvas))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 copy_sec.clone(),
@@ -632,7 +632,7 @@ fn render_webhooks_tab(
                                         .px(px(8.0))
                                         .py(px(3.0))
                                         .rounded(px(4.0))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .on_click(cx.listener(|this, _, _win, cx| {
                                             this.state.webhook_created_secret = None;
                                             cx.notify();
@@ -670,14 +670,14 @@ fn render_webhooks_tab(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(row.name),
                         )
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .truncate()
                                 .child(format!(
@@ -706,7 +706,7 @@ fn render_webhooks_tab(
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         url_copy.clone(),
@@ -726,7 +726,7 @@ fn render_webhooks_tab(
                                 } else {
                                     p.surface_keycap
                                 }))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(if row.enabled {
                                     p.text_on_brand
                                 } else {
@@ -749,7 +749,7 @@ fn render_webhooks_tab(
                                 .py(px(3.0))
                                 .rounded(px(4.0))
                                 .bg(to_hsla(p.danger_tint))
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_danger))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::DeleteWebhook {
@@ -773,7 +773,7 @@ fn render_webhooks_tab(
                 .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Create webhook subscription"),
                 )
@@ -900,7 +900,7 @@ fn render_webhooks_tab(
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_brand))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     let name = this.wh_name_input.read(cx).text.trim().to_string();
@@ -1022,14 +1022,14 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("System & Gateway"),
                         )
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child(status_text),
                         ),
@@ -1047,7 +1047,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, _cx| {
                                     this.fetch_active_ops_tab();
@@ -1062,7 +1062,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.danger_tint))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_danger))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::RestartGateway {
@@ -1097,7 +1097,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                 .gap(px(8.0))
                                 .child(
                                     div()
-                                        .text_size(px(TYPE_BODY))
+                                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child("Usage & Analytics"),
                                 )
@@ -1109,7 +1109,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                         .py(px(2.0))
                                         .rounded(px(4.0))
                                         .bg(to_hsla(p.surface_brand_selected))
-                                        .text_size(px(10.0))
+                                        .text_size(hermes_theme::ui_px(10.0))
                                         .text_color(to_hsla(p.text_brand))
                                         .on_click(cx.listener(|this, _, _win, cx| {
                                             this.state.ops_tab = OpsTab::Usage;
@@ -1138,7 +1138,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                         } else {
                                             p.surface_keycap
                                         }))
-                                        .text_size(px(11.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
                                         .text_color(to_hsla(if active {
                                             p.text_brand
                                         } else {
@@ -1156,7 +1156,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(12.0))
+                        .text_size(hermes_theme::ui_px(12.0))
                         .text_color(to_hsla(p.text_primary))
                         .child(format!(
                             "Sessions: {total_sessions} · Tokens: {total_tokens} · Est. cost: ${total_cost:.4}"
@@ -1165,7 +1165,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                 .when(!top_models.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_tertiary))
                             .child(format!("Top models: {}", top_models.join(", "))),
                     )
@@ -1183,7 +1183,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                 .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
-                        .text_size(px(TYPE_BODY))
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Maintenance"),
                 )
@@ -1201,7 +1201,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::DeleteEmptySessions {
@@ -1218,7 +1218,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::PruneOldSessions {
@@ -1237,7 +1237,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.danger_tint))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_danger))
                                 .on_click(cx.listener(move |this, _, _win, _cx| {
                                     let _ = this.cmd_tx.send(AppCommand::PruneOldSessions {
@@ -1268,14 +1268,14 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(TYPE_BODY))
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Diagnostics & Security"),
                         )
                         .when(view.state.ops_diag_running, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_brand))
                                     .child("Running…"),
                             )
@@ -1295,7 +1295,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     this.state.ops_diag_running = true;
@@ -1314,7 +1314,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     this.state.ops_diag_running = true;
@@ -1333,7 +1333,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                 .py(px(5.0))
                                 .rounded(px(5.0))
                                 .bg(to_hsla(p.surface_keycap))
-                                .text_size(px(TYPE_META))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     this.state.ops_diag_running = true;
@@ -1376,7 +1376,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                     .child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(if ok {
                                                 p.text_brand
                                             } else {
@@ -1388,7 +1388,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                         div()
                                             .id("cc-diag-copy")
                                             .cursor_pointer()
-                                            .text_size(px(10.0))
+                                            .text_size(hermes_theme::ui_px(10.0))
                                             .text_color(to_hsla(p.text_secondary))
                                             .on_click(move |_, _, cx| {
                                                 cx.write_to_clipboard(
@@ -1406,7 +1406,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                     .max_h(px(180.0))
                                     .overflow_y_scroll()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(10.0))
+                                    .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_secondary))
                                     .child(out),
                             ),
@@ -1452,7 +1452,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                                 } else {
                                                     p.surface_keycap
                                                 }))
-                                                .text_size(px(11.0))
+                                                .text_size(hermes_theme::ui_px(11.0))
                                                 .text_color(to_hsla(if active {
                                                     p.text_brand
                                                 } else {
@@ -1488,7 +1488,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                                 } else {
                                                     p.surface_keycap
                                                 }))
-                                                .text_size(px(10.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
                                                 .text_color(to_hsla(if active {
                                                     p.text_brand
                                                 } else {
@@ -1512,7 +1512,7 @@ fn render_command_center_tab(view: &HermesAppView, cx: &mut Context<HermesAppVie
                         .rounded(px(6.0))
                         .bg(to_hsla(p.code_bg))
                         .font_family(FONT_MONO)
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .line_height(px(16.0))
                         .text_color(to_hsla(p.text_secondary))
                         .children(if log_lines.is_empty() {

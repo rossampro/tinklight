@@ -132,7 +132,7 @@ pub fn render_titlebar(
                         div()
                             .max_w(px(190.0))
                             .truncate()
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .font_weight(if active {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -149,7 +149,7 @@ pub fn render_titlebar(
                         div()
                             .id(SharedString::from(format!("tab-close-{idx}")))
                             .cursor_pointer()
-                            .text_size(px(11.0))
+                            .text_size(hermes_theme::ui_px(11.0))
                             .text_color(to_hsla(p.text_quaternary))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 cx.stop_propagation();
@@ -170,7 +170,7 @@ pub fn render_titlebar(
                 .w(px(26.0))
                 .h(px(26.0))
                 .rounded(px(5.0))
-                .text_size(px(14.0))
+                .text_size(hermes_theme::ui_px(14.0))
                 .text_color(to_hsla(p.text_tertiary))
                 .hover(move |s| s.bg(hover))
                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -190,13 +190,13 @@ pub fn render_titlebar(
                 .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(to_hsla(conn_color)))
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
                         .child("Hermes /"),
                 )
                 .child(
                     div()
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.text_primary))
                         .child(view.state.active_page.label()),
@@ -232,7 +232,7 @@ pub fn render_titlebar(
                         .bg(to_hsla(p.surface_keycap))
                         .border_1()
                         .border_color(to_hsla(p.stroke_hairline))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, cx| {
@@ -278,7 +278,7 @@ pub fn render_titlebar(
                                     p.canvas
                                 }))
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(if split_on {
                                     p.text_brand
                                 } else {
@@ -298,7 +298,7 @@ pub fn render_titlebar(
                                 .py(px(4.0))
                                 .rounded(px(5.0))
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.0))
+                                .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .hover(move |s| s.bg(hover))
                                 .on_click(cx.listener(|this, _, _win, cx| {
@@ -317,7 +317,7 @@ pub fn render_titlebar(
                         .px(px(8.0))
                         .py(px(4.0))
                         .rounded(px(5.0))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, win, cx| {
@@ -338,7 +338,7 @@ pub fn render_titlebar(
                             } else {
                                 p.canvas
                             }))
-                            .text_size(px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
                             .text_color(to_hsla(if view.state.right_open {
                                 p.text_brand
                             } else {
@@ -371,7 +371,7 @@ pub fn render_titlebar(
                         .child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(TYPE_KEYCAP))
+                                .text_size(hermes_theme::ui_px(TYPE_KEYCAP))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child("Ctrl+K"),
                         ),
@@ -491,7 +491,7 @@ fn menu_item(
         .px(px(8.0))
         .py(px(5.0))
         .rounded(px(5.0))
-        .text_size(px(TYPE_META))
+        .text_size(hermes_theme::ui_px(TYPE_META))
         .text_color(text_color)
         .when(!disabled, |d| {
             d.cursor_pointer()
@@ -557,7 +557,7 @@ pub fn render_tab_context_menu(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(11.0))
+                        .text_size(hermes_theme::ui_px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.text_secondary))
                         .child(title.clone()),
@@ -570,7 +570,7 @@ pub fn render_tab_context_menu(
                             .py(px(1.0))
                             .rounded(px(4.0))
                             .bg(to_hsla(p.surface_keycap))
-                            .text_size(px(10.0))
+                            .text_size(hermes_theme::ui_px(10.0))
                             .text_color(to_hsla(p.text_tertiary))
                             .child(profile.clone()),
                     )
@@ -848,7 +848,7 @@ pub fn render_tab_context_menu(
                         .py(px(5.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.danger_tint))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.text_danger))
                         .hover(move |st| st.bg(hover_del))
@@ -865,7 +865,7 @@ pub fn render_tab_context_menu(
                         .px(px(8.0))
                         .py(px(5.0))
                         .rounded(px(5.0))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |st| st.bg(hover_cancel))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -947,7 +947,7 @@ pub fn render_tab_rename_modal(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
-                .text_size(px(14.0))
+                .text_size(hermes_theme::ui_px(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(to_hsla(p.text_primary))
                 .child("Rename chat"),
@@ -976,7 +976,7 @@ pub fn render_tab_rename_modal(
                         .px(px(10.0))
                         .py(px(5.0))
                         .rounded(px(6.0))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -994,7 +994,7 @@ pub fn render_tab_rename_modal(
                         .bg(to_hsla(p.surface_brand_selected))
                         .border_1()
                         .border_color(to_hsla(p.stroke_brand))
-                        .text_size(px(TYPE_META))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(to_hsla(p.text_brand))
                         .hover(move |s| s.bg(hover))
