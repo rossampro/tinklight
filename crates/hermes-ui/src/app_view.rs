@@ -217,6 +217,8 @@ pub struct HermesAppView {
     pub fs_new_name_input: Entity<TextInput>,
     pub fs_edit_input: Entity<TextInput>,
     pub kanban_board_input: Entity<TextInput>,
+    pub kanban_search_input: Entity<TextInput>,
+    pub kanban_comment_input: Entity<TextInput>,
     pub kanban_edit_title_input: Entity<TextInput>,
     pub kanban_edit_desc_input: Entity<TextInput>,
     pub cfg_aux_vision_input: Entity<TextInput>,
@@ -364,10 +366,14 @@ impl HermesAppView {
             cx.new(|cx| TextInput::new(cx, "Edit file content…", true, false));
         let kanban_board_input =
             cx.new(|cx| TextInput::new(cx, "New board name…", false, false));
+        let kanban_search_input =
+            cx.new(|cx| TextInput::new(cx, "Filter tasks…", false, false));
+        let kanban_comment_input =
+            cx.new(|cx| TextInput::new(cx, "Add a comment…", false, false));
         let kanban_edit_title_input =
             cx.new(|cx| TextInput::new(cx, "Task title…", false, false));
         let kanban_edit_desc_input =
-            cx.new(|cx| TextInput::new(cx, "Task description…", true, false));
+            cx.new(|cx| TextInput::new(cx, "Task body (markdown)…", true, false));
         let cfg_aux_vision_input =
             cx.new(|cx| TextInput::new(cx, "Vision model (e.g. gpt-4o-mini)", false, false));
         let cfg_aux_compression_input =
@@ -465,12 +471,57 @@ impl HermesAppView {
                 let assignee = (!this.state.kanban_assignee.is_empty())
                     .then(|| this.state.kanban_assignee.clone());
                 let board = this.state.kanban_slug.clone();
+                let status = this.state.kanban_create_lane.clone();
+                let priority = (this.state.kanban_create_priority > 0)
+                    .then_some(this.state.kanban_create_priority);
                 this.kanban_title_input.update(cx, |i, cx| i.clear(cx));
                 let _ = this.cmd_tx.send(AppCommand::CreateKanbanTask {
                     board,
                     title,
+                    body: None,
                     assignee,
-                    status: "todo".to_string(),
+                    status,
+                    priority,
+                });
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&kanban_search_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Changed(q) = action {
+                this.state.kanban_filter_query = q.clone();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&kanban_board_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Submit(name) = action
+                && !name.trim().is_empty()
+            {
+                let trimmed = name.trim().to_string();
+                this.kanban_board_input.update(cx, |i, cx| i.clear(cx));
+                let _ = this
+                    .cmd_tx
+                    .send(AppCommand::CreateKanbanBoard { name: trimmed });
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&kanban_comment_input, |this, _, action: &TextInputAction, cx| {
+            if let TextInputAction::Submit(body) = action
+                && !body.trim().is_empty()
+                && let Some(task_id) = this.state.kanban_selected_task_id.clone()
+            {
+                let board = this.state.kanban_slug.clone();
+                let trimmed = body.trim().to_string();
+                this.kanban_comment_input.update(cx, |i, cx| i.clear(cx));
+                let _ = this.cmd_tx.send(AppCommand::AddKanbanComment {
+                    board,
+                    task_id,
+                    body: trimmed,
                 });
                 cx.notify();
             }
@@ -491,6 +542,10 @@ impl HermesAppView {
                         cx.notify();
                     } else if this.state.reasoning_menu_open {
                         this.state.reasoning_menu_open = false;
+                        cx.notify();
+                    } else if this.state.kanban_selected_task_id.is_some() {
+                        this.state.kanban_selected_task_id = None;
+                        this.state.kanban_confirm_delete_task = None;
                         cx.notify();
                     } else if this.state.tab_context_menu.is_some() {
                         this.state.tab_context_menu = None;
@@ -935,6 +990,8 @@ impl HermesAppView {
             fs_new_name_input,
             fs_edit_input,
             kanban_board_input,
+            kanban_search_input,
+            kanban_comment_input,
             kanban_edit_title_input,
             kanban_edit_desc_input,
             cfg_aux_vision_input,
@@ -1370,6 +1427,8 @@ impl HermesAppView {
                         text,
                         can_steer,
                         can_replace,
+                        display_kind: None,
+                        display_text: None,
                     });
                 }
             }
@@ -2354,6 +2413,37 @@ impl HermesAppView {
                 self.state.kanban_boards = boards;
                 self.state.kanban_status_msg = error;
             }
+            GatewayUiUpdate::KanbanTaskDetail {
+                task_id,
+                detail,
+                log,
+                error,
+            } => {
+                if self.state.kanban_selected_task_id.as_deref() == Some(task_id.as_str()) {
+                    self.state.kanban_task_detail_loading = false;
+                    self.state.kanban_task_detail_error = error;
+                    self.state.kanban_task_log = log;
+                    if let Some(ref d) = detail {
+                        let task = d.get("task").unwrap_or(d);
+                        let t_title = task
+                            .get("title")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let t_body = task
+                            .get("body")
+                            .or_else(|| task.get("description"))
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        self.kanban_edit_title_input
+                            .update(cx, |i, cx| i.set_text(t_title, cx));
+                        self.kanban_edit_desc_input
+                            .update(cx, |i, cx| i.set_text(t_body, cx));
+                    }
+                    self.state.kanban_task_detail = detail;
+                }
+            }
             GatewayUiUpdate::ErrorNotice {
                 session_id,
                 message,
@@ -2651,6 +2741,7 @@ impl HermesAppView {
                 let _ = self.cmd_tx.send(AppCommand::FetchKanbanBoards);
                 let _ = self.cmd_tx.send(AppCommand::FetchKanban {
                     board: self.state.kanban_slug.clone(),
+                    include_archived: self.state.kanban_include_archived,
                 });
             }
             ActivePage::Routines => {
@@ -4081,6 +4172,21 @@ impl HermesAppView {
         }
     }
 
+    pub fn open_kanban_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        self.state.kanban_selected_task_id = Some(task_id.clone());
+        self.state.kanban_task_detail = None;
+        self.state.kanban_task_log = None;
+        self.state.kanban_task_detail_error = None;
+        self.state.kanban_task_detail_loading = true;
+        self.state.kanban_detail_tab = crate::state::KanbanDetailTab::Comments;
+        self.state.kanban_confirm_delete_task = None;
+        let board = self.state.kanban_slug.clone();
+        let _ = self
+            .cmd_tx
+            .send(AppCommand::FetchKanbanTaskDetail { board, task_id });
+        cx.notify();
+    }
+
     pub fn close_tab_at(&mut self, idx: usize, cx: &mut Context<Self>) {
         self.state.tab_context_menu = None;
         let prev_sid = self.state.active_session_id().map(ToString::to_string);
@@ -5345,6 +5451,10 @@ impl HermesAppView {
                     tr.prompt_suggestion = None;
                 }
                 cx.notify();
+            } else if self.state.kanban_selected_task_id.is_some() {
+                self.state.kanban_selected_task_id = None;
+                self.state.kanban_confirm_delete_task = None;
+                cx.notify();
             } else if self.state.tab_context_menu.is_some() {
                 self.state.tab_context_menu = None;
                 cx.notify();
@@ -5783,6 +5893,7 @@ impl Render for HermesAppView {
             .child(render_status_bar(self, window, cx))
             .children(crate::shell_titlebar::render_tab_context_menu(self, window, cx))
             .children(crate::shell_titlebar::render_tab_rename_modal(self, cx))
+            .children(crate::kanban_page::render_kanban_task_modal(self, window, cx))
             .children(overlay)
     }
 }

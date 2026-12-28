@@ -468,29 +468,161 @@ fn render_message_row(
                     ),
             )
         }
-        MessageRole::System => outer.child(
-            div()
-                .w_full()
-                .max_w(px(760.0))
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(6.0))
-                .bg(to_hsla(p.surface_machine))
-                .border_1()
-                .border_color(to_hsla(p.stroke_hairline))
-                .font_family(FONT_MONO)
-                .text_size(px((chat_font_size - 2.0).max(10.0)))
-                .text_color(to_hsla(p.text_secondary))
-                .child(msg.text.clone()),
-        ),
+        MessageRole::System => {
+            let line_count = msg.text.lines().count();
+            let char_count = msg.text.chars().count();
+            if char_count > 240 || line_count > 3 {
+                let first_line = msg
+                    .text
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("System message")
+                    .trim();
+                let preview: String = first_line.chars().take(100).collect();
+                let chevron = if msg.notice_expanded {
+                    PortalIcon::ChevronDown
+                } else {
+                    PortalIcon::ChevronRight
+                };
+                let mid = msg.id.clone();
+                let ve_toggle = view_entity.clone();
+                let copy_text = msg.text.clone();
+                let hover = to_hsla(p.surface_hover);
+                let mut card = div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .max_w(px(780.0))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .rounded(px(6.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("sys-toggle-{}", msg.id)))
+                            .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(move |_, _win, cx| {
+                                ve_toggle.update(cx, |this, cx| {
+                                    this.toggle_notice_expanded(&mid, cx);
+                                });
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(render_icon(chevron, 10.0, p.text_quaternary))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px((chat_font_size - 2.0).max(10.0)))
+                                            .text_color(to_hsla(p.text_secondary))
+                                            .child(preview),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(10.0))
+                                            .text_color(to_hsla(p.text_quaternary))
+                                            .child(format!("{char_count} chars")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sys-copy-{}", msg.id)))
+                                    .cursor_pointer()
+                                    .flex_shrink_0()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .text_size(px(10.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(move |_, _win, cx| {
+                                        cx.stop_propagation();
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_text.clone(),
+                                        ));
+                                    })
+                                    .child("Copy"),
+                            ),
+                    );
+                if msg.notice_expanded {
+                    card = card.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .border_t_1()
+                            .border_color(to_hsla(p.stroke_hairline))
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .font_family(FONT_MONO)
+                            .text_size(px((chat_font_size - 2.0).max(10.0)))
+                            .text_color(to_hsla(p.text_secondary))
+                            .child(msg.text.clone()),
+                    );
+                }
+                outer.child(card)
+            } else {
+                outer.child(
+                    div()
+                        .w_full()
+                        .max_w(px(760.0))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .font_family(FONT_MONO)
+                        .text_size(px((chat_font_size - 2.0).max(10.0)))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(msg.text.clone()),
+                )
+            }
+        }
         MessageRole::Notice => {
             let title = msg
                 .notice_title
                 .clone()
                 .unwrap_or_else(|| "Notice".to_string());
             let low = title.to_ascii_lowercase();
-            let badge = if low.contains("delegation") || low.contains("subagent") || low.contains("sub-agent") {
+            let badge = if low.contains("delegation")
+                || low.contains("subagent")
+                || low.contains("sub-agent")
+            {
                 "Sub-agent"
+            } else if low.contains("kanban") {
+                "Kanban"
+            } else if low.contains("cron") {
+                "Cron"
+            } else if low.contains("background")
+                || low.contains("important")
+                || low.contains("process")
+            {
+                "Background"
             } else {
                 "Notice"
             };

@@ -19,7 +19,7 @@ pub fn render_page(
     let body = match view.state.active_page {
         ActivePage::Agents => crate::bot_pages::render_agents_page(view, window, cx),
         ActivePage::Groups => crate::bot_pages::render_groups_page(view, window, cx),
-        ActivePage::Board => crate::bot_pages::render_board_page(view, window, cx),
+        ActivePage::Board => crate::kanban_page::render_board_page(view, window, cx),
         ActivePage::Settings => render_settings(view, window, cx),
         ActivePage::Connections => render_connections(view, window, cx),
         ActivePage::Routines => render_routines(view, window, cx),
@@ -36,6 +36,7 @@ pub fn render_page(
         .flex_col()
         .flex_1()
         .w_full()
+        .min_w_0()
         .h_full()
         .overflow_y_scroll()
         .track_scroll(&view.page_scroll)
@@ -44,6 +45,7 @@ pub fn render_page(
         .child(
             div()
                 .w_full()
+                .min_w_0()
                 .when(view.state.active_page != ActivePage::Board, |d| {
                     d.max_w(px(760.0))
                 })

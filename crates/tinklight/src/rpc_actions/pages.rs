@@ -1628,19 +1628,24 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     fetch_groups(&cl, &tx).await;
                 });
             }
-            AppCommand::FetchKanban { board } => {
+            AppCommand::FetchKanban {
+                board,
+                include_archived,
+            } => {
                 let http = http_client.clone();
                 let ep_slot = active_endpoint.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
-                    fetch_kanban(&http, &ep_slot, &tx, &board).await;
+                    fetch_kanban(&http, &ep_slot, &tx, &board, include_archived).await;
                 });
             }
             AppCommand::CreateKanbanTask {
                 board,
                 title,
+                body: task_body,
                 assignee,
                 status,
+                priority,
             } => {
                 let http = http_client.clone();
                 let ep_slot = active_endpoint.clone();
@@ -1651,17 +1656,27 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                         let mut body = serde_json::Map::new();
                         body.insert("title".to_string(), Value::String(title));
                         body.insert("status".to_string(), Value::String(status));
-                        if let Some(a) = assignee {
+                        if let Some(b) = task_body.filter(|s| !s.trim().is_empty()) {
+                            body.insert("body".to_string(), Value::String(b));
+                        }
+                        if let Some(a) = assignee.filter(|s| !s.trim().is_empty()) {
                             body.insert("assignee".to_string(), Value::String(a));
+                        }
+                        if let Some(pr) = priority
+                            && pr > 0
+                        {
+                            body.insert("priority".to_string(), json!(pr));
                         }
                         if let Err(e) = http
                             .post_json(&ep, Some("default"), &path, Value::Object(body))
                             .await
                         {
                             log_line("WARN", &format!("kanban create failed: {e}"));
+                        } else {
+                            nudge_kanban_dispatcher(&http, &ep, &board).await;
                         }
                     }
-                    fetch_kanban(&http, &ep_slot, &tx, &board).await;
+                    fetch_kanban(&http, &ep_slot, &tx, &board, false).await;
                 });
             }
             AppCommand::MoveKanbanTask {
@@ -1675,15 +1690,18 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                 tokio::spawn(async move {
                     if let Some(ep) = ep_slot.lock().await.clone() {
                         let enc_task = encode_uri_component(&task_id);
-                        let path = kanban_path(&format!("/api/plugins/kanban/tasks/{enc_task}"), &board);
+                        let path =
+                            kanban_path(&format!("/api/plugins/kanban/tasks/{enc_task}"), &board);
                         if let Err(e) = http
                             .patch_json(&ep, Some("default"), &path, json!({ "status": status }))
                             .await
                         {
                             log_line("WARN", &format!("kanban move failed: {e}"));
+                        } else {
+                            nudge_kanban_dispatcher(&http, &ep, &board).await;
                         }
                     }
-                    fetch_kanban(&http, &ep_slot, &tx, &board).await;
+                    fetch_kanban(&http, &ep_slot, &tx, &board, false).await;
                 });
             }
             AppCommand::DeleteKanbanTask { board, task_id } => {
@@ -1693,12 +1711,132 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                 tokio::spawn(async move {
                     if let Some(ep) = ep_slot.lock().await.clone() {
                         let enc_task = encode_uri_component(&task_id);
-                        let path = kanban_path(&format!("/api/plugins/kanban/tasks/{enc_task}"), &board);
+                        let path =
+                            kanban_path(&format!("/api/plugins/kanban/tasks/{enc_task}"), &board);
                         if let Err(e) = http.delete_json(&ep, Some("default"), &path).await {
                             log_line("WARN", &format!("kanban delete failed: {e}"));
+                        } else {
+                            nudge_kanban_dispatcher(&http, &ep, &board).await;
                         }
                     }
-                    fetch_kanban(&http, &ep_slot, &tx, &board).await;
+                    fetch_kanban(&http, &ep_slot, &tx, &board, false).await;
+                });
+            }
+            AppCommand::DeleteKanbanBoard { slug } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let enc_slug = encode_uri_component(&slug);
+                        let path = format!("/api/plugins/kanban/boards/{enc_slug}");
+                        if let Err(e) = http.delete_json(&ep, Some("default"), &path).await {
+                            log_line("WARN", &format!("kanban board delete failed: {e}"));
+                        }
+                    }
+                    fetch_kanban(&http, &ep_slot, &tx, "", false).await;
+                });
+            }
+            AppCommand::DispatchKanban { board } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        nudge_kanban_dispatcher(&http, &ep, &board).await;
+                    }
+                    fetch_kanban(&http, &ep_slot, &tx, &board, false).await;
+                });
+            }
+            AppCommand::FetchKanbanTaskDetail { board, task_id } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_kanban_task_detail(&http, &ep_slot, &tx, &board, &task_id).await;
+                });
+            }
+            AppCommand::AddKanbanComment {
+                board,
+                task_id,
+                body,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let enc_task = encode_uri_component(&task_id);
+                        let path = kanban_path(
+                            &format!("/api/plugins/kanban/tasks/{enc_task}/comments"),
+                            &board,
+                        );
+                        if let Err(e) = http
+                            .post_json(&ep, Some("default"), &path, json!({ "body": body }))
+                            .await
+                        {
+                            log_line("WARN", &format!("kanban comment failed: {e}"));
+                        }
+                    }
+                    fetch_kanban_task_detail(&http, &ep_slot, &tx, &board, &task_id).await;
+                    fetch_kanban(&http, &ep_slot, &tx, &board, false).await;
+                });
+            }
+            AppCommand::ReassignKanbanTask {
+                board,
+                task_id,
+                profile,
+            } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let enc_task = encode_uri_component(&task_id);
+                        let path = kanban_path(
+                            &format!("/api/plugins/kanban/tasks/{enc_task}/reassign"),
+                            &board,
+                        );
+                        if let Err(e) = http
+                            .post_json(
+                                &ep,
+                                Some("default"),
+                                &path,
+                                json!({ "profile": profile, "reclaim_first": true }),
+                            )
+                            .await
+                        {
+                            log_line("WARN", &format!("kanban reassign failed: {e}"));
+                        } else {
+                            nudge_kanban_dispatcher(&http, &ep, &board).await;
+                        }
+                    }
+                    fetch_kanban_task_detail(&http, &ep_slot, &tx, &board, &task_id).await;
+                    fetch_kanban(&http, &ep_slot, &tx, &board, false).await;
+                });
+            }
+            AppCommand::ReclaimKanbanTask { board, task_id } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(ep) = ep_slot.lock().await.clone() {
+                        let enc_task = encode_uri_component(&task_id);
+                        let path = kanban_path(
+                            &format!("/api/plugins/kanban/tasks/{enc_task}/reclaim"),
+                            &board,
+                        );
+                        if let Err(e) = http
+                            .post_json(&ep, Some("default"), &path, json!({}))
+                            .await
+                        {
+                            log_line("WARN", &format!("kanban reclaim failed: {e}"));
+                        } else {
+                            nudge_kanban_dispatcher(&http, &ep, &board).await;
+                        }
+                    }
+                    fetch_kanban_task_detail(&http, &ep_slot, &tx, &board, &task_id).await;
+                    fetch_kanban(&http, &ep_slot, &tx, &board, false).await;
                 });
             }
             AppCommand::FetchCronBlueprints { profile } => {
@@ -1802,16 +1940,17 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                             .unwrap_or_default();
                         let _ = tx.send(GatewayUiUpdate::KanbanBoards(boards));
                     }
-                    fetch_kanban(&http, &ep_slot, &tx, &slug).await;
+                    fetch_kanban(&http, &ep_slot, &tx, &slug, false).await;
                 });
             }
             AppCommand::UpdateKanbanTask {
                 board,
                 task_id,
                 title,
-                description,
+                body: task_body,
                 assignee,
                 status,
+                priority,
             } => {
                 let http = http_client.clone();
                 let ep_slot = active_endpoint.clone();
@@ -1822,20 +1961,36 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                         let path =
                             kanban_path(&format!("/api/plugins/kanban/tasks/{enc_task}"), &board);
                         let mut body = serde_json::Map::new();
-                        body.insert("title".to_string(), Value::String(title));
-                        body.insert("description".to_string(), Value::String(description));
-                        body.insert("status".to_string(), Value::String(status));
-                        if let Some(a) = assignee.filter(|s| !s.trim().is_empty()) {
-                            body.insert("assignee".to_string(), Value::String(a));
+                        if let Some(t) = title {
+                            body.insert("title".to_string(), Value::String(t));
+                        }
+                        if let Some(b) = task_body {
+                            body.insert("body".to_string(), Value::String(b));
+                        }
+                        if let Some(st) = status {
+                            body.insert("status".to_string(), Value::String(st));
+                        }
+                        if let Some(a) = assignee {
+                            if a.trim().is_empty() {
+                                body.insert("assignee".to_string(), Value::Null);
+                            } else {
+                                body.insert("assignee".to_string(), Value::String(a));
+                            }
+                        }
+                        if let Some(pr) = priority {
+                            body.insert("priority".to_string(), json!(pr));
                         }
                         if let Err(e) = http
                             .patch_json(&ep, Some("default"), &path, Value::Object(body))
                             .await
                         {
                             log_line("WARN", &format!("kanban update failed: {e}"));
+                        } else {
+                            nudge_kanban_dispatcher(&http, &ep, &board).await;
                         }
                     }
-                    fetch_kanban(&http, &ep_slot, &tx, &board).await;
+                    fetch_kanban_task_detail(&http, &ep_slot, &tx, &board, &task_id).await;
+                    fetch_kanban(&http, &ep_slot, &tx, &board, false).await;
                 });
             }
             AppCommand::FetchSkillsHub { profile } => {
@@ -2415,11 +2570,37 @@ async fn open_group(
     }
 }
 
-fn kanban_path(base: &str, board: &str) -> String {
-    if board.trim().is_empty() {
+fn kanban_path_with_params(base: &str, board: &str, extra: &[(&str, &str)]) -> String {
+    let mut params = Vec::new();
+    if !board.trim().is_empty() {
+        params.push(format!("board={}", encode_uri_component(board.trim())));
+    }
+    for (k, v) in extra {
+        params.push(format!(
+            "{}={}",
+            encode_uri_component(k),
+            encode_uri_component(v)
+        ));
+    }
+    if params.is_empty() {
         base.to_string()
     } else {
-        format!("{base}?board={}", encode_uri_component(board.trim()))
+        format!("{base}?{}", params.join("&"))
+    }
+}
+
+fn kanban_path(base: &str, board: &str) -> String {
+    kanban_path_with_params(base, board, &[])
+}
+
+async fn nudge_kanban_dispatcher(
+    http: &GatewayHttpClient,
+    ep: &GatewayEndpoint,
+    board: &str,
+) {
+    let path = kanban_path("/api/plugins/kanban/dispatch", board);
+    if let Err(e) = http.post_json(ep, Some("default"), &path, json!({})).await {
+        log_line("WARN", &format!("kanban dispatch nudge failed: {e}"));
     }
 }
 
@@ -2495,6 +2676,7 @@ async fn fetch_kanban(
     ep_slot: &Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
     ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
     board: &str,
+    include_archived: bool,
 ) {
     let Some(ep) = ep_slot.lock().await.clone() else {
         let _ = ui_tx.send(GatewayUiUpdate::KanbanData {
@@ -2504,14 +2686,21 @@ async fn fetch_kanban(
         });
         return;
     };
-    let boards = http
-        .get_json(&ep, Some("default"), "/api/plugins/kanban/boards")
-        .await
+    let extra: &[(&str, &str)] = if include_archived {
+        &[("include_archived", "true")]
+    } else {
+        &[]
+    };
+    let board_path = kanban_path_with_params("/api/plugins/kanban/board", board, extra);
+    let (boards_res, board_res) = tokio::join!(
+        http.get_json(&ep, Some("default"), "/api/plugins/kanban/boards"),
+        http.get_json(&ep, Some("default"), &board_path),
+    );
+    let boards = boards_res
         .ok()
         .and_then(|v| v.get("boards").and_then(Value::as_array).cloned())
         .unwrap_or_default();
-    let board_path = kanban_path("/api/plugins/kanban/board", board);
-    match http.get_json(&ep, Some("default"), &board_path).await {
+    match board_res {
         Ok(val) => {
             let _ = ui_tx.send(GatewayUiUpdate::KanbanData {
                 board: Some(val),
@@ -2530,6 +2719,53 @@ async fn fetch_kanban(
     }
 }
 
+async fn fetch_kanban_task_detail(
+    http: &GatewayHttpClient,
+    ep_slot: &Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+    board: &str,
+    task_id: &str,
+) {
+    let Some(ep) = ep_slot.lock().await.clone() else {
+        let _ = ui_tx.send(GatewayUiUpdate::KanbanTaskDetail {
+            task_id: task_id.to_string(),
+            detail: None,
+            log: None,
+            error: Some("Kanban requires a local gateway connection.".to_string()),
+        });
+        return;
+    };
+    let enc_task = encode_uri_component(task_id);
+    let detail_path = kanban_path(&format!("/api/plugins/kanban/tasks/{enc_task}"), board);
+    let log_path = kanban_path_with_params(
+        &format!("/api/plugins/kanban/tasks/{enc_task}/log"),
+        board,
+        &[("tail", "16384")],
+    );
+    let (detail_res, log_res) = tokio::join!(
+        http.get_json(&ep, Some("default"), &detail_path),
+        http.get_json(&ep, Some("default"), &log_path),
+    );
+    match detail_res {
+        Ok(detail) => {
+            let _ = ui_tx.send(GatewayUiUpdate::KanbanTaskDetail {
+                task_id: task_id.to_string(),
+                detail: Some(detail),
+                log: log_res.ok(),
+                error: None,
+            });
+        }
+        Err(e) => {
+            let _ = ui_tx.send(GatewayUiUpdate::KanbanTaskDetail {
+                task_id: task_id.to_string(),
+                detail: None,
+                log: None,
+                error: Some(format!("Failed to load task: {e}")),
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2543,6 +2779,14 @@ mod tests {
         assert_eq!(
             kanban_path("/api/plugins/kanban/board", "ops & bugs #1?"),
             "/api/plugins/kanban/board?board=ops%20%26%20bugs%20%231%3F"
+        );
+        assert_eq!(
+            kanban_path_with_params(
+                "/api/plugins/kanban/tasks/t1/log",
+                "main",
+                &[("tail", "16384")]
+            ),
+            "/api/plugins/kanban/tasks/t1/log?board=main&tail=16384"
         );
     }
 }

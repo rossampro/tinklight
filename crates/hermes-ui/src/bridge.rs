@@ -701,13 +701,38 @@ pub enum AppCommand {
     CreateKanbanBoard {
         name: String,
     },
+    DeleteKanbanBoard {
+        slug: String,
+    },
+    DispatchKanban {
+        board: String,
+    },
+    FetchKanbanTaskDetail {
+        board: String,
+        task_id: String,
+    },
+    AddKanbanComment {
+        board: String,
+        task_id: String,
+        body: String,
+    },
+    ReassignKanbanTask {
+        board: String,
+        task_id: String,
+        profile: String,
+    },
+    ReclaimKanbanTask {
+        board: String,
+        task_id: String,
+    },
     UpdateKanbanTask {
         board: String,
         task_id: String,
-        title: String,
-        description: String,
+        title: Option<String>,
+        body: Option<String>,
         assignee: Option<String>,
-        status: String,
+        status: Option<String>,
+        priority: Option<u8>,
     },
     RunOpsDoctor {
         profile: String,
@@ -810,12 +835,15 @@ pub enum AppCommand {
     },
     FetchKanban {
         board: String,
+        include_archived: bool,
     },
     CreateKanbanTask {
         board: String,
         title: String,
+        body: Option<String>,
         assignee: Option<String>,
         status: String,
+        priority: Option<u8>,
     },
     MoveKanbanTask {
         board: String,
@@ -1116,6 +1144,12 @@ pub enum GatewayUiUpdate {
     KanbanData {
         board: Option<Value>,
         boards: Vec<Value>,
+        error: Option<String>,
+    },
+    KanbanTaskDetail {
+        task_id: String,
+        detail: Option<Value>,
+        log: Option<Value>,
         error: Option<String>,
     },
     SkillsHubLoaded {
