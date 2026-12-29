@@ -21,7 +21,7 @@ use crate::chat_views::{render_composer, render_server_requests, render_transcri
 use crate::overlays::{PaletteCmd, palette_items, render_overlay, render_status_banner};
 use crate::pages::render_page;
 use crate::primitives::{
-    SmoothScrollState, StreamRevealState, TextInput, TextInputAction, extract_remote_image_urls,
+    SmoothScrollState, StreamRevealState, TextInput, TextInputAction, extract_remote_image_refs,
 };
 use crate::right_sidebar::render_right_sidebar;
 use crate::shell_nav::render_global_nav;
@@ -1407,7 +1407,11 @@ impl HermesAppView {
             GatewayUiUpdate::Sessions {
                 profile,
                 mut sessions,
+                has_more,
             } => {
+                self.state
+                    .session_has_more_remote
+                    .insert(profile.clone(), has_more);
                 // Keep any currently open tab (e.g. a fresh 0-message chat) visible under its bot.
                 for tab in &self.state.tabs {
                     if tab.key.profile == profile
@@ -1690,6 +1694,16 @@ impl HermesAppView {
             }
             GatewayUiUpdate::OAuthNotice(msg) => {
                 self.state.oauth_notice = Some(msg);
+            }
+            GatewayUiUpdate::RemoteSignInResult {
+                connection_id,
+                ok,
+                message,
+            } => {
+                self.state.conn_status_msg = Some(message);
+                if ok && self.state.connection_id == connection_id {
+                    let _ = self.cmd_tx.send(AppCommand::Reconnect);
+                }
             }
             GatewayUiUpdate::McpOAuthNotice(msg) => {
                 self.state.mcp_oauth_notice = Some(msg);
@@ -4199,8 +4213,38 @@ impl HermesAppView {
         cx.notify();
     }
 
+    pub fn run_slash_command(&mut self, command: &str, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let _ = self.cmd_tx.send(AppCommand::SlashExec {
+                profile: key.profile,
+                session_id: key.session_id,
+                command: command.to_string(),
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn load_more_sessions(&mut self, profile: &str, cx: &mut Context<Self>) {
+        if let Some(limit) = self.state.expand_visible_sessions(profile, 20) {
+            let _ = self.cmd_tx.send(AppCommand::LoadMoreSessions {
+                profile: profile.to_string(),
+                limit,
+            });
+        }
+        cx.notify();
+    }
+
     pub fn load_preview_artifact_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.preview_html_artifact(hermes_host::DEFAULT_ARTIFACT_HTML.to_string(), window, cx);
+    }
+
+    pub fn sign_in_remote_gateway(&mut self, conn: SavedConnection, cx: &mut Context<Self>) {
+        self.state.conn_status_msg = Some(format!(
+            "Opening browser to sign in to {}…",
+            conn.label
+        ));
+        let _ = self.cmd_tx.send(AppCommand::SignInRemoteGateway { connection: conn });
+        cx.notify();
     }
 
     pub fn switch_connection(
@@ -4792,8 +4836,14 @@ impl HermesAppView {
         cx.notify();
     }
 
+    pub fn open_remote_file(&mut self, path: String, label: String, cx: &mut Context<Self>) {
+        let _ = self.cmd_tx.send(AppCommand::OpenRemoteFile { path, label });
+        cx.notify();
+    }
+
     pub fn queue_remote_images_for_text(&mut self, text: &str) {
-        for url in extract_remote_image_urls(text) {
+        let is_remote = self.state.connection_id != "local";
+        for url in extract_remote_image_refs(text, is_remote) {
             if self.state.remote_images.contains_key(&url)
                 || !self.state.remote_images_requested.insert(url.clone())
             {

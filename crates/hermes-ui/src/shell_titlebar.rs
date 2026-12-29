@@ -56,7 +56,24 @@ pub fn render_titlebar(
     if view.state.active_page == ActivePage::Chat {
         for (idx, tab) in view.state.tabs.iter().enumerate() {
             let active = view.state.active_tab == Some(idx);
-            let title = tab.title.clone();
+            let prof_row = view
+                .state
+                .profiles
+                .iter()
+                .find(|pr| pr.name == tab.key.profile);
+            let bot_label = prof_row
+                .map(hermes_protocol::ProfileRow::display_label)
+                .unwrap_or_else(|| tab.key.profile.clone());
+            let bot_color = prof_row
+                .and_then(hermes_protocol::ProfileRow::bot_meta_color)
+                .and_then(crate::shell_sidebar::parse_hex_color)
+                .unwrap_or_else(|| crate::shell_sidebar::agent_tile_color(&tab.key.profile));
+            let bot_avatar = view.state.profile_avatars.get(&tab.key.profile);
+            let display_title = if tab.title.trim().eq_ignore_ascii_case("bot chat") {
+                format!("{bot_label} · Bot Chat")
+            } else {
+                tab.title.clone()
+            };
             let tab_attn = view
                 .state
                 .session_attention(&tab.key.profile, &tab.key.session_id);
@@ -115,6 +132,13 @@ pub fn render_titlebar(
                     .on_click(cx.listener(move |this, _, _win, cx| {
                         this.select_tab(idx, cx);
                     }))
+                    .child(crate::shell_sidebar::render_bot_avatar(
+                        bot_avatar,
+                        &bot_label,
+                        bot_color,
+                        16.0,
+                        999.0,
+                    ))
                     .when(tab_attn == AttentionLevel::Running, |d| {
                         d.child(render_smooth_spinner(
                             SharedString::from(format!("tab-spin-{idx}")),
@@ -134,7 +158,7 @@ pub fn render_titlebar(
                     })
                     .child(
                         div()
-                            .max_w(px(190.0))
+                            .max_w(px(220.0))
                             .truncate()
                             .text_size(hermes_theme::ui_px(TYPE_META))
                             .font_weight(if active {
@@ -147,7 +171,7 @@ pub fn render_titlebar(
                             } else {
                                 p.text_secondary
                             }))
-                            .child(title),
+                            .child(display_title),
                     )
                     .child(
                         div()
@@ -548,7 +572,16 @@ pub fn render_tab_context_menu(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         // Header
-        .child(
+        .child({
+            let prof_row = view.state.profiles.iter().find(|pr| pr.name == profile);
+            let bot_label = prof_row
+                .map(hermes_protocol::ProfileRow::display_label)
+                .unwrap_or_else(|| profile.clone());
+            let bot_color = prof_row
+                .and_then(hermes_protocol::ProfileRow::bot_meta_color)
+                .and_then(crate::shell_sidebar::parse_hex_color)
+                .unwrap_or_else(|| crate::shell_sidebar::agent_tile_color(&profile));
+            let bot_avatar = view.state.profile_avatars.get(&profile);
             div()
                 .flex()
                 .flex_row()
@@ -556,6 +589,13 @@ pub fn render_tab_context_menu(
                 .gap(px(6.0))
                 .px(px(8.0))
                 .py(px(5.0))
+                .child(crate::shell_sidebar::render_bot_avatar(
+                    bot_avatar,
+                    &bot_label,
+                    bot_color,
+                    14.0,
+                    999.0,
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -578,8 +618,8 @@ pub fn render_tab_context_menu(
                             .text_color(to_hsla(p.text_tertiary))
                             .child(profile.clone()),
                     )
-                }),
-        )
+                })
+        })
         .child(menu_divider(p.stroke_divider))
         // Open
         .child(menu_item(

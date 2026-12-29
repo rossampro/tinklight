@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,6 +33,16 @@ pub struct SavedConnection {
     pub ssh_key_path: Option<String>,
     #[serde(default)]
     pub ssh_remote_port: Option<u16>,
+    #[serde(default)]
+    pub shared_id: Option<String>,
+    #[serde(default)]
+    pub auth_mode: Option<String>,
+    #[serde(default)]
+    pub cloud_account_id: Option<String>,
+    #[serde(default)]
+    pub cloud_machine_id: Option<String>,
+    #[serde(default)]
+    pub extra_headers: HashMap<String, String>,
 }
 
 impl SavedConnection {
@@ -47,6 +59,11 @@ impl SavedConnection {
             ssh_port: None,
             ssh_key_path: None,
             ssh_remote_port: None,
+            shared_id: None,
+            auth_mode: None,
+            cloud_account_id: None,
+            cloud_machine_id: None,
+            extra_headers: HashMap::new(),
         }
     }
 
@@ -102,6 +119,38 @@ struct ElectronConnectionEntry {
     key_path: Option<String>,
     #[serde(default, alias = "remotePort")]
     remote_port: Option<u16>,
+    #[serde(default, alias = "authMode")]
+    auth_mode: Option<String>,
+    #[serde(default, alias = "cloudAccountId")]
+    cloud_account_id: Option<String>,
+    #[serde(default, alias = "cloudMachineId")]
+    cloud_machine_id: Option<String>,
+    #[serde(default)]
+    headers: Option<Value>,
+}
+
+fn extract_extra_headers(raw: Option<Value>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some(Value::Object(map)) = raw else {
+        return out;
+    };
+    for (k, v) in map {
+        let val_opt = match v {
+            Value::String(s) => Some(s),
+            Value::Object(obj) => {
+                if obj.get("encoding").and_then(Value::as_str) == Some("safeStorage") {
+                    None
+                } else {
+                    obj.get("value").and_then(Value::as_str).map(ToString::to_string)
+                }
+            }
+            _ => None,
+        };
+        if let Some(val) = val_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            out.insert(k, val);
+        }
+    }
+    out
 }
 
 /// Read-only parser for Electron's shared `<hermes_root>/gateway-connections.json` (v2).
@@ -128,6 +177,17 @@ pub fn parse_shared_gateway_connections(raw: &str) -> Vec<SavedConnection> {
                     ssh_port: None,
                     ssh_key_path: None,
                     ssh_remote_port: None,
+                    shared_id: Some(e.id),
+                    auth_mode: e.auth_mode.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                    cloud_account_id: e
+                        .cloud_account_id
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    cloud_machine_id: e
+                        .cloud_machine_id
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    extra_headers: extract_extra_headers(e.headers),
                 })
             }
             "ssh" => {
@@ -150,6 +210,11 @@ pub fn parse_shared_gateway_connections(raw: &str) -> Vec<SavedConnection> {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty()),
                     ssh_remote_port: e.remote_port,
+                    shared_id: Some(e.id),
+                    auth_mode: None,
+                    cloud_account_id: None,
+                    cloud_machine_id: None,
+                    extra_headers: HashMap::new(),
                 })
             }
             _ => None,
@@ -185,10 +250,19 @@ impl ConnectionRegistry {
         let shared_path = hermes_host::hermes_root().join("gateway-connections.json");
         if let Ok(raw) = fs::read_to_string(shared_path) {
             for entry in parse_shared_gateway_connections(&raw) {
-                let exists = reg.connections.iter().any(|c| {
-                    c.id == entry.id || (entry.ws_url.is_some() && c.ws_url == entry.ws_url)
-                });
-                if !exists {
+                if let Some(existing) = reg.connections.iter_mut().find(|c| c.id == entry.id) {
+                    existing.shared_id = entry.shared_id;
+                    existing.auth_mode = entry.auth_mode;
+                    existing.cloud_account_id = entry.cloud_account_id;
+                    existing.cloud_machine_id = entry.cloud_machine_id;
+                    existing.extra_headers = entry.extra_headers;
+                    existing.api_origin = entry.api_origin;
+                    existing.ws_url = entry.ws_url;
+                    continue;
+                }
+                let exists_by_url = entry.ws_url.is_some()
+                    && reg.connections.iter().any(|c| c.ws_url == entry.ws_url);
+                if !exists_by_url {
                     reg.connections.push(entry);
                 }
             }
@@ -241,8 +315,8 @@ mod tests {
             "version": 2,
             "connections": [
                 { "id": "local", "kind": "local", "label": "This device" },
-                { "id": "home-srv", "kind": "remote", "label": "Homelab", "url": "https://home.example.com" },
-                { "id": "cloud-1", "kind": "cloud", "label": "Nous Cloud", "url": "https://agent.nous.example" },
+                { "id": "home-srv", "kind": "remote", "label": "Homelab", "url": "https://home.example.com", "authMode": "oauth", "headers": { "X-Plain": "abc", "X-Env": { "encoding": "plain", "value": "def" }, "X-Enc": { "encoding": "safeStorage", "value": "secret" } } },
+                { "id": "cloud-1", "kind": "cloud", "label": "Nous Cloud", "url": "https://agent.nous.example", "authMode": "oauth", "cloudAccountId": "acct-1", "cloudMachineId": "mach-1" },
                 { "id": "ssh-box", "kind": "ssh", "label": "Devbox", "host": "dev.local", "user": "ross", "port": 2222, "remotePort": 9125 },
                 { "id": "ssh-bad", "kind": "ssh", "label": "Inject", "host": "-oProxyCommand=bad" },
                 { "id": "bad", "kind": "remote", "label": "Broken", "url": "ftp://bad" }
@@ -251,12 +325,21 @@ mod tests {
         let parsed = parse_shared_gateway_connections(sample);
         assert_eq!(parsed.len(), 3);
         assert_eq!(parsed[0].id, "shared-home-srv");
+        assert_eq!(parsed[0].shared_id.as_deref(), Some("home-srv"));
+        assert_eq!(parsed[0].auth_mode.as_deref(), Some("oauth"));
+        assert_eq!(parsed[0].extra_headers.get("X-Plain").map(String::as_str), Some("abc"));
+        assert_eq!(parsed[0].extra_headers.get("X-Env").map(String::as_str), Some("def"));
+        assert!(!parsed[0].extra_headers.contains_key("X-Enc"));
         assert_eq!(parsed[0].label, "Homelab (shared)");
         assert_eq!(
             parsed[0].ws_url.as_deref(),
             Some("wss://home.example.com/api/ws")
         );
         assert_eq!(parsed[1].id, "shared-cloud-1");
+        assert_eq!(parsed[1].shared_id.as_deref(), Some("cloud-1"));
+        assert_eq!(parsed[1].auth_mode.as_deref(), Some("oauth"));
+        assert_eq!(parsed[1].cloud_account_id.as_deref(), Some("acct-1"));
+        assert_eq!(parsed[1].cloud_machine_id.as_deref(), Some("mach-1"));
         assert_eq!(
             parsed[1].ws_url.as_deref(),
             Some("wss://agent.nous.example/api/ws")

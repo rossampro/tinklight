@@ -1,6 +1,7 @@
 pub mod connections;
 pub mod ensure;
 pub mod http;
+pub mod remote_auth;
 pub mod ssh_tunnel;
 pub mod tickets;
 pub mod win32_pipe;
@@ -12,6 +13,11 @@ pub use ensure::{
     parse_gateway_ensure_output,
 };
 pub use http::{GatewayHttpClient, GatewayHttpError, encode_uri_component};
+pub use remote_auth::{
+    build_native_authorize_url, build_ws_url_with_query_param, generate_pkce_pair,
+    remote_api_origin, resolve_remote_http_headers, resolve_remote_ws_url, sign_in_remote_gateway,
+    token_needs_refresh,
+};
 pub use ssh_tunnel::{
     SshGatewaySession, SshTicketClient, SshTunnelGuard, build_ssh_args, build_ssh_exec_args,
     build_ssh_forward_args, extract_loopback_port, parse_ticket_reply, parse_tickets_hello,

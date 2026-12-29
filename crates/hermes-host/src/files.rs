@@ -80,7 +80,7 @@ pub fn open_logs_dir() -> std::io::Result<()> {
 const SAFE_OPEN_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "mp3", "wav", "ogg", "flac", "m4a",
     "aac", "opus", "mp4", "webm", "mkv", "mov", "pdf", "txt", "md", "json", "csv", "log", "yaml",
-    "yml", "toml", "xml",
+    "yml", "toml", "xml", "zip", "tar", "gz", "7z",
 ];
 
 /// Return `true` only for known non-executable media and document extensions.

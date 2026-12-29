@@ -33,6 +33,13 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     fetch_sessions(&cl, &profile, &tx).await;
                 });
             }
+            AppCommand::LoadMoreSessions { profile, limit } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_sessions_with_limit(&cl, &profile, limit, &tx).await;
+                });
+            }
             AppCommand::RefreshProjects { profile } => {
                 let cl = client.clone();
                 let tx = ui_tx.clone();
@@ -2326,10 +2333,19 @@ pub(crate) async fn fetch_sessions(
     profile: &str,
     ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
 ) {
+    fetch_sessions_with_limit(client, profile, 100, ui_tx).await;
+}
+
+pub(crate) async fn fetch_sessions_with_limit(
+    client: &GatewayWsClient,
+    profile: &str,
+    limit: u32,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
     let live_params = SessionListParams {
         profile: Some(profile.to_string()),
         scope: Some("live".to_string()),
-        limit: Some(100),
+        limit: Some(limit),
         include_hidden: Some(false),
         picker: Some(true),
         ..Default::default()
@@ -2337,7 +2353,7 @@ pub(crate) async fn fetch_sessions(
     let stored_params = SessionListParams {
         profile: Some(profile.to_string()),
         scope: Some("stored".to_string()),
-        limit: Some(100),
+        limit: Some(limit),
         include_hidden: Some(false),
         picker: Some(true),
         ..Default::default()
@@ -2359,6 +2375,9 @@ pub(crate) async fn fetch_sessions(
         );
     }
     if live_res.is_ok() || stored_res.is_ok() {
+        let has_more = stored_res
+            .as_ref()
+            .is_ok_and(|r| r.sessions.len() >= limit as usize);
         let merged = hermes_protocol::merge_session_rows(
             live_res.map(|r| r.sessions).unwrap_or_default(),
             stored_res.map(|r| r.sessions).unwrap_or_default(),
@@ -2373,6 +2392,7 @@ pub(crate) async fn fetch_sessions(
         let _ = ui_tx.send(GatewayUiUpdate::Sessions {
             profile: profile.to_string(),
             sessions: merged,
+            has_more,
         });
     }
 }

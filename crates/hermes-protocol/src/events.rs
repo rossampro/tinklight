@@ -103,6 +103,9 @@ pub enum GatewayEvent {
         text: Option<String>,
         clear: bool,
     },
+    ReviewSummary {
+        text: String,
+    },
     ToolStart {
         tool_id: String,
         name: String,
@@ -260,6 +263,11 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
             let clear = clear || text.is_none();
             GatewayEvent::PromptSuggestion { text, clear }
         }
+        "review.summary" => GatewayEvent::ReviewSummary {
+            text: opt_str(&p, "text")
+                .or_else(|| opt_str(&p, "message"))
+                .unwrap_or_default(),
+        },
         "tool.start" => GatewayEvent::ToolStart {
             tool_id: opt_str(&p, "tool_id").unwrap_or_default(),
             name: opt_str(&p, "name").unwrap_or_default(),

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use hermes_gateway::{
     ConnectionKind, ConnectionRegistry, ConnectionState, GatewayHttpClient, GatewayWsClient,
     SavedConnection, SshGatewaySession, SshTunnelGuard, TicketBridge, TicketPurpose,
-    ensure_local_gateway, find_hermes_binary,
+    ensure_local_gateway, find_hermes_binary, remote_api_origin, resolve_remote_ws_url,
 };
 use hermes_host::{Win32TrayHost, hermes_home, log_line};
 use hermes_protocol::{
@@ -25,9 +25,10 @@ pub(crate) async fn connect_canonical(
     profile: &str,
     ws_url_override: Option<&str>,
     bearer_token: Option<&str>,
+    remote_conn: Option<&SavedConnection>,
     preconnected_endpoint: Option<GatewayEndpoint>,
     client: &GatewayWsClient,
-    tickets: &TicketBridge,
+    tickets: &Arc<TicketBridge>,
 ) -> Result<(Option<GatewayEndpoint>, u64), String> {
     let t0 = Instant::now();
     if let Some(ep) = preconnected_endpoint {
@@ -46,6 +47,30 @@ pub(crate) async fn connect_canonical(
             .await
             .map_err(|e| e.to_string())?;
         return Ok((Some(ep), t0.elapsed().as_millis() as u64));
+    }
+
+    if let Some(conn) = remote_conn
+        && conn.kind == ConnectionKind::RemoteUrl
+    {
+        let (dial_url, dial_bearer) = resolve_remote_ws_url(conn, bearer_token, tickets).await?;
+        client
+            .connect_once(&dial_url, None, dial_bearer.as_deref())
+            .await
+            .map_err(|e| e.to_string())?;
+        let api_origin = remote_api_origin(conn)?;
+        let remote_ep = GatewayEndpoint {
+            profile_id: conn.id.clone(),
+            instance_id: conn.id.clone(),
+            authority_epoch: 0,
+            runtime_protocol: 1,
+            api_origin,
+            capabilities: Vec::new(),
+            supervisor: "remote".to_string(),
+            control_home: None,
+            code_sha: None,
+            transport: Some("remote".to_string()),
+        };
+        return Ok((Some(remote_ep), t0.elapsed().as_millis() as u64));
     }
 
     if let Some(url) = ws_url_override {
@@ -162,13 +187,16 @@ pub(crate) async fn run_gateway_supervisor(
     let try_connect = |prof: String,
                        ws_ovr: Option<String>,
                        bearer: Option<String>,
+                       remote_conn: Option<SavedConnection>,
                        pre_ep: Option<GatewayEndpoint>,
                        cl: GatewayWsClient,
                        tk: Arc<TicketBridge>,
+                       http: Arc<GatewayHttpClient>,
                        ep_slot: Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
                        ic: Arc<AtomicBool>,
                        tx: mpsc::UnboundedSender<GatewayUiUpdate>| async move {
         ic.store(false, Ordering::Release);
+        let is_local = remote_conn.is_none() && pre_ep.is_none() && ws_ovr.is_none();
         let mut attempt = 0u32;
         loop {
             let _ = tx.send(GatewayUiUpdate::State(ConnectionState::Connecting));
@@ -176,6 +204,7 @@ pub(crate) async fn run_gateway_supervisor(
                 &prof,
                 ws_ovr.as_deref(),
                 bearer.as_deref(),
+                remote_conn.as_ref(),
                 pre_ep.clone(),
                 &cl,
                 &tk,
@@ -186,8 +215,7 @@ pub(crate) async fn run_gateway_supervisor(
                     *ep_slot.lock().await = ep;
                     let _ = tx.send(GatewayUiUpdate::AttachTimingMs(attach_ms));
                     let _ = tx.send(GatewayUiUpdate::State(ConnectionState::Open));
-                    hydrate_initial(&cl, &prof, &tx).await;
-                    let http = GatewayHttpClient::new(tk.clone());
+                    hydrate_initial(&cl, &prof, is_local, &tx).await;
                     refresh_cron(&cl, &http, &ep_slot, &tx).await;
                     return;
                 }
@@ -240,17 +268,29 @@ pub(crate) async fn run_gateway_supervisor(
         None
     };
 
+    if active_conn.kind == ConnectionKind::RemoteUrl {
+        http_client
+            .set_remote_connection(Some((active_conn.clone(), active_bearer.clone())))
+            .await;
+    } else {
+        http_client.set_remote_connection(None).await;
+    }
+
     if active_conn.kind != ConnectionKind::Ssh
         || initial_pre_ep.is_some()
         || active_ws_override.is_some()
     {
+        let remote_conn = (active_conn.kind == ConnectionKind::RemoteUrl)
+            .then(|| active_conn.clone());
         try_connect(
             active_profile.clone(),
             active_ws_override.clone(),
             active_bearer.clone(),
+            remote_conn,
             initial_pre_ep,
             client.clone(),
             tickets.clone(),
+            http_client.clone(),
             active_endpoint.clone(),
             intentional_close.clone(),
             ui_tx.clone(),
@@ -353,8 +393,11 @@ pub(crate) async fn run_gateway_supervisor(
                 let prof = active_profile.clone();
                 let ws_ovr = active_ws_override.clone();
                 let tok = active_bearer.clone();
+                let remote_conn = (active_conn.kind == ConnectionKind::RemoteUrl)
+                    .then(|| active_conn.clone());
+                let http_rc = http_client.clone();
                 connect_task = Some(tokio::spawn(async move {
-                    try_connect(prof, ws_ovr, tok, pre_ep, cl, tk, ep_slot, ic, tx).await;
+                    try_connect(prof, ws_ovr, tok, remote_conn, pre_ep, cl, tk, http_rc, ep_slot, ic, tx).await;
                 }));
                 continue;
             }
@@ -400,8 +443,11 @@ pub(crate) async fn run_gateway_supervisor(
                 let prof = active_profile.clone();
                 let ws_ovr = active_ws_override.clone();
                 let tok = active_bearer.clone();
+                let remote_conn = (active_conn.kind == ConnectionKind::RemoteUrl)
+                    .then(|| active_conn.clone());
+                let http_rc = http_client.clone();
                 connect_task = Some(tokio::spawn(async move {
-                    try_connect(prof, ws_ovr, tok, pre_ep, cl, tk, ep_slot, ic, tx).await;
+                    try_connect(prof, ws_ovr, tok, remote_conn, pre_ep, cl, tk, http_rc, ep_slot, ic, tx).await;
                 }));
             }
             AppCommand::SwitchConnection { connection, token } => {
@@ -446,6 +492,13 @@ pub(crate) async fn run_gateway_supervisor(
                     None
                 };
                 active_bearer = token;
+                if active_conn.kind == ConnectionKind::RemoteUrl {
+                    http_client
+                        .set_remote_connection(Some((active_conn.clone(), active_bearer.clone())))
+                        .await;
+                } else {
+                    http_client.set_remote_connection(None).await;
+                }
                 intentional_close.store(false, Ordering::Release);
                 let cl = client.clone();
                 let tk = tickets.clone();
@@ -455,9 +508,41 @@ pub(crate) async fn run_gateway_supervisor(
                 let prof = active_profile.clone();
                 let ws_ovr = active_ws_override.clone();
                 let tok = active_bearer.clone();
+                let remote_conn = (active_conn.kind == ConnectionKind::RemoteUrl)
+                    .then(|| active_conn.clone());
+                let http_rc = http_client.clone();
                 connect_task = Some(tokio::spawn(async move {
-                    try_connect(prof, ws_ovr, tok, pre_ep, cl, tk, ep_slot, ic, tx).await;
+                    try_connect(prof, ws_ovr, tok, remote_conn, pre_ep, cl, tk, http_rc, ep_slot, ic, tx).await;
                 }));
+            }
+            AppCommand::SignInRemoteGateway { connection } => {
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    match hermes_gateway::sign_in_remote_gateway(&connection).await {
+                        Ok(message) => {
+                            log_line(
+                                "INFO",
+                                &format!("remote gateway sign-in succeeded for {}", connection.id),
+                            );
+                            let _ = tx.send(GatewayUiUpdate::RemoteSignInResult {
+                                connection_id: connection.id,
+                                ok: true,
+                                message,
+                            });
+                        }
+                        Err(message) => {
+                            log_line(
+                                "WARN",
+                                &format!("remote gateway sign-in failed for {}: {message}", connection.id),
+                            );
+                            let _ = tx.send(GatewayUiUpdate::RemoteSignInResult {
+                                connection_id: connection.id,
+                                ok: false,
+                                message,
+                            });
+                        }
+                    }
+                });
             }
             other => {
                 dispatch_rpc_command(
@@ -573,6 +658,7 @@ fn connection_ws_override(conn: &SavedConnection) -> Option<String> {
 async fn hydrate_initial(
     client: &GatewayWsClient,
     profile: &str,
+    is_local: bool,
     ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
 ) {
     let mut profile_names = Vec::new();
@@ -599,30 +685,40 @@ async fn hydrate_initial(
             let _ = ui_tx.send(GatewayUiUpdate::Profiles(profs.profiles));
             // For remote profiles (or any profile missing locally), fetch avatar bytes via profiles.get_asset.
             for aname in avatar_names {
-                if hermes_host::profile_avatar_path(&aname).is_some() {
+                if is_local && hermes_host::profile_avatar_path(&aname).is_some() {
                     continue;
                 }
                 let cl = client.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
-                    if let Ok(val) = cl
+                    match cl
                         .call_raw(
                             "profiles.get_asset",
                             json!({ "name": aname, "asset": "avatar" }),
                             15_000,
                         )
                         .await
-                        && val.get("found").and_then(Value::as_bool) == Some(true)
-                        && let Some(data_url) = val.get("data").and_then(Value::as_str)
-                        && let Some((header, b64)) = data_url.split_once(";base64,")
-                        && let Some(mime) = header.strip_prefix("data:")
-                        && let Some(bytes) = decode_base64(b64)
                     {
-                        let _ = tx.send(GatewayUiUpdate::ProfileAvatarBytes {
-                            name: aname,
-                            mime: mime.to_string(),
-                            bytes,
-                        });
+                        Ok(val) => {
+                            if val.get("found").and_then(Value::as_bool) == Some(true)
+                                && let Some(data_url) = val.get("data").and_then(Value::as_str)
+                                && let Some((header, b64)) = data_url.split_once(";base64,")
+                                && let Some(mime) = header.strip_prefix("data:")
+                                && let Some(bytes) = decode_base64(b64)
+                            {
+                                let _ = tx.send(GatewayUiUpdate::ProfileAvatarBytes {
+                                    name: aname,
+                                    mime: mime.to_string(),
+                                    bytes,
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            log_line(
+                                "WARN",
+                                &format!("profiles.get_asset failed for {aname}: {e}"),
+                            );
+                        }
                     }
                 });
             }

@@ -62,6 +62,39 @@ pub(super) async fn dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) {
                 }
             }
             AppCommand::FetchRemoteImage { url } => {
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    let http = http_client.clone();
+                    let ep_slot = active_endpoint.clone();
+                    let tx = ui_tx.clone();
+                    tokio::spawn(async move {
+                        let Some(ep) = ep_slot.lock().await.clone() else {
+                            return;
+                        };
+                        let path = format!(
+                            "/api/fs/download?path={}",
+                            hermes_gateway::encode_uri_component(&url)
+                        );
+                        match http.get_bytes(&ep, None, &path, 16 * 1024 * 1024).await {
+                            Ok((body, header_mime)) if !body.is_empty() => {
+                                let mime = header_mime
+                                    .filter(|m| m.starts_with("image/"))
+                                    .or_else(|| sniff_image_mime(&body).map(ToString::to_string));
+                                if let Some(mime) = mime {
+                                    let _ = tx.send(GatewayUiUpdate::RemoteImageLoaded {
+                                        url,
+                                        mime,
+                                        bytes: body,
+                                    });
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                log_line("WARN", &format!("remote image fetch failed for {url}: {e}"));
+                            }
+                        }
+                    });
+                    return;
+                }
                 if let Err(e) = hermes_host::validate_external_url(&url) {
                     log_line("WARN", &format!("blocked remote image URL: {e}"));
                     return;
@@ -109,6 +142,71 @@ pub(super) async fn dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) {
                             mime,
                             bytes: body,
                         });
+                    }
+                });
+            }
+            AppCommand::OpenRemoteFile { path, label } => {
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                            session_id: None,
+                            message: format!("Cannot open {label}: not connected to gateway"),
+                        });
+                        return;
+                    };
+                    let api_path = format!(
+                        "/api/fs/download?path={}",
+                        hermes_gateway::encode_uri_component(&path)
+                    );
+                    match http.get_bytes(&ep, None, &api_path, 100 * 1024 * 1024).await {
+                        Ok((bytes, _)) => {
+                            let raw_name = if !label.trim().is_empty() {
+                                label.trim()
+                            } else {
+                                path.rsplit(['/', '\\']).next().unwrap_or("file")
+                            };
+                            let safe_name: String = raw_name
+                                .chars()
+                                .filter(|c| *c != '/' && *c != '\\' && *c != '\0')
+                                .collect();
+                            let safe_name = if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+                                "download".to_string()
+                            } else {
+                                safe_name
+                            };
+                            let dir = hermes_host::desktop_state_dir().join("remote-files");
+                            if let Err(e) = std::fs::create_dir_all(&dir) {
+                                let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                    session_id: None,
+                                    message: format!("Could not prepare download folder: {e}"),
+                                });
+                                return;
+                            }
+                            let dest = dir.join(&safe_name);
+                            if let Err(e) = std::fs::write(&dest, &bytes) {
+                                let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                    session_id: None,
+                                    message: format!("Could not save {safe_name}: {e}"),
+                                });
+                                return;
+                            }
+                            if let Err(e) = hermes_host::open_local_file(&dest) {
+                                let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                    session_id: None,
+                                    message: format!("Could not open {safe_name}: {e}"),
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("remote file download failed for {path}: {e}"));
+                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                session_id: None,
+                                message: format!("Could not download {label}: {e}"),
+                            });
+                        }
                     }
                 });
             }

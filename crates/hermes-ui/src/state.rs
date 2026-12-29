@@ -285,6 +285,8 @@ pub struct UiPreferences {
     #[serde(default)]
     pub collapsed_agents: Vec<String>,
     #[serde(default)]
+    pub agent_order: Vec<String>,
+    #[serde(default)]
     pub hidden_agents_expanded: bool,
     #[serde(default = "default_true")]
     pub sidebar_open: bool,
@@ -316,6 +318,7 @@ impl Default for UiPreferences {
             global_hotkey_enabled: true,
             hidden_agents: Vec::new(),
             collapsed_agents: Vec::new(),
+            agent_order: Vec::new(),
             hidden_agents_expanded: false,
             sidebar_open: true,
             right_width: None,
@@ -410,6 +413,7 @@ pub enum MessageRole {
     Assistant,
     System,
     Notice,
+    ReviewNote,
 }
 
 #[derive(Debug, Clone)]
@@ -493,6 +497,28 @@ impl ChatMessage {
             Self::notice(title, body)
         } else {
             Self::user(text)
+        }
+    }
+
+    pub fn review_note(label: String, detail: String) -> Self {
+        Self {
+            id: format!("review-summary-{}", uuid::Uuid::new_v4()),
+            row_id: None,
+            role: MessageRole::ReviewNote,
+            text: detail,
+            notice_title: Some(label),
+            notice_expanded: false,
+            media_paths: Vec::new(),
+            thinking: String::new(),
+            thinking_expanded: false,
+            tools: Vec::new(),
+            tools_group_expanded: false,
+            streaming: false,
+            error: None,
+            timestamp: Some(now_hm()),
+            usage_summary: None,
+            reactions: Vec::new(),
+            created_at: Some(std::time::Instant::now()),
         }
     }
 
@@ -1783,6 +1809,9 @@ pub struct AppState {
     pub conn_has_saved_token: HashMap<String, bool>,
     pub active_profile: String,
     pub sessions_by_profile: HashMap<String, Vec<SessionListRow>>,
+    pub session_visible_limit: HashMap<String, usize>,
+    pub session_fetch_limit: HashMap<String, u32>,
+    pub session_has_more_remote: HashMap<String, bool>,
     pub remote_session_status: HashMap<String, String>,
     pub transcripts: HashMap<SessionKey, TranscriptState>,
     pub transcript_lru: VecDeque<SessionKey>,
@@ -2075,6 +2104,9 @@ impl AppState {
             conn_has_saved_token: HashMap::new(),
             active_profile,
             sessions_by_profile: HashMap::new(),
+            session_visible_limit: HashMap::new(),
+            session_fetch_limit: HashMap::new(),
+            session_has_more_remote: HashMap::new(),
             remote_session_status: HashMap::new(),
             transcripts: HashMap::new(),
             transcript_lru: VecDeque::new(),
@@ -2394,6 +2426,9 @@ impl AppState {
         self.active_provider.clear();
         self.model_providers.clear();
         self.profile_avatars.clear();
+        self.session_visible_limit.clear();
+        self.session_fetch_limit.clear();
+        self.session_has_more_remote.clear();
         self.remote_images = Rc::new(HashMap::new());
         self.remote_image_order.clear();
         self.remote_images_requested.clear();
@@ -2653,6 +2688,74 @@ impl AppState {
         {
             self.right_open = open;
         }
+    }
+
+    pub fn ordered_profiles(&self) -> Vec<ProfileRow> {
+        let mut list = self.profiles.clone();
+        if self.prefs.agent_order.is_empty() {
+            return list;
+        }
+        list.sort_by_key(|p| {
+            self.prefs
+                .agent_order
+                .iter()
+                .position(|n| n == &p.name)
+                .unwrap_or(usize::MAX)
+        });
+        list
+    }
+
+    pub fn reorder_agent(&mut self, source: &str, target: &str) {
+        if source == target {
+            return;
+        }
+        let mut order: Vec<String> = self
+            .ordered_profiles()
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        for name in &self.prefs.agent_order {
+            if !order.contains(name) {
+                order.push(name.clone());
+            }
+        }
+        let Some(from_idx) = order.iter().position(|n| n == source) else {
+            return;
+        };
+        let Some(to_idx) = order.iter().position(|n| n == target) else {
+            return;
+        };
+        let moved = order.remove(from_idx);
+        order.insert(to_idx.min(order.len()), moved);
+        self.prefs.agent_order = order;
+        self.prefs.save();
+    }
+
+    pub fn visible_session_limit(&self, profile: &str) -> usize {
+        *self.session_visible_limit.get(profile).unwrap_or(&10)
+    }
+
+    pub fn expand_visible_sessions(&mut self, profile: &str, step: usize) -> Option<u32> {
+        let next_visible = self.visible_session_limit(profile).saturating_add(step);
+        self.session_visible_limit
+            .insert(profile.to_string(), next_visible);
+        let loaded_count = self
+            .sessions_by_profile
+            .get(profile)
+            .map_or(0, Vec::len);
+        let has_more_remote = self
+            .session_has_more_remote
+            .get(profile)
+            .copied()
+            .unwrap_or(false);
+        if next_visible >= loaded_count && has_more_remote {
+            let cur_fetch = *self.session_fetch_limit.get(profile).unwrap_or(&100);
+            let next_fetch = cur_fetch.saturating_add(100);
+            self.session_fetch_limit
+                .insert(profile.to_string(), next_fetch);
+            return Some(next_fetch);
+        }
+        None
     }
 
     pub fn refresh_local_profile_avatars(&mut self) {
@@ -3397,6 +3500,21 @@ impl AppState {
                     } else {
                         text.filter(|s| !s.trim().is_empty())
                     };
+                }
+            }
+            GatewayEvent::ReviewSummary { text } => {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    let (label, detail) = parse_review_summary_text(trimmed);
+                    let key = env
+                        .session_id
+                        .as_deref()
+                        .map(|sid| self.find_or_default_key(sid))
+                        .or_else(|| self.active_key().cloned());
+                    if let Some(key) = key {
+                        let tr = self.transcripts.entry(key).or_default();
+                        tr.messages.push(ChatMessage::review_note(label, detail));
+                    }
                 }
             }
             GatewayEvent::ToolStart {
@@ -4551,6 +4669,28 @@ pub fn reasoning_pill_label(effort: Option<&str>, wire: Option<&str>) -> String 
         return format!("{}→{}", reasoning_short_label(eff), reasoning_short_label(w));
     }
     reasoning_short_label(eff).to_string()
+}
+
+pub fn parse_review_summary_text(raw: &str) -> (String, String) {
+    let mut s = raw.trim();
+    if let Some(rest) = s
+        .strip_prefix("review:")
+        .or_else(|| s.strip_prefix("REVIEW:"))
+        .or_else(|| s.strip_prefix("Review:"))
+    {
+        s = rest.trim();
+    }
+    let cleaned = s
+        .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '/')
+        .trim();
+    if let Some((lbl, rest)) = cleaned.split_once(':') {
+        let label = lbl.trim();
+        let detail = rest.trim();
+        if !label.is_empty() && !detail.is_empty() {
+            return (label.to_string(), detail.to_string());
+        }
+    }
+    ("Self-improvement review".to_string(), cleaned.to_string())
 }
 
 #[cfg(test)]
@@ -5955,5 +6095,27 @@ mod tests {
         );
         st.apply_local_session_project("default", "s-1", &ProjectMembershipEdit::Auto);
         assert_eq!(st.sessions_by_profile["default"][0].project_id, None);
+    }
+
+    #[test]
+    fn reorder_agent_moves_bots_and_keeps_new_bots_last() {
+        let mut st = AppState::default();
+        st.profiles = vec![
+            ProfileRow { name: "alpha".into(), ..Default::default() },
+            ProfileRow { name: "beta".into(), ..Default::default() },
+            ProfileRow { name: "gamma".into(), ..Default::default() },
+        ];
+        st.reorder_agent("gamma", "alpha");
+        let names: Vec<_> = st.ordered_profiles().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, vec!["gamma", "alpha", "beta"]);
+
+        st.reorder_agent("gamma", "beta");
+        let names: Vec<_> = st.ordered_profiles().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, vec!["alpha", "beta", "gamma"]);
+
+        // Newly added profile not in agent_order stays at the end.
+        st.profiles.push(ProfileRow { name: "delta".into(), ..Default::default() });
+        let names: Vec<_> = st.ordered_profiles().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, vec!["alpha", "beta", "gamma", "delta"]);
     }
 }

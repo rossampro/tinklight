@@ -2134,11 +2134,35 @@ fn render_connections(
                             },
                         ),
                 )
-                .child(
+                .child({
+                    let can_native_signin = !is_local
+                        && conn.kind == ConnectionKind::RemoteUrl
+                        && conn.auth_mode.as_deref() == Some("oauth")
+                        && conn.cloud_machine_id.is_none();
+                    let conn_signin = conn.clone();
                     div()
                         .flex()
                         .flex_row()
                         .gap(px(6.0))
+                        .when(can_native_signin, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("conn-signin-{idx}")))
+                                    .cursor_pointer()
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_hairline))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.sign_in_remote_gateway(conn_signin.clone(), cx);
+                                    }))
+                                    .child("Sign in"),
+                            )
+                        })
                         .child(
                             div()
                                 .id(SharedString::from(format!("conn-use-{idx}")))
@@ -2187,8 +2211,8 @@ fn render_connections(
                                     }))
                                     .child("Remove"),
                             )
-                        }),
-                ),
+                        })
+                }),
         );
     }
 
@@ -2339,6 +2363,7 @@ fn render_connections(
                                 ssh_port,
                                 ssh_key_path,
                                 ssh_remote_port: None,
+                                ..SavedConnection::local_default()
                             };
                             this.state.connection_registry.connections.push(conn.clone());
                             let _ = this.state.connection_registry.save();
@@ -2443,6 +2468,7 @@ fn render_connections(
                                     ssh_port: None,
                                     ssh_key_path: None,
                                     ssh_remote_port: None,
+                                    ..SavedConnection::local_default()
                                 };
                                 this.state.connection_registry.connections.push(conn.clone());
                                 let _ = this.state.connection_registry.save();

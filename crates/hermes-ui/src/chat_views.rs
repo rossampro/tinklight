@@ -12,6 +12,7 @@ use crate::app_view::HermesAppView;
 use crate::primitives::{
     ImageClickCallback, PortalIcon, SelectFocusCallback, StreamRevealState, VideoClickCallback,
     render_animated_chevron, render_icon, render_image_card, render_markdown,
+    render_markdown_with_file_cb, FileOpenCallback,
     render_selectable_text, render_smooth_spinner, render_streaming_pulse, render_thinking_wave,
     render_video_card, resolve_image_source, wrap_smooth_scroll,
 };
@@ -695,6 +696,115 @@ fn render_message_row(
                 )
             }
         }
+        MessageRole::ReviewNote => {
+            let label = msg
+                .notice_title
+                .clone()
+                .unwrap_or_else(|| "Self-improvement review".to_string());
+            let detail = msg.text.clone();
+            let show_review_btn = detail.to_ascii_lowercase().contains("/memory pending");
+
+            let elapsed_ms = msg
+                .created_at
+                .map(|t| t.elapsed().as_millis() as f32)
+                .unwrap_or(1000.0);
+            let playing = elapsed_ms < 950.0;
+            if playing {
+                window.request_animation_frame();
+            }
+            let icon_alpha = if playing {
+                (elapsed_ms / 200.0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let title_alpha = if playing {
+                ((elapsed_ms - 35.0) / 480.0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let detail_alpha = if playing {
+                ((elapsed_ms - 550.0) / 400.0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let glow_alpha = if playing && elapsed_ms < 740.0 {
+                (1.0 - (elapsed_ms / 740.0)) * 0.22
+            } else {
+                0.0
+            };
+            let icon_color = gpui::hsla(38.0 / 360.0, 0.72, 0.66, icon_alpha);
+            let title_color = gpui::hsla(38.0 / 360.0, 0.68, 0.70, title_alpha);
+            let mut detail_color = to_hsla(p.text_secondary);
+            detail_color.alpha *= detail_alpha;
+            let row_bg = gpui::hsla(38.0 / 360.0, 0.65, 0.55, glow_alpha * 0.28);
+            let row_border = gpui::hsla(38.0 / 360.0, 0.72, 0.66, glow_alpha);
+            let hover = to_hsla(p.surface_hover);
+
+            let ve_review = view_entity.clone();
+            outer.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .w_full()
+                    .max_w(px(780.0))
+                    .min_w_0()
+                    .gap(px(8.0))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .bg(row_bg)
+                    .border_1()
+                    .border_color(row_border)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pt(px(1.0))
+                            .text_size(px((chat_font_size - 1.0).max(11.0)))
+                            .text_color(icon_color)
+                            .child("💡"),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px((chat_font_size - 1.0).max(11.0)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(title_color)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px((chat_font_size - 1.0).max(11.0)))
+                            .text_color(detail_color)
+                            .child(detail),
+                    )
+                    .when(show_review_btn, |d| {
+                        let mut btn_color = to_hsla(p.text_brand);
+                        btn_color.alpha *= detail_alpha;
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("review-mem-{}", msg.id)))
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .text_size(px((chat_font_size - 1.0).max(11.0)))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(btn_color)
+                                .hover(move |s| s.bg(hover))
+                                .on_click(move |_, _win, cx| {
+                                    ve_review.update(cx, |this, cx| {
+                                        this.run_slash_command("/memory pending", cx);
+                                    });
+                                })
+                                .child("Review changes"),
+                        )
+                    }),
+            )
+        }
         MessageRole::Notice => {
             let title = msg
                 .notice_title
@@ -1175,7 +1285,14 @@ fn render_message_row(
                     cx,
                 ));
             } else if !shown_text.is_empty() {
-                body = body.child(render_markdown(
+                let is_remote = view_entity.read(cx).state.connection_id != "local";
+                let on_file: Option<FileOpenCallback> = is_remote.then(|| {
+                    let ve_f = view_entity.clone();
+                    std::rc::Rc::new(move |path: String, label: String, cx: &mut gpui::App| {
+                        ve_f.update(cx, |v, cx| v.open_remote_file(path, label, cx));
+                    }) as FileOpenCallback
+                });
+                body = body.child(render_markdown_with_file_cb(
                     shown_text,
                     p,
                     chat_font_size,
@@ -1185,6 +1302,7 @@ fn render_message_row(
                     Some(on_copy.clone()),
                     Some(on_img_a.clone()),
                     Some(on_vid_a.clone()),
+                    on_file,
                     Some((&chat_selection, &on_sel_focus)),
                 ));
                 if msg.streaming {

@@ -341,6 +341,12 @@ fn is_image_path(path: &std::path::Path) -> bool {
 
 /// Extract unique `http://` / `https://` markdown image URLs in document order.
 pub fn extract_remote_image_urls(markdown: &str) -> Vec<String> {
+    extract_remote_image_refs(markdown, false)
+}
+
+/// Extract unique remote image URLs, and (when `include_remote_paths` is true)
+/// non-local filesystem image paths from markdown images and `MEDIA:`/`#media:` refs.
+pub fn extract_remote_image_refs(markdown: &str, include_remote_paths: bool) -> Vec<String> {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TABLES);
@@ -349,10 +355,40 @@ pub fn extract_remote_image_urls(markdown: &str) -> Vec<String> {
     for ev in Parser::new_ext(markdown, opts) {
         if let Event::Start(Tag::Image { dest_url, .. }) = ev {
             let url = dest_url.trim().to_string();
-            if (url.starts_with("https://") || url.starts_with("http://"))
+            if url.starts_with("https://") || url.starts_with("http://") {
+                if seen.insert(url.clone()) {
+                    urls.push(url);
+                }
+            } else if include_remote_paths
+                && let Some(p) = normalize_local_media_path(&url)
+                && is_image_path(&p)
+                && !p.is_file()
                 && seen.insert(url.clone())
             {
                 urls.push(url);
+            }
+        }
+    }
+    if include_remote_paths {
+        let mut in_fence = false;
+        for line in markdown.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if !in_fence && (line.contains("MEDIA:") || line.contains("](#media:")) {
+                let (refs, _) = extract_media_refs_from_line(line);
+                for (_, dest) in refs {
+                    let key = dest.trim().to_string();
+                    if let Some(p) = normalize_local_media_path(&key)
+                        && is_image_path(&p)
+                        && !p.is_file()
+                        && seen.insert(key.clone())
+                    {
+                        urls.push(key);
+                    }
+                }
             }
         }
     }
@@ -1328,6 +1364,7 @@ fn push_code_token(
 
 /// Render markdown content into flat, token-styled GPUI elements.
 pub type CopyCallback = std::rc::Rc<dyn Fn(String, &mut App)>;
+pub type FileOpenCallback = std::rc::Rc<dyn Fn(String, String, &mut App)>;
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_markdown(
@@ -1340,6 +1377,35 @@ pub fn render_markdown(
     on_copy: Option<CopyCallback>,
     on_image: Option<ImageClickCallback>,
     on_video: Option<VideoClickCallback>,
+    selection: Option<(&SharedChatSelection, &SelectFocusCallback)>,
+) -> AnyElement {
+    render_markdown_with_file_cb(
+        text,
+        palette,
+        body_size,
+        msg_id,
+        remote_images,
+        copied_feedback,
+        on_copy,
+        on_image,
+        on_video,
+        None,
+        selection,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_markdown_with_file_cb(
+    text: &str,
+    palette: &PortalPalette,
+    body_size: f32,
+    msg_id: &str,
+    remote_images: &HashMap<String, ImageSource>,
+    copied_feedback: Option<&str>,
+    on_copy: Option<CopyCallback>,
+    on_image: Option<ImageClickCallback>,
+    on_video: Option<VideoClickCallback>,
+    on_file: Option<FileOpenCallback>,
     selection: Option<(&SharedChatSelection, &SelectFocusCallback)>,
 ) -> AnyElement {
     let blocks = parse_blocks(text);
@@ -1708,6 +1774,26 @@ pub fn render_markdown(
                                 .child("Open"),
                         )
                     })
+                    .when(!exists && on_file.is_some(), |d| {
+                        let open_cb = on_file.clone().unwrap();
+                        let remote_path = path.to_string_lossy().into_owned();
+                        let file_label = label.clone();
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("md-rfile-open-{msg_id}-{idx}")))
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .text_size(px(TYPE_META))
+                                .text_color(to_hsla(palette.text_brand))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(move |_, _, cx| {
+                                    open_cb(remote_path.clone(), file_label.clone(), cx);
+                                })
+                                .child("Open"),
+                        )
+                    })
                     .into_any_element()
                 }
             }
@@ -2038,6 +2124,23 @@ mod tests {
         assert_eq!(
             extract_remote_image_urls(md),
             vec!["https://img.test/1.png", "http://img.test/2.jpg"]
+        );
+    }
+
+    #[test]
+    fn extract_remote_image_refs_includes_remote_fs_images_only() {
+        let md = "![cover](C:/Users/Ross/Pictures/00.png)\nMEDIA:C:/Users/Ross/Pictures/01.jpg\nMEDIA:C:/Users/Ross/Pictures/book.pdf\n![web](https://example.com/x.png)\n";
+        assert_eq!(
+            extract_remote_image_refs(md, true),
+            vec![
+                "C:/Users/Ross/Pictures/00.png",
+                "https://example.com/x.png",
+                "C:/Users/Ross/Pictures/01.jpg",
+            ]
+        );
+        assert_eq!(
+            extract_remote_image_refs(md, false),
+            vec!["https://example.com/x.png"]
         );
     }
 }

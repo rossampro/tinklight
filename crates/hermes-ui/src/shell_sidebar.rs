@@ -8,6 +8,52 @@ use crate::app_view::HermesAppView;
 use crate::primitives::{PortalIcon, render_icon, render_smooth_spinner};
 use crate::state::{AttentionLevel, ConnectionBanner};
 
+#[derive(Clone)]
+struct DraggedBot {
+    profile: String,
+    label: String,
+    color: gpui::Rgba,
+}
+
+struct DraggedBotView {
+    label: String,
+    color: gpui::Rgba,
+    bg: gpui::Rgba,
+    border: gpui::Rgba,
+    text: gpui::Rgba,
+}
+
+impl gpui::Render for DraggedBotView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(self.bg))
+            .border_1()
+            .border_color(to_hsla(self.border))
+            .shadow_md()
+            .child(
+                div()
+                    .w(px(10.0))
+                    .h(px(10.0))
+                    .rounded_full()
+                    .bg(to_hsla(self.color)),
+            )
+            .child(
+                div()
+                    .text_size(hermes_theme::ui_px(TYPE_BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(to_hsla(self.text))
+                    .child(self.label.clone()),
+            )
+    }
+}
+
 fn attention_dot_color(level: AttentionLevel, p: &hermes_theme::PortalPalette) -> Option<gpui::Rgba> {
     match level {
         AttentionLevel::Approval => Some(p.status_attention),
@@ -113,6 +159,7 @@ pub(crate) fn render_bot_avatar(
             .child(
                 gpui::img(src.clone())
                     .size_full()
+                    .rounded(px(radius_px))
                     .object_fit(gpui::ObjectFit::Cover),
             )
     } else {
@@ -152,11 +199,11 @@ pub fn render_sidebar(
 
     let mut visible_profiles = Vec::new();
     let mut hidden_profiles = Vec::new();
-    for prof in &view.state.profiles {
+    for prof in view.state.ordered_profiles() {
         if view.state.hidden_set.contains(&prof.name) {
-            hidden_profiles.push(prof.clone());
+            hidden_profiles.push(prof);
         } else {
-            visible_profiles.push(prof.clone());
+            visible_profiles.push(prof);
         }
     }
 
@@ -221,7 +268,15 @@ pub fn render_sidebar(
                 hermes_theme::SidebarStyle::Rows => 20.0,
             };
 
+            let pname_over = pname.clone();
+            let pname_drop = pname.clone();
+            let drag_bg = p.floating;
+            let drag_border = p.stroke_brand;
+            let drag_text = p.text_primary;
+            let drop_accent = to_hsla(p.stroke_brand);
+
             let mut agent_row = div()
+                .id(SharedString::from(format!("agent-row-{pname}")))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -241,6 +296,33 @@ pub fn render_sidebar(
                     p.stroke_hairline
                 }))
                 .hover(move |s| s.bg(hover))
+                .on_drag(
+                    DraggedBot {
+                        profile: pname.clone(),
+                        label: display_label.clone(),
+                        color: tile_color,
+                    },
+                    move |drag, _pos, _win, cx| {
+                        cx.new(|_| DraggedBotView {
+                            label: drag.label.clone(),
+                            color: drag.color,
+                            bg: drag_bg,
+                            border: drag_border,
+                            text: drag_text,
+                        })
+                    },
+                )
+                .drag_over::<DraggedBot>(move |style, dragged, _win, _cx| {
+                    if dragged.profile != pname_over {
+                        style.border_t_2().border_color(drop_accent)
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedBot, _win, cx| {
+                    this.state.reorder_agent(&dragged.profile, &pname_drop);
+                    cx.notify();
+                }))
                 // 16px leading collapse chevron gutter.
                 .child(
                     div()
@@ -806,8 +888,24 @@ pub fn render_sidebar(
                                 .chain(kids.into_iter().map(|k| (k, true)))
                         })
                         .collect();
-                    let _ = in_project;
-                    for (row, is_branch) in flat_rows {
+                    let is_loose_unfiltered = !in_project && query.is_empty();
+                    let total_loose = flat_rows.len();
+                    let vis_limit = view.state.visible_session_limit(&pname);
+                    let has_more_remote = view
+                        .state
+                        .session_has_more_remote
+                        .get(&pname)
+                        .copied()
+                        .unwrap_or(false);
+                    let show_load_more =
+                        is_loose_unfiltered && (total_loose > vis_limit || has_more_remote);
+                    let display_rows: Vec<(hermes_protocol::SessionListRow, bool)> =
+                        if is_loose_unfiltered && total_loose > vis_limit {
+                            flat_rows.into_iter().take(vis_limit).collect()
+                        } else {
+                            flat_rows
+                        };
+                    for (row, is_branch) in display_rows {
                         let sid = row.id.clone();
                         let sid_click = sid.clone();
                         let sid_del = sid.clone();
@@ -1311,6 +1409,37 @@ pub fn render_sidebar(
                                 ),
                         );
                     }
+                    }
+                    if show_load_more {
+                        let remaining = total_loose.saturating_sub(vis_limit);
+                        let label = if remaining > 0 && has_more_remote {
+                            format!("Load more ({remaining}+ more)")
+                        } else if remaining > 0 {
+                            format!("Load more ({remaining} more)")
+                        } else {
+                            "Load more…".to_string()
+                        };
+                        let p_more = pname.clone();
+                        group = group.child(
+                            div()
+                                .id(SharedString::from(format!("load-more-{pname}")))
+                                .cursor_pointer()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .w_full()
+                                .pl(px(TITLE_ALIGN_X))
+                                .pr(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_brand))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    this.load_more_sessions(&p_more, cx);
+                                }))
+                                .child(label),
+                        );
                     }
                 }
             }

@@ -421,6 +421,7 @@ mod tests {
             ssh_port: Some(2222),
             ssh_key_path: Some("C:/keys/id_ed25519".into()),
             ssh_remote_port: Some(9200),
+            ..SavedConnection::local_default()
         };
         let args = build_ssh_args(&conn, 41234).unwrap();
         assert!(args.contains(&"127.0.0.1:41234:127.0.0.1:9200".to_string()));
@@ -447,6 +448,7 @@ mod tests {
             ssh_port: Some(22),
             ssh_key_path: None,
             ssh_remote_port: None,
+            ..SavedConnection::local_default()
         };
         let args =
             build_ssh_exec_args(&conn, &["hermes", "gateway", "tickets", "--serve", "--json"])

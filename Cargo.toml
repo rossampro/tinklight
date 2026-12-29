@@ -16,7 +16,7 @@ license = "MIT"
 
 [workspace.dependencies]
 # shortcut: gpui-macros 0.3.0 uses unstable trim_prefix on stable rustc 1.99.1; switch back to upstream gpui when 0.3.1 fixes it.
-gpui = { package = "gpui-ce", version = "0.3.0", default-features = false, features = ["font-kit", "wayland", "x11", "windows-manifest"] }
+gpui = { package = "gpui-ce", version = "0.3.0", default-features = false, features = ["font-kit", "image-default-formats", "wayland", "x11", "windows-manifest"] }
 gpui_platform = { package = "gpui_ce_platform", version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
 tokio-tungstenite = { version = "0.30.0", features = ["native-tls", "url"] }

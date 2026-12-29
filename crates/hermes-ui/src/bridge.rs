@@ -40,6 +40,9 @@ pub enum AppCommand {
         connection: SavedConnection,
         token: Option<String>,
     },
+    SignInRemoteGateway {
+        connection: SavedConnection,
+    },
     CreateSession {
         profile: String,
         initial_prompt: Option<String>,
@@ -269,6 +272,10 @@ pub enum AppCommand {
     },
     RefreshSessions {
         profile: String,
+    },
+    LoadMoreSessions {
+        profile: String,
+        limit: u32,
     },
     FetchArchivedSessions {
         profile: String,
@@ -903,6 +910,10 @@ pub enum AppCommand {
     FetchRemoteImage {
         url: String,
     },
+    OpenRemoteFile {
+        path: String,
+        label: String,
+    },
     FetchSubagents {
         profile: String,
         session_id: String,
@@ -929,6 +940,7 @@ pub enum GatewayUiUpdate {
     Sessions {
         profile: String,
         sessions: Vec<SessionListRow>,
+        has_more: bool,
     },
     ActiveSessions(std::collections::HashMap<String, String>),
     SessionCreated {
@@ -1216,6 +1228,11 @@ pub enum GatewayUiUpdate {
         user_code: Option<String>,
     },
     OAuthNotice(String),
+    RemoteSignInResult {
+        connection_id: String,
+        ok: bool,
+        message: String,
+    },
     McpOAuthNotice(String),
     SessionSearchResults(Vec<SessionListRow>),
     RollbackDiffLoaded {

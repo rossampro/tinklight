@@ -2827,6 +2827,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
+ "uuid",
  "which 8.0.7",
  "windows-sys 0.61.2",
 ]

@@ -195,6 +195,7 @@ fn main() {
             };
             let bounds = Bounds::centered(None, win_size, cx);
             let options = WindowOptions {
+                app_id: Some("tinklight".to_string()),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some(if is_popout {
@@ -299,8 +300,8 @@ fn main() {
 
 async fn run_smoke_gateway(boot_start: Instant, profile: &str, ws_url_override: Option<&str>) -> i32 {
     let (client, _events, _states) = GatewayWsClient::new(true);
-    let tickets = TicketBridge::new();
-    let result = connect_canonical(profile, ws_url_override, None, None, &client, &tickets).await;
+    let tickets = Arc::new(TicketBridge::new());
+    let result = connect_canonical(profile, ws_url_override, None, None, None, &client, &tickets).await;
     match result {
         Ok((_, attach_ms)) => {
             let profiles_res = client
