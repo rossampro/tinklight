@@ -6099,12 +6099,14 @@ mod tests {
 
     #[test]
     fn reorder_agent_moves_bots_and_keeps_new_bots_last() {
-        let mut st = AppState::default();
-        st.profiles = vec![
-            ProfileRow { name: "alpha".into(), ..Default::default() },
-            ProfileRow { name: "beta".into(), ..Default::default() },
-            ProfileRow { name: "gamma".into(), ..Default::default() },
-        ];
+        let mut st = AppState {
+            profiles: vec![
+                ProfileRow { name: "alpha".into(), ..Default::default() },
+                ProfileRow { name: "beta".into(), ..Default::default() },
+                ProfileRow { name: "gamma".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
         st.reorder_agent("gamma", "alpha");
         let names: Vec<_> = st.ordered_profiles().into_iter().map(|p| p.name).collect();
         assert_eq!(names, vec!["gamma", "alpha", "beta"]);
