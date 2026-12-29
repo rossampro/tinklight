@@ -18,6 +18,7 @@ pub mod shell_sidebar;
 pub mod shell_statusbar;
 pub mod shell_titlebar;
 pub mod state;
+pub mod tool_display;
 pub mod usage_page;
 pub mod voice_page;
 

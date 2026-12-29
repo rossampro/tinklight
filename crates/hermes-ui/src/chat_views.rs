@@ -986,190 +986,154 @@ fn render_message_row(
                 body = body.child(think_card);
             }
 
-            for (t_idx, tool) in msg.tools.iter().enumerate() {
-                let (badge_fill, badge_ink, status_lbl) = if tool.done {
-                    (p.badge_green_fill, p.badge_green_ink, "done")
+            if msg.tools.len() == 1 {
+                body = body.child(render_tool_row(
+                    &msg.tools[0],
+                    0,
+                    &msg.id,
+                    p,
+                    chat_font_size,
+                    copied_feedback,
+                    &on_copy,
+                    &view_entity,
+                ));
+            } else if msg.tools.len() >= 2 {
+                let summary = crate::tool_display::summarize_tool_run(&msg.tools);
+                let grp_id = SharedString::from(format!("tool-grp-{}", msg.id));
+                let mid_grp = msg.id.clone();
+                let ve_grp = view_entity.clone();
+                let hover_bg = to_hsla(p.surface_hover);
+                let lead_glyph: AnyElement = if summary.live && !msg.tools_group_expanded {
+                    render_smooth_spinner(
+                        SharedString::from(format!("tool-grp-spin-{}", msg.id)),
+                        11.0,
+                        p.text_brand,
+                    )
+                } else if summary.has_error {
+                    div()
+                        .w(px(12.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(to_hsla(p.text_danger))
+                        .child("!")
+                        .into_any_element()
                 } else {
-                    (p.badge_amber_fill, p.badge_amber_ink, "running")
+                    div()
+                        .w(px(12.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(hermes_theme::ui_px(10.0))
+                        .text_color(to_hsla(p.text_quaternary))
+                        .child("✓")
+                        .into_any_element()
                 };
-                let dur = tool
-                    .duration_s
-                    .map(|d| format!(" {:.1}s", d))
-                    .unwrap_or_default();
-                let tid = SharedString::from(format!("tool-toggle-{}-{t_idx}", msg.id));
-                let mid = msg.id.clone();
-                let ve = view_entity.clone();
-                let mut card = div()
-                    .id(tid)
-                    .cursor_pointer()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
+
+                let mut grp_col = div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(6.0))
-                    .bg(to_hsla(p.surface_machine))
-                    .border_1()
-                    .border_color(to_hsla(p.stroke_hairline))
-                    .on_click(move |_, _, cx| {
-                        let mid = mid.clone();
-                        ve.update(cx, |v, cx| {
-                            v.toggle_tool(&mid, t_idx, cx);
-                        });
-                    })
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(2.0))
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(render_animated_chevron(
-                                SharedString::from(format!("tool-chev-{}-{t_idx}", msg.id)),
-                                tool.expanded,
-                                10.0,
-                                p.text_quaternary,
-                            ))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(to_hsla(badge_fill))
-                                    .text_size(hermes_theme::ui_px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(to_hsla(badge_ink))
-                                    .when(!tool.done, |d| {
-                                        d.child(render_smooth_spinner(
-                                            SharedString::from(format!(
-                                                "tool-spin-{}-{t_idx}",
-                                                msg.id
-                                            )),
-                                            10.0,
-                                            badge_ink,
-                                        ))
-                                    })
-                                    .child(status_lbl),
-                            )
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(hermes_theme::ui_px(TYPE_META))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(to_hsla(p.text_primary))
-                                    .child(format!("{}{}", tool.name, dur)),
-                            ),
-                    );
-                if tool.name == "delegate_task"
-                    && let Some((goal, st)) = summarize_delegate_tool(
-                        tool.args_preview.as_deref(),
-                        tool.result_text.as_deref(),
-                    )
-                {
-                    card = card.child(
-                        div()
+                            .id(grp_id)
+                            .cursor_pointer()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
-                            .w_full()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(px(99.0))
-                                    .bg(to_hsla(p.surface_brand_selected))
-                                    .text_size(hermes_theme::ui_px(10.0))
-                                    .text_color(to_hsla(p.text_brand))
-                                    .child("Sub-agent"),
-                            )
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(move |_, _, cx| {
+                                let mid = mid_grp.clone();
+                                ve_grp.update(cx, |v, cx| {
+                                    v.toggle_tools_group(&mid, cx);
+                                });
+                            })
+                            .child(div().flex_shrink_0().flex().items_center().child(lead_glyph))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(hermes_theme::ui_px(11.0))
-                                    .text_color(to_hsla(p.text_secondary))
-                                    .child(goal),
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
+                                    .font_weight(if summary.live {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(to_hsla(if summary.live {
+                                        p.text_primary
+                                    } else {
+                                        p.text_secondary
+                                    }))
+                                    .child(summary.label),
                             )
-                            .when_some(st, |d, s| {
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(FONT_MONO)
+                                    .text_size(hermes_theme::ui_px(10.0))
+                                    .text_color(to_hsla(p.text_quaternary))
+                                    .child(format!("{} steps", summary.step_count)),
+                            )
+                            .when_some(summary.duration_label, |d, dur| {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
                                         .font_family(FONT_MONO)
                                         .text_size(hermes_theme::ui_px(10.0))
-                                        .text_color(to_hsla(p.text_tertiary))
-                                        .child(s),
+                                        .text_color(to_hsla(p.text_quaternary))
+                                        .child(dur),
                                 )
-                            }),
+                            })
+                            .child(render_animated_chevron(
+                                SharedString::from(format!("tool-grp-chev-{}", msg.id)),
+                                msg.tools_group_expanded,
+                                10.0,
+                                p.text_quaternary,
+                            )),
                     );
-                }
-                if tool.expanded {
-                    let mut exp = div()
+
+                if msg.tools_group_expanded {
+                    let mut nested = div()
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
                         .w_full()
                         .min_w_0()
-                        .overflow_hidden();
-                    if let Some(args) = &tool.args_preview {
-                        exp = exp.child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .font_family(FONT_MONO)
-                                .text_size(px((chat_font_size - 3.0).max(10.0)))
-                                .text_color(to_hsla(p.text_tertiary))
-                                .child(args.clone()),
-                        );
+                        .gap(px(2.0))
+                        .ml(px(11.0))
+                        .pl(px(10.0))
+                        .border_l_2()
+                        .border_color(to_hsla(p.stroke_hairline));
+                    for (t_idx, tool) in msg.tools.iter().enumerate() {
+                        nested = nested.child(render_tool_row(
+                            tool,
+                            t_idx,
+                            &msg.id,
+                            p,
+                            chat_font_size,
+                            copied_feedback,
+                            &on_copy,
+                            &view_entity,
+                        ));
                     }
-                    if let Some(res) = &tool.result_text {
-                        exp = exp.child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .font_family(FONT_MONO)
-                                .text_size(px((chat_font_size - 3.0).max(10.0)))
-                                .text_color(to_hsla(p.text_secondary))
-                                .child(res.clone()),
-                        );
-                    }
-                    card = card.child(exp.with_animation(
-                        SharedString::from(format!("tool-expand-{}-{t_idx}", msg.id)),
+                    grp_col = grp_col.child(nested.with_animation(
+                        SharedString::from(format!("tool-grp-expand-{}", msg.id)),
                         Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                        |el, d| el.opacity(d).mt(px(4.0 * (1.0 - d))),
+                        |el, d| el.opacity(d).mt(px(3.0 * (1.0 - d))),
                     ));
                 }
-                let card_el: AnyElement = if !tool.done {
-                    card.with_animation(
-                        SharedString::from(format!("tool-pulse-{}-{t_idx}", msg.id)),
-                        Animation::new(Duration::from_millis(1100))
-                            .repeat_synced()
-                            .with_easing(gpui::pulsating_between(0.65, 1.0)),
-                        |el, a| el.opacity(a),
-                    )
-                    .into_any_element()
-                } else if tool.is_fresh(Duration::from_millis(650)) {
-                    card.with_animation(
-                        SharedString::from(format!("tool-enter-{}-{t_idx}", msg.id)),
-                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                        |el, d| el.opacity(d).mt(px(6.0 * (1.0 - d))),
-                    )
-                    .into_any_element()
-                } else {
-                    card.into_any_element()
-                };
-                body = body.child(card_el);
+
+                body = body.child(grp_col);
             }
 
             let on_img_a: ImageClickCallback = {
@@ -5085,6 +5049,289 @@ pub fn render_split_pane(
                         .into_any_element()
                 }),
         )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tool_row(
+    tool: &crate::state::ToolCallItem,
+    t_idx: usize,
+    msg_id: &str,
+    p: &hermes_theme::PortalPalette,
+    chat_font_size: f32,
+    copied_feedback: Option<&str>,
+    on_copy: &crate::primitives::CopyCallback,
+    view_entity: &gpui::Entity<HermesAppView>,
+) -> AnyElement {
+    let info = crate::tool_display::describe_tool(tool);
+    let hover_bg = to_hsla(p.surface_hover);
+    let mid = msg_id.to_string();
+    let ve = view_entity.clone();
+    let toggle_id = SharedString::from(format!("tool-toggle-{msg_id}-{t_idx}"));
+    let copy_key = format!("tool-{msg_id}-{t_idx}");
+    let is_copied = copied_feedback == Some(copy_key.as_str());
+
+    let glyph: AnyElement = if !tool.done {
+        render_smooth_spinner(
+            SharedString::from(format!("tool-spin-{msg_id}-{t_idx}")),
+            11.0,
+            p.text_brand,
+        )
+    } else if tool.error {
+        div()
+            .w(px(12.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(hermes_theme::ui_px(11.0))
+            .font_weight(FontWeight::BOLD)
+            .text_color(to_hsla(p.text_danger))
+            .child("!")
+            .into_any_element()
+    } else {
+        div()
+            .w(px(12.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(hermes_theme::ui_px(10.0))
+            .text_color(to_hsla(p.text_quaternary))
+            .child("✓")
+            .into_any_element()
+    };
+
+    let header = div()
+        .id(toggle_id)
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(6.0))
+        .py(px(if tool.expanded { 6.0 } else { 3.0 }))
+        .when(info.has_details, |d| {
+            d.cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(move |_, _, cx| {
+                    let mid = mid.clone();
+                    ve.update(cx, |v, cx| {
+                        v.toggle_tool(&mid, t_idx, cx);
+                    });
+                })
+        })
+        .when(!tool.expanded, |d| d.rounded(px(6.0)))
+        .when(tool.expanded, |d| {
+            d.px(px(10.0))
+                .border_b_1()
+                .border_color(to_hsla(p.stroke_hairline))
+        })
+        .child(div().flex_shrink_0().flex().items_center().child(glyph))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(hermes_theme::ui_px(TYPE_META))
+                .font_weight(if !tool.done {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(to_hsla(if tool.error {
+                    p.text_danger
+                } else if !tool.done {
+                    p.text_primary
+                } else {
+                    p.text_secondary
+                }))
+                .child(info.verb),
+        )
+        .when_some(info.target, |d, target| {
+            d.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(FONT_MONO)
+                    .text_size(hermes_theme::ui_px(11.0))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .child(target),
+            )
+        })
+        .when(tool.expanded, |d| {
+            d.when_some(info.copy_text.clone(), |d, copy_payload| {
+                let on_copy = on_copy.clone();
+                let copy_key = copy_key.clone();
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("tool-copy-{msg_id}-{t_idx}")))
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .text_size(hermes_theme::ui_px(10.0))
+                        .text_color(to_hsla(if is_copied {
+                            p.text_brand
+                        } else {
+                            p.text_tertiary
+                        }))
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                copy_payload.clone(),
+                            ));
+                            on_copy(copy_key.clone(), cx);
+                        })
+                        .child(if is_copied { "Copied ✓" } else { "Copy" }),
+                )
+            })
+        })
+        .when_some(info.duration_label, |d, dur| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(FONT_MONO)
+                    .text_size(hermes_theme::ui_px(10.0))
+                    .text_color(to_hsla(p.text_quaternary))
+                    .child(dur),
+            )
+        })
+        .when(info.has_details, |d| {
+            d.child(render_animated_chevron(
+                SharedString::from(format!("tool-chev-{msg_id}-{t_idx}")),
+                tool.expanded,
+                10.0,
+                p.text_quaternary,
+            ))
+        });
+
+    if !tool.expanded {
+        if !tool.done {
+            return header
+                .with_animation(
+                    SharedString::from(format!("tool-pulse-{msg_id}-{t_idx}")),
+                    Animation::new(Duration::from_millis(1100))
+                        .repeat_synced()
+                        .with_easing(gpui::pulsating_between(0.7, 1.0)),
+                    |el, a| el.opacity(a),
+                )
+                .into_any_element();
+        }
+        if tool.is_fresh(Duration::from_millis(650)) {
+            return header
+                .with_animation(
+                    SharedString::from(format!("tool-enter-{msg_id}-{t_idx}")),
+                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                    |el, d| el.opacity(d).mt(px(4.0 * (1.0 - d))),
+                )
+                .into_any_element();
+        }
+        return header.into_any_element();
+    }
+
+    let mono_sz = px((chat_font_size - 3.0).max(10.0));
+    let mut drawer_body = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .w_full()
+        .min_w_0()
+        .px(px(10.0))
+        .py(px(8.0));
+
+    if let Some(args) = info.formatted_args {
+        drawer_body = drawer_body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child("ARGUMENTS"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("tool-args-{msg_id}-{t_idx}")))
+                        .w_full()
+                        .min_w_0()
+                        .max_h(px(180.0))
+                        .overflow_y_scroll()
+                        .font_family(FONT_MONO)
+                        .text_size(mono_sz)
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(args),
+                ),
+        );
+    }
+
+    if let Some(res) = tool
+        .result_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        drawer_body = drawer_body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(to_hsla(if tool.error {
+                            p.text_danger
+                        } else {
+                            p.text_tertiary
+                        }))
+                        .child(if tool.error { "ERROR" } else { "OUTPUT" }),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("tool-out-{msg_id}-{t_idx}")))
+                        .w_full()
+                        .min_w_0()
+                        .max_h(px(220.0))
+                        .overflow_y_scroll()
+                        .font_family(FONT_MONO)
+                        .text_size(mono_sz)
+                        .text_color(to_hsla(if tool.error {
+                            p.text_danger
+                        } else {
+                            p.text_secondary
+                        }))
+                        .child(res.to_string()),
+                ),
+        );
+    }
+
+    div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .rounded(px(6.0))
+        .bg(to_hsla(p.surface_machine))
+        .border_1()
+        .border_color(to_hsla(p.stroke_hairline))
+        .child(header)
+        .child(drawer_body.with_animation(
+            SharedString::from(format!("tool-expand-{msg_id}-{t_idx}")),
+            Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+            |el, d| el.opacity(d).mt(px(3.0 * (1.0 - d))),
+        ))
+        .into_any_element()
 }
 
 #[cfg(test)]

@@ -4547,6 +4547,12 @@ impl HermesAppView {
         cx.notify();
     }
 
+    pub fn toggle_tools_group(&mut self, msg_id: &str, cx: &mut Context<Self>) {
+        self.state.toggle_tools_group(msg_id);
+        self.remeasure_message_row(msg_id);
+        cx.notify();
+    }
+
     pub fn smooth_scroll_transcript_to_end(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.state.prefs.smooth_animations {
             self.transcript_scroll_anim.borrow_mut().start_scroll_to_end();

@@ -387,10 +387,13 @@ pub struct ToolCallItem {
     pub name: String,
     pub context: Option<String>,
     pub args_preview: Option<String>,
+    pub args_json: Option<Value>,
+    pub progress: Option<String>,
     pub result_text: Option<String>,
     pub duration_s: Option<f64>,
     pub image_path: Option<String>,
     pub done: bool,
+    pub error: bool,
     pub expanded: bool,
     pub created_at: Option<std::time::Instant>,
 }
@@ -421,6 +424,7 @@ pub struct ChatMessage {
     pub thinking: String,
     pub thinking_expanded: bool,
     pub tools: Vec<ToolCallItem>,
+    pub tools_group_expanded: bool,
     pub streaming: bool,
     pub error: Option<String>,
     pub timestamp: Option<String>,
@@ -446,6 +450,7 @@ impl ChatMessage {
             thinking: String::new(),
             thinking_expanded: false,
             tools: Vec::new(),
+            tools_group_expanded: false,
             streaming: false,
             error: None,
             timestamp: Some(now_hm()),
@@ -467,6 +472,7 @@ impl ChatMessage {
             thinking: String::new(),
             thinking_expanded: false,
             tools: Vec::new(),
+            tools_group_expanded: false,
             streaming: false,
             error: None,
             timestamp: Some(now_hm()),
@@ -502,6 +508,7 @@ impl ChatMessage {
             thinking: String::new(),
             thinking_expanded: false,
             tools: Vec::new(),
+            tools_group_expanded: false,
             streaming: false,
             error: None,
             timestamp: Some(now_hm()),
@@ -523,6 +530,7 @@ impl ChatMessage {
             thinking: String::new(),
             thinking_expanded: false,
             tools: Vec::new(),
+            tools_group_expanded: false,
             streaming: true,
             error: None,
             timestamp: Some(now_hm()),
@@ -611,6 +619,7 @@ impl ChatMessage {
             thinking: msg.reasoning.clone().unwrap_or_default(),
             thinking_expanded: false,
             tools: Vec::new(),
+            tools_group_expanded: false,
             streaming: false,
             error: None,
             timestamp: msg
@@ -3417,13 +3426,43 @@ impl AppState {
                             name,
                             context,
                             args_preview,
+                            args_json: args,
+                            progress: None,
                             result_text: None,
                             duration_s: None,
                             image_path: None,
                             done: false,
+                            error: false,
                             expanded: false,
                             created_at: Some(std::time::Instant::now()),
                         });
+                    }
+                }
+            }
+            GatewayEvent::ToolProgress { tool_id, text } => {
+                if let Some(sid) = env.session_id
+                    && let Some(prog) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+                {
+                    let key = self.find_or_default_key(&sid);
+                    if let Some(tr) = self.transcripts.get_mut(&key)
+                        && let Some(msg) = tr
+                            .messages
+                            .iter_mut()
+                            .rev()
+                            .find(|m| m.role == MessageRole::Assistant)
+                    {
+                        let target = if let Some(tid) = tool_id.as_deref().filter(|s| !s.is_empty())
+                        {
+                            msg.tools
+                                .iter_mut()
+                                .rev()
+                                .find(|t| t.tool_id == tid)
+                        } else {
+                            msg.tools.iter_mut().rev().find(|t| !t.done)
+                        };
+                        if let Some(item) = target {
+                            item.progress = Some(truncate_chars(&prog, 140));
+                        }
                     }
                 }
             }
@@ -3440,10 +3479,19 @@ impl AppState {
                     let key = self.find_or_default_key(&sid);
                     let tr = self.transcripts.entry(key).or_default();
                     let msg = tr.ensure_streaming_assistant();
+                    let result_err = result.as_ref().is_some_and(|r| {
+                        r.get("error").is_some_and(|e| !e.is_null())
+                            || r.get("ok").and_then(Value::as_bool) == Some(false)
+                    });
                     let text = result_text
                         .or(summary)
                         .or_else(|| result.map(|r| r.to_string()))
-                        .map(|s| truncate_chars(&s, 1200));
+                        .map(|s| truncate_chars(&s, 4000));
+                    let text_err = text.as_deref().is_some_and(|t| {
+                        let l = t.trim_start();
+                        l.starts_with("Error:") || l.starts_with("error:")
+                    });
+                    let is_err = result_err || text_err;
                     if let Some(ref img_p) = image_path
                         && !img_p.trim().is_empty()
                         && !msg.media_paths.contains(img_p)
@@ -3457,6 +3505,8 @@ impl AppState {
                         .find(|t| (!tool_id.is_empty() && t.tool_id == tool_id) || t.name == name)
                     {
                         item.done = true;
+                        item.error = is_err;
+                        item.progress = None;
                         item.duration_s = duration_s;
                         item.result_text = text;
                         item.image_path = image_path;
@@ -4155,6 +4205,21 @@ impl AppState {
             && let Some(t) = msg.tools.get_mut(tool_idx)
         {
             t.expanded = !t.expanded;
+        }
+    }
+
+    pub fn toggle_tools_group(&mut self, msg_id: &str) {
+        if let Some(tr) = self.active_transcript_mut()
+            && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
+        {
+            msg.tools_group_expanded = !msg.tools_group_expanded;
+            return;
+        }
+        if let Some(sk) = self.split_session.clone()
+            && let Some(tr) = self.transcripts.get_mut(&sk)
+            && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
+        {
+            msg.tools_group_expanded = !msg.tools_group_expanded;
         }
     }
 
