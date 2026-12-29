@@ -911,6 +911,15 @@ pub enum GatewayUiUpdate {
         revision: Option<u64>,
         execution_generation: Option<u64>,
     },
+    CompressSettled {
+        profile: String,
+        session_id: String,
+        deferred: bool,
+        output: Option<String>,
+        error: Option<String>,
+        revision: Option<u64>,
+        execution_generation: Option<u64>,
+    },
     PromptQueued {
         profile: String,
         session_id: String,

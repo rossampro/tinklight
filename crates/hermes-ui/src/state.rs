@@ -1308,6 +1308,85 @@ impl SubagentItem {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressingPhase {
+    Preparing,
+    Summarizing,
+    Finalizing,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompressingState {
+    pub started_at: std::time::Instant,
+    pub phase: CompressingPhase,
+    pub detail: Option<String>,
+    pub focus: Option<String>,
+    pub heartbeats: u32,
+    pub deferred: bool,
+    pub blocked_send_at: Option<std::time::Instant>,
+}
+
+impl CompressingState {
+    pub fn new(focus: Option<String>) -> Self {
+        Self {
+            started_at: std::time::Instant::now(),
+            phase: CompressingPhase::Preparing,
+            detail: None,
+            focus,
+            heartbeats: 0,
+            deferred: false,
+            blocked_send_at: None,
+        }
+    }
+
+    pub fn elapsed_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    pub fn elapsed_display(&self) -> String {
+        let secs = self.elapsed_secs();
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+
+    pub fn phase_label(&self) -> &'static str {
+        match self.phase {
+            CompressingPhase::Preparing => "Preparing",
+            CompressingPhase::Summarizing => "Summarizing",
+            CompressingPhase::Finalizing => "Applying",
+        }
+    }
+
+    pub fn progress_fraction(&self) -> f32 {
+        let t = self.started_at.elapsed().as_secs_f32().max(0.0);
+        match self.phase {
+            CompressingPhase::Preparing => (0.10 + 0.12 * (t / 2.0)).clamp(0.10, 0.22),
+            CompressingPhase::Summarizing => {
+                let base = 0.22 + 0.66 * (1.0 - (-t / 18.0).exp());
+                let nudge = (self.heartbeats as f32 * 0.015).min(0.08);
+                (base + nudge).clamp(0.22, 0.90)
+            }
+            CompressingPhase::Finalizing => 0.94,
+        }
+    }
+
+    pub fn send_blocked_recently(&self) -> bool {
+        self.blocked_send_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(4))
+    }
+}
+
+fn clean_compaction_status_text(raw: &str) -> String {
+    raw.trim_start_matches(|c: char| {
+        matches!(
+            c,
+            '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏'
+                | '🗜' | '✓' | '\u{fe0f}'
+        ) || c.is_whitespace()
+    })
+    .trim()
+    .to_string()
+}
+
 #[derive(Default)]
 pub struct TranscriptState {
     pub messages: Vec<ChatMessage>,
@@ -1343,6 +1422,7 @@ pub struct TranscriptState {
     pub bg_processes: Vec<BgProcessItem>,
     pub last_event_at: Option<std::time::Instant>,
     pub turn_started_at: Option<f64>,
+    pub compressing: Option<CompressingState>,
 }
 
 /// Pure priority ordering helper matching DESIGN.md.
@@ -1375,7 +1455,9 @@ impl TranscriptState {
             .iter()
             .any(|r| matches!(r.kind, ServerRequestKind::Approval(_)));
         let has_input = !self.pending_requests.is_empty();
-        let running = self.running || self.subagents.iter().any(SubagentItem::is_live);
+        let running = self.running
+            || self.compressing.is_some()
+            || self.subagents.iter().any(SubagentItem::is_live);
         compute_attention(has_approval, has_input, self.failed, running, self.unread)
     }
 
@@ -3206,6 +3288,9 @@ impl AppState {
                     tr.last_event_at = None;
                     tr.status_text = None;
                     tr.turn_started_at = None;
+                    if tr.compressing.as_ref().is_some_and(|c| !c.deferred) {
+                        tr.compressing = None;
+                    }
                     if error.is_some() {
                         tr.failed = true;
                     }
@@ -3358,11 +3443,50 @@ impl AppState {
                     }
                 }
             }
-            GatewayEvent::StatusUpdate { text, .. } => {
+            GatewayEvent::StatusUpdate { kind, text, .. } => {
                 if let Some(sid) = env.session_id {
                     let key = self.find_or_default_key(&sid);
                     let tr = self.transcripts.entry(key).or_default();
-                    tr.status_text = text;
+                    let k = kind.as_deref().unwrap_or("");
+                    let raw_t = text.as_deref().map(str::trim).unwrap_or("");
+                    if matches!(k, "compressing" | "compacting")
+                        || raw_t.contains("Compacting context")
+                    {
+                        let cleaned = clean_compaction_status_text(raw_t);
+                        let detail = (!cleaned.is_empty()).then_some(cleaned);
+                        if let Some(c) = tr.compressing.as_mut() {
+                            c.phase = CompressingPhase::Summarizing;
+                            if detail.is_some() {
+                                c.detail = detail.clone();
+                            }
+                            c.heartbeats = c.heartbeats.saturating_add(1);
+                        } else {
+                            let mut c = CompressingState::new(None);
+                            c.phase = CompressingPhase::Summarizing;
+                            c.detail = detail.clone();
+                            tr.compressing = Some(c);
+                        }
+                        tr.status_text = detail;
+                    } else if k == "compacted"
+                        || raw_t.eq_ignore_ascii_case("ready")
+                        || raw_t.contains("Context compaction complete")
+                        || raw_t.contains("Context compression complete")
+                    {
+                        if let Some(prev) = tr.compressing.take()
+                            && prev.deferred
+                        {
+                            tr.messages.push(ChatMessage::system_note(
+                                "Context compacted.".to_string(),
+                            ));
+                        }
+                        if raw_t.eq_ignore_ascii_case("ready") {
+                            tr.status_text = None;
+                        } else {
+                            tr.status_text = text;
+                        }
+                    } else {
+                        tr.status_text = text;
+                    }
                 }
             }
             GatewayEvent::ApprovalRequest { raw } | GatewayEvent::ClarifyRequest { raw } => {
@@ -3911,10 +4035,21 @@ impl AppState {
         }
     }
 
+    pub fn is_session_compacting(&self, profile: &str, session_id: &str) -> bool {
+        let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
+        self.transcripts
+            .get(&key)
+            .is_some_and(|t| t.compressing.is_some())
+    }
+
+    pub fn has_any_compacting_session(&self) -> bool {
+        self.transcripts.values().any(|t| t.compressing.is_some())
+    }
+
     pub fn has_any_running_session(&self) -> bool {
         self.transcripts
             .values()
-            .any(|tr| tr.running || tr.subagents.iter().any(SubagentItem::is_live))
+            .any(|tr| tr.running || tr.compressing.is_some() || tr.subagents.iter().any(SubagentItem::is_live))
             || self
                 .remote_session_status
                 .values()
@@ -5213,5 +5348,75 @@ mod tests {
         assert_eq!(msgs[1].role, MessageRole::Notice);
         assert_eq!(msgs[2].role, MessageRole::Assistant);
         assert!(msgs[2].streaming);
+    }
+
+    #[test]
+    fn status_update_compacting_lifecycle_tracks_progress_and_deferred_completion() {
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s-cmp");
+        st.transcripts.entry(key.clone()).or_default();
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "status.update".into(),
+            session_id: Some("s-cmp".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::StatusUpdate {
+                kind: Some("compressing".into()),
+                text: Some("⠋ compressing 84 messages (~142,300 tok)…".into()),
+                raw: serde_json::Value::Null,
+            },
+        });
+        assert!(st.is_session_compacting("default", "s-cmp"));
+        assert!(st.has_any_compacting_session());
+        assert_eq!(st.session_attention("default", "s-cmp"), AttentionLevel::Running);
+        let c = st.transcripts[&key].compressing.as_ref().unwrap();
+        assert_eq!(c.phase, CompressingPhase::Summarizing);
+        assert_eq!(
+            c.detail.as_deref(),
+            Some("compressing 84 messages (~142,300 tok)…")
+        );
+
+        // Simulate deferred completion path.
+        st.transcripts
+            .get_mut(&key)
+            .unwrap()
+            .compressing
+            .as_mut()
+            .unwrap()
+            .deferred = true;
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "status.update".into(),
+            session_id: Some("s-cmp".into()),
+            seq: Some(2),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::StatusUpdate {
+                kind: Some("compacted".into()),
+                text: Some("✓ Context compression complete".into()),
+                raw: serde_json::Value::Null,
+            },
+        });
+        assert!(!st.is_session_compacting("default", "s-cmp"));
+        assert!(!st.has_any_compacting_session());
+        assert_eq!(
+            st.transcripts[&key].messages.last().map(|m| m.text.as_str()),
+            Some("Context compacted.")
+        );
+    }
+
+    #[test]
+    fn compressing_state_progress_fraction_is_bounded() {
+        let mut c = CompressingState::new(None);
+        let p0 = c.progress_fraction();
+        assert!((0.10..=0.22).contains(&p0));
+        c.phase = CompressingPhase::Summarizing;
+        let p1 = c.progress_fraction();
+        assert!((0.22..=0.90).contains(&p1));
+        c.heartbeats = 100;
+        assert!(c.progress_fraction() <= 0.90);
+        c.phase = CompressingPhase::Finalizing;
+        assert!((c.progress_fraction() - 0.94).abs() < 0.001);
     }
 }

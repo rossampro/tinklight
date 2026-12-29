@@ -3756,27 +3756,208 @@ pub fn render_composer(
                             cx,
                         )),
                 )
-                .child(
-                    div()
-                        .id("compact-run-btn")
-                        .cursor_pointer()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
-                        .bg(to_hsla(p.surface_brand))
-                        .text_size(hermes_theme::ui_px(TYPE_META))
-                        .text_color(to_hsla(p.text_on_brand))
-                        .on_click(cx.listener(|this, _, _win, cx| {
-                            let focus = this.compact_focus_input.read(cx).text.trim().to_string();
-                            let opt = (!focus.is_empty()).then_some(focus);
-                            this.compact_focus_input.update(cx, |i, cx| i.clear(cx));
-                            this.state.context_popover_open = false;
-                            this.compress_active_session_with_focus(opt, cx);
-                        }))
-                        .child("Compact"),
-                ),
+                    .child(
+                        div()
+                            .id("compact-run-btn")
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(
+                                if view
+                                    .state
+                                    .active_transcript()
+                                    .is_some_and(|t| t.compressing.is_some())
+                                {
+                                    p.surface_keycap
+                                } else {
+                                    p.surface_brand
+                                },
+                            ))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(
+                                if view
+                                    .state
+                                    .active_transcript()
+                                    .is_some_and(|t| t.compressing.is_some())
+                                {
+                                    p.text_tertiary
+                                } else {
+                                    p.text_on_brand
+                                },
+                            ))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                let focus = this.compact_focus_input.read(cx).text.trim().to_string();
+                                let opt = (!focus.is_empty()).then_some(focus);
+                                this.compact_focus_input.update(cx, |i, cx| i.clear(cx));
+                                this.state.context_popover_open = false;
+                                this.compress_active_session_with_focus(opt, cx);
+                            }))
+                            .child(
+                                if view
+                                    .state
+                                    .active_transcript()
+                                    .is_some_and(|t| t.compressing.is_some())
+                                {
+                                    "Compacting…"
+                                } else {
+                                    "Compact"
+                                },
+                            ),
+                    ),
         );
         wrapper = wrapper.child(pop);
+    }
+
+    let compressing_snap = view
+        .state
+        .active_transcript()
+        .and_then(|t| t.compressing.as_ref())
+        .map(|c| {
+            (
+                c.phase_label(),
+                c.progress_fraction(),
+                c.elapsed_display(),
+                c.detail.clone(),
+                c.focus.clone(),
+                c.send_blocked_recently(),
+            )
+        });
+    let is_compacting = compressing_snap.is_some();
+    if let Some((phase_lbl, frac, elapsed, detail, focus, blocked_recently)) = compressing_snap {
+        wrapper = wrapper.child(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .max_w(px(780.0))
+                .min_w_0()
+                .gap(px(6.0))
+                .mb(px(8.0))
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(if blocked_recently {
+                    p.status_attention
+                } else {
+                    p.stroke_brand
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .min_w_0()
+                                .gap(px(8.0))
+                                .child(render_smooth_spinner(
+                                    "compress-card-spin",
+                                    12.0,
+                                    p.text_brand,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(to_hsla(p.text_primary))
+                                        .child("Compressing context"),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(99.0))
+                                        .bg(to_hsla(p.surface_brand_selected))
+                                        .text_size(hermes_theme::ui_px(10.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(to_hsla(p.text_brand))
+                                        .child(phase_lbl),
+                                )
+                                .when_some(focus, |d, f| {
+                                    d.child(
+                                        div()
+                                            .truncate()
+                                            .text_size(hermes_theme::ui_px(10.0))
+                                            .text_color(to_hsla(p.text_tertiary))
+                                            .child(format!("focus: {f}")),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(FONT_MONO)
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .child(elapsed),
+                        ),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(5.0))
+                        .rounded(px(99.0))
+                        .overflow_hidden()
+                        .bg(to_hsla(p.surface_keycap))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(frac))
+                                .rounded(px(99.0))
+                                .bg(to_hsla(p.surface_brand)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(0.0))
+                                .bottom(px(0.0))
+                                .w(gpui::relative(0.28))
+                                .rounded(px(99.0))
+                                .bg(to_hsla(p.text_brand))
+                                .opacity(0.45)
+                                .with_animation(
+                                    "compress-bar-sweep",
+                                    Animation::new(Duration::from_millis(1400)).repeat_synced(),
+                                    |el, d| el.left(gpui::relative(-0.28 + 1.28 * d)),
+                                ),
+                        ),
+                )
+                .when_some(detail, |d, det| {
+                    d.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(FONT_MONO)
+                            .text_size(hermes_theme::ui_px(10.0))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child(det),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(if blocked_recently {
+                            p.status_attention
+                        } else {
+                            p.text_secondary
+                        }))
+                        .child(if blocked_recently {
+                            "Still compressing — your draft is preserved and ready to send once complete."
+                        } else {
+                            "Messages are paused while compressing — draft below; sending unlocks automatically when ready."
+                        }),
+                ),
+        );
     }
 
     // Attached files / pasted images strip.
@@ -4148,7 +4329,35 @@ pub fn render_composer(
                                 })
                             }),
                     )
-                    .child(
+                    .child(if is_compacting {
+                        div()
+                            .id("composer-cta")
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded_full()
+                            .bg(to_hsla(p.surface_keycap))
+                            .border_1()
+                            .border_color(to_hsla(p.stroke_brand))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                if let Some(key) = this.state.active_key().cloned()
+                                    && let Some(tr) = this.state.transcripts.get_mut(&key)
+                                    && let Some(c) = tr.compressing.as_mut()
+                                {
+                                    c.blocked_send_at = Some(std::time::Instant::now());
+                                }
+                                cx.notify();
+                            }))
+                            .child(render_smooth_spinner(
+                                "composer-compress-spin",
+                                13.0,
+                                p.text_brand,
+                            ))
+                            .into_any_element()
+                    } else {
                         div()
                             .id("composer-cta")
                             .cursor_pointer()
@@ -4171,8 +4380,9 @@ pub fn render_composer(
                                     this.submit_text(text, cx);
                                 }
                             }))
-                            .child(if is_streaming { "■" } else { "↑" }),
-                    ),
+                            .child(if is_streaming { "■" } else { "↑" })
+                            .into_any_element()
+                    }),
             ),
     )
 }
@@ -4482,8 +4692,13 @@ pub fn render_split_pane(
     } else {
         "Working…".to_string()
     };
-    let split_show_fallback_working =
-        !split_has_streaming_tail && (is_streaming || split_remote_working || split_live_subs > 0);
+    let split_compressing = split_tr
+        .and_then(|t| t.compressing.as_ref())
+        .map(|c| (c.phase_label(), c.progress_fraction(), c.elapsed_display()));
+    let split_is_compacting = split_compressing.is_some();
+    let split_show_fallback_working = !split_has_streaming_tail
+        && !split_is_compacting
+        && (is_streaming || split_remote_working || split_live_subs > 0);
     let view_entity = cx.entity();
     let key_for_list = split_key.clone();
 
@@ -4674,6 +4889,68 @@ pub fn render_split_pane(
                     ),
             )
         })
+        .when_some(split_compressing, |d, (phase_lbl, frac, elapsed)| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_t_1()
+                    .border_color(to_hsla(p.stroke_brand))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(render_smooth_spinner(
+                                        "split-compress-spin",
+                                        11.0,
+                                        p.text_brand,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(hermes_theme::ui_px(11.0))
+                                            .text_color(to_hsla(p.text_primary))
+                                            .child(format!("Compressing ({phase_lbl}) — paused")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(hermes_theme::ui_px(10.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .child(elapsed),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(4.0))
+                            .rounded(px(99.0))
+                            .overflow_hidden()
+                            .bg(to_hsla(p.surface_keycap))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(frac))
+                                    .rounded(px(99.0))
+                                    .bg(to_hsla(p.surface_brand)),
+                            ),
+                    ),
+            )
+        })
         .child(
             div()
                 .flex()
@@ -4719,7 +4996,36 @@ pub fn render_split_pane(
                             cx,
                         )),
                 )
-                .child(
+                .child(if split_is_compacting {
+                    div()
+                        .id("split-composer-cta")
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .w(px(30.0))
+                        .h(px(30.0))
+                        .rounded_full()
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_brand))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            if let Some(key) = this.state.split_session.clone()
+                                && let Some(tr) = this.state.transcripts.get_mut(&key)
+                                && let Some(c) = tr.compressing.as_mut()
+                            {
+                                c.blocked_send_at = Some(std::time::Instant::now());
+                            }
+                            cx.notify();
+                        }))
+                        .child(render_smooth_spinner(
+                            "split-composer-compress-spin",
+                            12.0,
+                            p.text_brand,
+                        ))
+                        .into_any_element()
+                } else {
                     div()
                         .id("split-composer-cta")
                         .cursor_pointer()
@@ -4757,8 +5063,9 @@ pub fn render_split_pane(
                                 this.submit_split_text(text, cx);
                             }
                         }))
-                        .child(if is_streaming { "■" } else { "↑" }),
-                ),
+                        .child(if is_streaming { "■" } else { "↑" })
+                        .into_any_element()
+                }),
         )
 }
 

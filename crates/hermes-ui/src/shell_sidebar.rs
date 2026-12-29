@@ -657,13 +657,18 @@ pub fn render_sidebar(
                                 .child(format!("⚡{live_subs}")),
                         );
                     } else if s_level == AttentionLevel::Running {
+                        let status_lbl = if view.state.is_session_compacting(&pname, &sid) {
+                            "Compacting"
+                        } else {
+                            "Working"
+                        };
                         srow = srow.child(
                             div()
                                 .flex_shrink_0()
                                 .mr(px(4.0))
                                 .text_size(hermes_theme::ui_px(10.0))
                                 .text_color(to_hsla(p.text_brand))
-                                .child("Working"),
+                                .child(status_lbl),
                         );
                     }
                     let is_confirm_del = view

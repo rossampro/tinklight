@@ -249,6 +249,7 @@ pub struct HermesAppView {
     pub resizing_split_pane: bool,
     pub spinner_frame: usize,
     spinner_running: bool,
+    compress_ticker_running: bool,
     pending_preview_load: Option<String>,
     pending_preview_html: Option<String>,
     pending_preview_requests: Vec<hermes_gateway::InboundServerRequest>,
@@ -1032,6 +1033,7 @@ impl HermesAppView {
             resizing_split_pane: false,
             spinner_frame: 0,
             spinner_running: false,
+            compress_ticker_running: false,
             pending_preview_load: None,
             pending_preview_html: None,
             pending_preview_requests: Vec::new(),
@@ -1432,6 +1434,59 @@ impl HermesAppView {
                     tr.execution_generation = g;
                 }
             }
+            GatewayUiUpdate::CompressSettled {
+                profile,
+                session_id,
+                deferred,
+                output,
+                error,
+                revision,
+                execution_generation,
+            } => {
+                let key = SessionKey::new(
+                    self.state.connection_id.clone(),
+                    profile.clone(),
+                    session_id.clone(),
+                );
+                let is_active = self.state.active_key() == Some(&key);
+                let tr = self.state.transcripts.entry(key).or_default();
+                if let Some(r) = revision {
+                    tr.revision = r;
+                }
+                if let Some(g) = execution_generation {
+                    tr.execution_generation = g;
+                }
+                if deferred {
+                    if let Some(c) = tr.compressing.as_mut() {
+                        c.deferred = true;
+                        c.phase = crate::state::CompressingPhase::Summarizing;
+                        c.detail = Some("Waiting for background compression to finish…".to_string());
+                    } else {
+                        let mut c = crate::state::CompressingState::new(None);
+                        c.deferred = true;
+                        c.phase = crate::state::CompressingPhase::Summarizing;
+                        c.detail = Some("Waiting for background compression to finish…".to_string());
+                        tr.compressing = Some(c);
+                    }
+                    self.ensure_compress_ticker(cx);
+                } else {
+                    tr.compressing = None;
+                    tr.status_text = None;
+                    if let Some(out) = output {
+                        tr.messages.push(ChatMessage::system_note(out));
+                        let _ = self.cmd_tx.send(AppCommand::FetchContextBreakdown {
+                            profile,
+                            session_id,
+                        });
+                    }
+                    if let Some(err) = error {
+                        tr.messages.push(ChatMessage::system_note(format!("Error: {err}")));
+                    }
+                    if is_active {
+                        self.sync_transcript_list_len();
+                    }
+                }
+            }
             GatewayUiUpdate::PromptQueued {
                 profile,
                 session_id,
@@ -1557,6 +1612,9 @@ impl HermesAppView {
                     for raw_ev in events {
                         let env = hermes_protocol::GatewayEventEnvelope::from_value(raw_ev);
                         self.state.apply_gateway_event(env);
+                if self.state.has_any_compacting_session() {
+                    self.ensure_compress_ticker(cx);
+                }
                     }
                     let key =
                         SessionKey::new(self.state.connection_id.clone(), profile, session_id);
@@ -2000,6 +2058,9 @@ impl HermesAppView {
                     }
                 }
                 self.state.apply_gateway_event(env);
+                if self.state.has_any_compacting_session() {
+                    self.ensure_compress_ticker(cx);
+                }
                 if is_active_event {
                     if completed
                         && let Some(tr) = self.state.active_transcript()
@@ -2651,6 +2712,13 @@ impl HermesAppView {
         let Some(key) = self.state.split_session.clone() else {
             return;
         };
+        if let Some(tr) = self.state.transcripts.get_mut(&key)
+            && let Some(c) = tr.compressing.as_mut()
+        {
+            c.blocked_send_at = Some(Instant::now());
+            cx.notify();
+            return;
+        }
         self.split_composer_input.update(cx, |i, cx| i.clear(cx));
         let tr = self.state.transcripts.entry(key.clone()).or_default();
         tr.messages.push(ChatMessage::user(trimmed.clone()));
@@ -4847,18 +4915,59 @@ impl HermesAppView {
         self.compress_active_session_with_focus(None, cx);
     }
 
+    pub fn ensure_compress_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.compress_ticker_running || !self.state.has_any_compacting_session() {
+            return;
+        }
+        self.compress_ticker_running = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1000))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        if !view.state.has_any_compacting_session() {
+                            view.compress_ticker_running = false;
+                            cx.notify();
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub fn compress_active_session_with_focus(
         &mut self,
         focus: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if let Some(key) = self.state.active_key().cloned() {
-            let (revision, generation) = self
-                .state
-                .transcripts
-                .get(&key)
-                .map(|t| (t.revision, t.execution_generation))
-                .unwrap_or((0, 0));
+            let (already_compacting, revision, generation) = {
+                let tr = self.state.transcripts.entry(key.clone()).or_default();
+                let busy = tr.compressing.is_some();
+                if !busy {
+                    tr.compressing = Some(crate::state::CompressingState::new(focus.clone()));
+                }
+                (busy, tr.revision, tr.execution_generation)
+            };
+            if already_compacting {
+                if let Some(tr) = self.state.transcripts.get_mut(&key)
+                    && let Some(c) = tr.compressing.as_mut()
+                {
+                    c.blocked_send_at = Some(Instant::now());
+                }
+                cx.notify();
+                return;
+            }
+            self.ensure_compress_ticker(cx);
             let _ = self.cmd_tx.send(AppCommand::MutateCompress {
                 profile: key.profile,
                 session_id: key.session_id,
@@ -5276,6 +5385,22 @@ impl HermesAppView {
     pub fn submit_text(&mut self, raw: String, cx: &mut Context<Self>) {
         let trimmed = raw.trim().to_string();
         if trimmed.is_empty() && self.state.attached_files.is_empty() {
+            return;
+        }
+        // Draft-safe send lock while context compression is running.
+        if let Some(key) = self.state.active_key().cloned()
+            && self
+                .state
+                .transcripts
+                .get(&key)
+                .is_some_and(|t| t.compressing.is_some())
+        {
+            if let Some(tr) = self.state.transcripts.get_mut(&key)
+                && let Some(c) = tr.compressing.as_mut()
+            {
+                c.blocked_send_at = Some(Instant::now());
+            }
+            cx.notify();
             return;
         }
         self.composer_input.update(cx, |inp, cx| inp.clear(cx));

@@ -139,6 +139,7 @@ pub enum GatewayEvent {
         raw: Value,
     },
     StatusUpdate {
+        kind: Option<String>,
         text: Option<String>,
         raw: Value,
     },
@@ -286,6 +287,7 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
             raw: p,
         },
         "status.update" => GatewayEvent::StatusUpdate {
+            kind: opt_str(&p, "kind"),
             text: opt_str(&p, "text").or_else(|| opt_str(&p, "status")),
             raw: p,
         },

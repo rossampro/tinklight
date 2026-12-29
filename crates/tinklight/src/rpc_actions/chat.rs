@@ -1051,35 +1051,29 @@ AppCommand::CreateSession {
                     };
                     match call_session_mutate(&cl, params).await {
                         Ok(val) => {
-                            let _ = tx.send(GatewayUiUpdate::SessionSyncMeta {
+                            let (deferred, output) = format_compress_result(&val);
+                            let _ = tx.send(GatewayUiUpdate::CompressSettled {
                                 profile: profile.clone(),
                                 session_id: session_id.clone(),
+                                deferred,
+                                output: (!deferred).then_some(output),
+                                error: None,
                                 revision: val.get("revision").and_then(Value::as_u64),
                                 execution_generation: val
                                     .get("execution_generation")
                                     .and_then(Value::as_u64),
                             });
-                            let output = if val.get("status").and_then(Value::as_str) == Some("preview")
-                                && let Some(lines) = val.get("lines").and_then(Value::as_array)
-                            {
-                                lines
-                                    .iter()
-                                    .filter_map(Value::as_str)
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            } else {
-                                "Context compacted.".to_string()
-                            };
-                            let _ = tx.send(GatewayUiUpdate::SlashOutput {
-                                session_id,
-                                output,
-                            });
                         }
                         Err(e) => {
                             log_line("WARN", &format!("session.mutate compress failed: {e}"));
-                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
-                                session_id: Some(session_id),
-                                message: format!("Compact failed: {e}"),
+                            let _ = tx.send(GatewayUiUpdate::CompressSettled {
+                                profile: profile.clone(),
+                                session_id: session_id.clone(),
+                                deferred: false,
+                                output: None,
+                                error: Some(format!("Compact failed: {e}")),
+                                revision: None,
+                                execution_generation: None,
                             });
                         }
                     }
@@ -2086,9 +2080,126 @@ pub(crate) async fn fetch_sessions(
     }
 }
 
+fn format_compact_tokens(n: u64) -> String {
+    if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+pub(crate) fn format_compress_result(val: &Value) -> (bool, String) {
+    let status = val.get("status").and_then(Value::as_str);
+    if status == Some("pending") {
+        return (true, String::new());
+    }
+    if val.get("lock_held").and_then(Value::as_bool) == Some(true) {
+        let msg = val
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Context compression is already running for this session.")
+            .to_string();
+        return (false, msg);
+    }
+    if status == Some("preview")
+        && let Some(lines) = val.get("lines").and_then(Value::as_array)
+    {
+        let joined = lines
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        return (false, joined);
+    }
+    if status == Some("aborted") {
+        let msg = val
+            .get("summary")
+            .and_then(|s| s.get("message").or(Some(s)))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Context compression aborted (nothing changed).")
+            .to_string();
+        return (false, msg);
+    }
+    let before_m = val.get("before_messages").and_then(Value::as_u64);
+    let after_m = val.get("after_messages").and_then(Value::as_u64);
+    let before_t = val.get("before_tokens").and_then(Value::as_u64);
+    let after_t = val.get("after_tokens").and_then(Value::as_u64);
+    let mut parts = Vec::new();
+    if let (Some(bm), Some(am)) = (before_m, after_m) {
+        parts.push(format!("{bm} → {am} messages"));
+    }
+    if let (Some(bt), Some(at)) = (before_t, after_t) {
+        if bt > 0 && at <= bt {
+            let pct = (((bt - at) as f64 / bt as f64) * 100.0).round() as u64;
+            parts.push(format!(
+                "~{} → ~{} tok (-{pct}%)",
+                format_compact_tokens(bt),
+                format_compact_tokens(at)
+            ));
+        } else {
+            parts.push(format!(
+                "~{} → ~{} tok",
+                format_compact_tokens(bt),
+                format_compact_tokens(at)
+            ));
+        }
+    }
+    if !parts.is_empty() {
+        return (false, format!("Context compacted: {}", parts.join(" · ")));
+    }
+    let fallback = val
+        .get("summary")
+        .and_then(|s| s.get("message").or(Some(s)))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Context compacted.")
+        .to_string();
+    (false, fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_compress_result_formats_savings_pending_and_aborted() {
+        let (def, msg) = format_compress_result(&json!({
+            "status": "compressed",
+            "before_messages": 84,
+            "after_messages": 12,
+            "before_tokens": 142_300,
+            "after_tokens": 18_400,
+        }));
+        assert!(!def);
+        assert_eq!(msg, "Context compacted: 84 → 12 messages · ~142.3k → ~18.4k tok (-87%)");
+
+        let (def_p, msg_p) = format_compress_result(&json!({ "status": "pending" }));
+        assert!(def_p);
+        assert!(msg_p.is_empty());
+
+        let (def_a, msg_a) = format_compress_result(&json!({ "status": "aborted" }));
+        assert!(!def_a);
+        assert_eq!(msg_a, "Context compression aborted (nothing changed).");
+
+        let (def_l, msg_l) = format_compress_result(&json!({
+            "lock_held": true,
+            "message": "Already compacting.",
+        }));
+        assert!(!def_l);
+        assert_eq!(msg_l, "Already compacting.");
+
+        let (def_pv, msg_pv) = format_compress_result(&json!({
+            "status": "preview",
+            "lines": ["Line 1", "Line 2"],
+        }));
+        assert!(!def_pv);
+        assert_eq!(msg_pv, "Line 1\nLine 2");
+    }
 
     #[test]
     fn normalize_reasoning_effort_maps_auto_off_and_levels() {
