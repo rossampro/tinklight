@@ -122,6 +122,12 @@ pub struct SessionListRow {
     pub hidden: Option<bool>,
     #[serde(default)]
     pub profile: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub git_repo_root: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 fn parse_timestamp_secs(v: Option<&Value>) -> f64 {
@@ -239,6 +245,24 @@ pub fn merge_session_rows(
             {
                 existing.updated_at = row.updated_at;
             }
+            if existing.cwd.as_deref().unwrap_or("").trim().is_empty()
+                && !row.cwd.as_deref().unwrap_or("").trim().is_empty()
+            {
+                existing.cwd = row.cwd;
+            }
+            if existing
+                .git_repo_root
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+                && !row.git_repo_root.as_deref().unwrap_or("").trim().is_empty()
+            {
+                existing.git_repo_root = row.git_repo_root;
+            }
+            if existing.project_id.is_none() && row.project_id.is_some() {
+                existing.project_id = row.project_id;
+            }
         } else {
             out.push(row);
         }
@@ -283,6 +307,8 @@ pub struct SessionCreateParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
@@ -299,9 +325,69 @@ impl SessionCreateParams {
             model: None,
             provider: None,
             cwd: None,
+            project_id: None,
             title: None,
             hidden: None,
             follow_profile_config: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq, Eq)]
+pub struct ProjectFolderRow {
+    pub path: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq, Eq)]
+pub struct ProjectRow {
+    pub id: String,
+    #[serde(default)]
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub primary_path: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub folders: Vec<ProjectFolderRow>,
+    #[serde(default)]
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq, Eq)]
+pub struct ProjectsListResult {
+    #[serde(default)]
+    pub projects: Vec<ProjectRow>,
+    #[serde(default)]
+    pub active_id: Option<String>,
+}
+
+/// Tri-state session-to-project assignment edit (`project_membership`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectMembershipEdit {
+    Assigned(String),
+    Detached,
+    Auto,
+}
+
+impl ProjectMembershipEdit {
+    pub fn to_wire_json(&self) -> Value {
+        match self {
+            Self::Assigned(pid) => serde_json::json!({ "state": "assigned", "project_id": pid }),
+            Self::Detached => serde_json::json!({ "state": "detached" }),
+            Self::Auto => serde_json::json!({ "state": "auto" }),
         }
     }
 }
@@ -1469,5 +1555,57 @@ mod tests {
         let merged = merge_session_rows(rows, Vec::new());
         let ids: Vec<&str> = merged.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["human-1"]);
+    }
+
+    #[test]
+    fn projects_types_and_merge_preserve_membership_and_paths() {
+        let raw = serde_json::json!({
+            "projects": [{
+                "id": "p_1",
+                "slug": "alpha",
+                "name": "Alpha",
+                "primary_path": "/repo/alpha",
+                "archived": false,
+                "created_at": 1700000000,
+                "folders": [{ "path": "/repo/alpha", "label": "main", "is_primary": true }],
+                "agents": ["default"]
+            }],
+            "active_id": "p_1"
+        });
+        let parsed: ProjectsListResult = serde_json::from_value(raw).unwrap();
+        assert_eq!(parsed.active_id.as_deref(), Some("p_1"));
+        assert_eq!(parsed.projects.len(), 1);
+        assert_eq!(parsed.projects[0].folders[0].path, "/repo/alpha");
+        assert!(parsed.projects[0].folders[0].is_primary);
+
+        assert_eq!(
+            ProjectMembershipEdit::Assigned("p_1".into()).to_wire_json(),
+            serde_json::json!({ "state": "assigned", "project_id": "p_1" })
+        );
+        assert_eq!(
+            ProjectMembershipEdit::Detached.to_wire_json(),
+            serde_json::json!({ "state": "detached" })
+        );
+        assert_eq!(
+            ProjectMembershipEdit::Auto.to_wire_json(),
+            serde_json::json!({ "state": "auto" })
+        );
+
+        let live = vec![SessionListRow {
+            id: "s-det".into(),
+            project_id: Some(String::new()),
+            ..Default::default()
+        }];
+        let stored = vec![SessionListRow {
+            id: "s-det".into(),
+            cwd: Some("/repo/alpha".into()),
+            git_repo_root: Some("/repo/alpha".into()),
+            project_id: Some("p_1".into()),
+            ..Default::default()
+        }];
+        let merged = merge_session_rows(live, stored);
+        assert_eq!(merged[0].project_id.as_deref(), Some(""));
+        assert_eq!(merged[0].cwd.as_deref(), Some("/repo/alpha"));
+        assert_eq!(merged[0].git_repo_root.as_deref(), Some("/repo/alpha"));
     }
 }

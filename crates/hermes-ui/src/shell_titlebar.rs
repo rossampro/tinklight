@@ -718,6 +718,21 @@ pub fn render_tab_context_menu(
         .child(menu_divider(p.stroke_divider))
         // Work
         .child(menu_item(
+            "tctx-project",
+            "Move to project…".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.open_move_to_project_modal(prof.clone(), s.clone(), cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
             "tctx-branch",
             "Branch chat".to_string(),
             false,

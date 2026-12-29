@@ -13,7 +13,7 @@ use hermes_protocol::GatewayEndpoint;
 use hermes_ui::{AppCommand, GatewayUiUpdate};
 use tokio::sync::mpsc;
 
-pub(crate) use chat::{fetch_sessions, fetch_subagents};
+pub(crate) use chat::{fetch_projects, fetch_sessions, fetch_subagents};
 pub(crate) use pages::{fetch_groups, refresh_cron};
 
 pub(super) struct RpcCtx<'a> {

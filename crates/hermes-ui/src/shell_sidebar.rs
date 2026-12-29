@@ -338,7 +338,24 @@ pub fn render_sidebar(
                 );
             }
 
+            let pname_proj = pname.clone();
             agent_row = agent_row
+                .child(
+                    div()
+                        .id(SharedString::from(format!("agent-new-proj-{pname}")))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px(px(4.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, win, cx| {
+                            this.open_create_project_modal(pname_proj.clone(), None, win, cx);
+                        }))
+                        .child(render_icon(PortalIcon::Folder, 11.0, p.text_quaternary)),
+                )
                 .child(
                     div()
                         .id(SharedString::from(format!("agent-edit-{pname}")))
@@ -389,31 +406,425 @@ pub fn render_sidebar(
 
             let mut group = div().flex().flex_col().w_full().child(agent_row);
 
-            if !effective_collapsed && !filtered.is_empty() {
-                let clusters = group_branch_sessions(&filtered, &view.state.pinned_set);
-                let flat_rows: Vec<(hermes_protocol::SessionListRow, bool)> = clusters
-                    .into_iter()
-                    .flat_map(|(parent, kids)| {
-                        std::iter::once((parent, false))
-                            .chain(kids.into_iter().map(|k| (k, true)))
-                    })
-                    .collect();
-                for (row, is_branch) in flat_rows {
-                    let sid = row.id.clone();
-                    let sid_click = sid.clone();
-                    let sid_del = sid.clone();
-                    let sid_ctx = sid.clone();
-                    let sid_ren = sid.clone();
-                    let sid_pop = sid.clone();
-                    let sid_pin = sid.clone();
-                    let sid_menu_arch = sid.clone();
-                    let sid_menu_del = sid.clone();
-                    let is_pinned = view.state.pinned_set.contains(&sid);
-                    let p_click = pname.clone();
-                    let p_del = pname.clone();
-                    let p_ctx = pname.clone();
-                    let p_ren = pname.clone();
-                    let p_pop = pname.clone();
+            let active_projects: Vec<hermes_protocol::ProjectRow> = view
+                .state
+                .active_projects_for(&pname)
+                .into_iter()
+                .cloned()
+                .collect();
+
+            if !effective_collapsed && (!filtered.is_empty() || !active_projects.is_empty()) {
+                let mut by_project: std::collections::HashMap<
+                    String,
+                    Vec<hermes_protocol::SessionListRow>,
+                > = std::collections::HashMap::new();
+                let mut loose: Vec<hermes_protocol::SessionListRow> = Vec::new();
+                for row in filtered {
+                    if let Some(pid) =
+                        crate::state::resolve_session_project_id(&row, &active_projects)
+                    {
+                        by_project.entry(pid.to_string()).or_default().push(row);
+                    } else {
+                        loose.push(row);
+                    }
+                }
+
+                let mut sections: Vec<(
+                    Option<hermes_protocol::ProjectRow>,
+                    Vec<hermes_protocol::SessionListRow>,
+                )> = Vec::with_capacity(active_projects.len() + 1);
+                for proj in &active_projects {
+                    let rows = by_project.remove(&proj.id).unwrap_or_default();
+                    if !query.is_empty() && rows.is_empty() {
+                        continue;
+                    }
+                    sections.push((Some(proj.clone()), rows));
+                }
+                if !loose.is_empty() {
+                    sections.push((None, loose));
+                }
+
+                for (proj_opt, section_rows) in sections {
+                    let mut in_project = false;
+                    if let Some(proj) = proj_opt {
+                        in_project = true;
+                        let pid = proj.id.clone();
+                        let proj_collapsed = if query.is_empty() {
+                            view.state.is_project_collapsed(&pname, &pid)
+                        } else {
+                            false
+                        };
+                        let proj_menu_open = view
+                            .state
+                            .project_context_menu
+                            .as_ref()
+                            .is_some_and(|(mp, mid)| mp == &pname && mid == &pid);
+                        let proj_renaming = view
+                            .state
+                            .renaming_project
+                            .as_ref()
+                            .is_some_and(|(rp, rid)| rp == &pname && rid == &pid);
+                        let proj_confirm_del = view
+                            .state
+                            .confirm_delete_project
+                            .as_ref()
+                            .is_some_and(|(dp, did)| dp == &pname && did == &pid);
+
+                        let p_tog = pname.clone();
+                        let pid_tog = pid.clone();
+                        let p_ctx = pname.clone();
+                        let pid_ctx = pid.clone();
+                        let p_new = pname.clone();
+                        let pid_new = pid.clone();
+                        let cwd_new = proj
+                            .primary_path
+                            .clone()
+                            .or_else(|| proj.folders.first().map(|f| f.path.clone()));
+                        let p_menu_new = pname.clone();
+                        let pid_menu_new = pid.clone();
+                        let cwd_menu_new = cwd_new.clone();
+                        let p_ren = pname.clone();
+                        let pid_ren = pid.clone();
+                        let name_ren = proj.name.clone();
+                        let p_fld = pname.clone();
+                        let pid_fld = pid.clone();
+                        let p_del = pname.clone();
+                        let pid_del = pid.clone();
+                        let p_del_ask = pname.clone();
+                        let pid_del_ask = pid.clone();
+                        let p_menu_btn = pname.clone();
+                        let pid_menu_btn = pid.clone();
+
+                        let row_count = section_rows.len();
+                        let mut prow = div()
+                            .id(SharedString::from(format!("proj-hdr-{pname}-{pid}")))
+                            .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(4.0))
+                            .pl(px(14.0))
+                            .pr(px(8.0))
+                            .py(px(4.0))
+                            .mt(px(3.0))
+                            .rounded(px(6.0))
+                            .hover(move |s| s.bg(hover))
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let cur = (p_ctx.clone(), pid_ctx.clone());
+                                if this.state.project_context_menu.as_ref() == Some(&cur) {
+                                    this.state.project_context_menu = None;
+                                } else {
+                                    this.state.project_context_menu = Some(cur);
+                                }
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.toggle_project_collapsed(&p_tog, &pid_tog);
+                                cx.notify();
+                            }))
+                            .child(render_icon(
+                                if proj_collapsed {
+                                    PortalIcon::ChevronRight
+                                } else {
+                                    PortalIcon::ChevronDown
+                                },
+                                10.0,
+                                p.text_quaternary,
+                            ))
+                            .child(render_icon(PortalIcon::Folder, 12.0, p.text_brand));
+
+                        if proj_renaming {
+                            prow = prow.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(4.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.stage))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_brand))
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(view.project_name_input.clone()),
+                            );
+                        } else {
+                            prow = prow
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .child(proj.name.clone()),
+                                )
+                                .when(row_count > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(hermes_theme::ui_px(10.0))
+                                            .text_color(to_hsla(p.text_quaternary))
+                                            .child(row_count.to_string()),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("proj-new-{pname}-{pid}")))
+                                        .cursor_pointer()
+                                        .flex_shrink_0()
+                                        .px(px(4.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .text_size(hermes_theme::ui_px(12.0))
+                                        .text_color(to_hsla(p.text_quaternary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.create_session_in_project(
+                                                &p_new,
+                                                &pid_new,
+                                                cwd_new.clone(),
+                                                cx,
+                                            );
+                                        }))
+                                        .child("+"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("proj-more-{pname}-{pid}")))
+                                        .cursor_pointer()
+                                        .flex_shrink_0()
+                                        .px(px(4.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
+                                        .text_color(to_hsla(p.text_quaternary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let cur = (p_menu_btn.clone(), pid_menu_btn.clone());
+                                            if this.state.project_context_menu.as_ref() == Some(&cur)
+                                            {
+                                                this.state.project_context_menu = None;
+                                            } else {
+                                                this.state.project_context_menu = Some(cur);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child("⋯"),
+                                );
+                        }
+
+                        group = group.child(prow);
+
+                        if proj_menu_open {
+                            group = group.child(
+                                div()
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .ml(px(22.0))
+                                    .mr(px(8.0))
+                                    .mb(px(3.0))
+                                    .px(px(6.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .bg(to_hsla(p.floating))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_floating))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("pctx-new-{pname}-{pid}")))
+                                            .cursor_pointer()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .text_size(hermes_theme::ui_px(11.0))
+                                            .text_color(to_hsla(p.text_primary))
+                                            .hover(move |s| s.bg(hover))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.create_session_in_project(
+                                                    &p_menu_new,
+                                                    &pid_menu_new,
+                                                    cwd_menu_new.clone(),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("New chat"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("pctx-ren-{pname}-{pid}")))
+                                            .cursor_pointer()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .text_size(hermes_theme::ui_px(11.0))
+                                            .text_color(to_hsla(p.text_secondary))
+                                            .hover(move |s| s.bg(hover))
+                                            .on_click(cx.listener(move |this, _, win, cx| {
+                                                this.begin_rename_project(
+                                                    p_ren.clone(),
+                                                    pid_ren.clone(),
+                                                    name_ren.clone(),
+                                                    win,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("Rename"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("pctx-fld-{pname}-{pid}")))
+                                            .cursor_pointer()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .text_size(hermes_theme::ui_px(11.0))
+                                            .text_color(to_hsla(p.text_secondary))
+                                            .hover(move |s| s.bg(hover))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.prompt_add_project_folder(
+                                                    p_fld.clone(),
+                                                    pid_fld.clone(),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("Add folder"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("pctx-del-{pname}-{pid}")))
+                                            .cursor_pointer()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .text_size(hermes_theme::ui_px(11.0))
+                                            .text_color(to_hsla(p.text_danger))
+                                            .hover(move |s| s.bg(hover))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if proj_confirm_del {
+                                                    this.delete_project(&p_del, &pid_del, cx);
+                                                } else {
+                                                    this.state.confirm_delete_project = Some((
+                                                        p_del_ask.clone(),
+                                                        pid_del_ask.clone(),
+                                                    ));
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(if proj_confirm_del {
+                                                "Confirm delete?"
+                                            } else {
+                                                "Delete"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("pctx-x-{pname}-{pid}")))
+                                            .cursor_pointer()
+                                            .px(px(4.0))
+                                            .py(px(2.0))
+                                            .text_size(hermes_theme::ui_px(11.0))
+                                            .text_color(to_hsla(p.text_quaternary))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.state.project_context_menu = None;
+                                                this.state.confirm_delete_project = None;
+                                                cx.notify();
+                                            }))
+                                            .child("×"),
+                                    ),
+                            );
+                        }
+
+                        if proj_collapsed {
+                            continue;
+                        }
+                        if section_rows.is_empty() {
+                            let p_empty = pname.clone();
+                            let pid_empty = pid.clone();
+                            let cwd_empty = proj
+                                .primary_path
+                                .clone()
+                                .or_else(|| proj.folders.first().map(|f| f.path.clone()));
+                            group = group.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .pl(px(30.0))
+                                    .pr(px(8.0))
+                                    .py(px(3.0))
+                                    .text_size(hermes_theme::ui_px(11.0))
+                                    .text_color(to_hsla(p.text_quaternary))
+                                    .child("No chats yet")
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "proj-empty-new-{pname}-{pid}"
+                                            )))
+                                            .cursor_pointer()
+                                            .text_color(to_hsla(p.text_brand))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.create_session_in_project(
+                                                    &p_empty,
+                                                    &pid_empty,
+                                                    cwd_empty.clone(),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("+ New chat"),
+                                    ),
+                            );
+                            continue;
+                        }
+                    }
+
+                    let clusters = group_branch_sessions(&section_rows, &view.state.pinned_set);
+                    let flat_rows: Vec<(hermes_protocol::SessionListRow, bool)> = clusters
+                        .into_iter()
+                        .flat_map(|(parent, kids)| {
+                            std::iter::once((parent, false))
+                                .chain(kids.into_iter().map(|k| (k, true)))
+                        })
+                        .collect();
+                    let _ = in_project;
+                    for (row, is_branch) in flat_rows {
+                        let sid = row.id.clone();
+                        let sid_click = sid.clone();
+                        let sid_del = sid.clone();
+                        let sid_ctx = sid.clone();
+                        let sid_ren = sid.clone();
+                        let sid_pop = sid.clone();
+                        let sid_pin = sid.clone();
+                        let sid_proj = sid.clone();
+                        let sid_menu_arch = sid.clone();
+                        let sid_menu_del = sid.clone();
+                        let is_pinned = view.state.pinned_set.contains(&sid);
+                        let p_click = pname.clone();
+                        let p_del = pname.clone();
+                        let p_ctx = pname.clone();
+                        let p_ren = pname.clone();
+                        let p_pop = pname.clone();
+                        let p_proj = pname.clone();
                     let p_menu_arch = pname.clone();
                     let p_menu_del = pname.clone();
                     let is_active = active_sid.as_deref() == Some(sid.as_str());
@@ -814,6 +1225,25 @@ pub fn render_sidebar(
                                 )
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!("ctx-proj-{pname}-{sid}")))
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .text_size(hermes_theme::ui_px(11.0))
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.open_move_to_project_modal(
+                                                p_proj.clone(),
+                                                sid_proj.clone(),
+                                                cx,
+                                            );
+                                        }))
+                                        .child("Project…"),
+                                )
+                                .child(
+                                    div()
                                         .id(SharedString::from(format!("ctx-pin-{pname}-{sid}")))
                                         .cursor_pointer()
                                         .px(px(6.0))
@@ -880,6 +1310,7 @@ pub fn render_sidebar(
                                         .child("×"),
                                 ),
                         );
+                    }
                     }
                 }
             }
@@ -1456,6 +1887,477 @@ pub fn render_sidebar(
                 }),
         )
         .child(hidden_footer)
+}
+
+pub fn render_move_to_project_modal(
+    view: &HermesAppView,
+    cx: &mut Context<HermesAppView>,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let (profile, session_id) = view.state.move_to_project_session.clone()?;
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+
+    let row_opt = view
+        .state
+        .sessions_by_profile
+        .get(&profile)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|r| r.id == session_id || r.effective_id() == session_id)
+        })
+        .cloned();
+    let session_title = row_opt
+        .as_ref()
+        .map(|r| r.display_title().to_string())
+        .unwrap_or_else(|| "Chat".to_string());
+    let explicit_pid = row_opt.as_ref().and_then(|r| r.project_id.clone());
+
+    let active_projects: Vec<hermes_protocol::ProjectRow> = view
+        .state
+        .active_projects_for(&profile)
+        .into_iter()
+        .cloned()
+        .collect();
+    let resolved_pid = row_opt
+        .as_ref()
+        .and_then(|r| crate::state::resolve_session_project_id(r, &active_projects))
+        .map(ToString::to_string);
+
+    let mut list = div().flex().flex_col().gap(px(4.0)).w_full().max_h(px(260.0));
+    if active_projects.is_empty() {
+        list = list.child(
+            div()
+                .px(px(8.0))
+                .py(px(8.0))
+                .text_size(hermes_theme::ui_px(TYPE_META))
+                .text_color(to_hsla(p.text_quaternary))
+                .child("No projects yet for this agent."),
+        );
+    } else {
+        for proj in &active_projects {
+            let pid = proj.id.clone();
+            let is_current = resolved_pid.as_deref() == Some(pid.as_str());
+            let p_assign = profile.clone();
+            let sid_assign = session_id.clone();
+            let pid_assign = pid.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("mtp-opt-{pid}")))
+                    .cursor_pointer()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(if is_current {
+                        p.surface_brand_selected
+                    } else {
+                        p.stage
+                    }))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.assign_session_project(
+                            &p_assign,
+                            &sid_assign,
+                            hermes_protocol::ProjectMembershipEdit::Assigned(pid_assign.clone()),
+                            cx,
+                        );
+                    }))
+                    .child(render_icon(
+                        PortalIcon::Folder,
+                        12.0,
+                        if is_current {
+                            p.text_brand
+                        } else {
+                            p.text_tertiary
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .font_weight(if is_current {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(to_hsla(p.text_primary))
+                            .child(proj.name.clone()),
+                    )
+                    .when(is_current, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .child("✓"),
+                        )
+                    }),
+            );
+        }
+    }
+
+    let show_detach =
+        resolved_pid.is_some() || explicit_pid.as_deref().is_some_and(|s| !s.is_empty());
+    let show_auto = explicit_pid.is_some();
+
+    let p_det = profile.clone();
+    let sid_det = session_id.clone();
+    let p_auto = profile.clone();
+    let sid_auto = session_id.clone();
+    let p_new = profile;
+    let sid_new = session_id;
+
+    let modal = div()
+        .id("move-project-card")
+        .mt(px(72.0))
+        .w(px(360.0))
+        .p(px(16.0))
+        .rounded(px(10.0))
+        .bg(to_hsla(p.floating))
+        .border_1()
+        .border_color(to_hsla(p.stroke_floating))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_primary))
+                        .child("Move to project"),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child(session_title),
+                ),
+        )
+        .child(list)
+        .when(show_detach || show_auto, |d| {
+            d.child(
+                div()
+                    .pt(px(6.0))
+                    .border_t_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .when(show_detach, |d| {
+                        d.child(
+                            div()
+                                .id("mtp-detach")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_secondary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.assign_session_project(
+                                        &p_det,
+                                        &sid_det,
+                                        hermes_protocol::ProjectMembershipEdit::Detached,
+                                        cx,
+                                    );
+                                }))
+                                .child("Remove from project"),
+                        )
+                    })
+                    .when(show_auto, |d| {
+                        d.child(
+                            div()
+                                .id("mtp-auto")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.assign_session_project(
+                                        &p_auto,
+                                        &sid_auto,
+                                        hermes_protocol::ProjectMembershipEdit::Auto,
+                                        cx,
+                                    );
+                                }))
+                                .child("Auto (by folder)"),
+                        )
+                    }),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .pt(px(6.0))
+                .border_t_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .child(
+                    div()
+                        .id("mtp-new-proj")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_brand_selected))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_brand))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_brand))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, win, cx| {
+                            this.open_create_project_modal(
+                                p_new.clone(),
+                                Some(sid_new.clone()),
+                                win,
+                                cx,
+                            );
+                        }))
+                        .child("+ New project…"),
+                )
+                .child(
+                    div()
+                        .id("mtp-cancel")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.move_to_project_session = None;
+                            cx.notify();
+                        }))
+                        .child("Close"),
+                ),
+        );
+
+    Some(
+        div()
+            .id("move-project-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.35))
+            .flex()
+            .flex_col()
+            .items_center()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.state.move_to_project_session = None;
+                    cx.notify();
+                }),
+            )
+            .child(modal),
+    )
+}
+
+pub fn render_create_project_modal(
+    view: &HermesAppView,
+    _window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let state = view.state.create_project_modal.as_ref()?;
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let title = if state.assign_session.is_some() {
+        "New project & move chat"
+    } else {
+        "New project"
+    };
+    let folder_lbl = state
+        .folder_path
+        .clone()
+        .unwrap_or_else(|| "No folder attached".to_string());
+    let has_folder = state.folder_path.is_some();
+
+    let modal = div()
+        .id("create-project-card")
+        .mt(px(72.0))
+        .w(px(380.0))
+        .p(px(16.0))
+        .rounded(px(10.0))
+        .bg(to_hsla(p.floating))
+        .border_1()
+        .border_color(to_hsla(p.stroke_floating))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .text_size(hermes_theme::ui_px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(to_hsla(p.text_primary))
+                .child(title),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.stage))
+                .border_1()
+                .border_color(to_hsla(p.stroke_control))
+                .child(view.project_name_input.clone()),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(if has_folder {
+                            p.text_secondary
+                        } else {
+                            p.text_quaternary
+                        }))
+                        .child(folder_lbl),
+                )
+                .when(has_folder, |d| {
+                    d.child(
+                        div()
+                            .id("cp-folder-clear")
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .px(px(5.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .text_size(hermes_theme::ui_px(11.0))
+                            .text_color(to_hsla(p.text_quaternary))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(m) = this.state.create_project_modal.as_mut() {
+                                    m.folder_path = None;
+                                }
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    )
+                })
+                .child(
+                    div()
+                        .id("cp-folder-pick")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pick_create_project_folder(cx);
+                        }))
+                        .child("Choose folder…"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .id("cp-cancel")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_create_project(cx);
+                        }))
+                        .child("Cancel"),
+                )
+                .child(
+                    div()
+                        .id("cp-save")
+                        .cursor_pointer()
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_brand_selected))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_brand))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_brand))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.commit_create_project(cx);
+                        }))
+                        .child("Create"),
+                ),
+        );
+
+    Some(
+        div()
+            .id("create-project-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.35))
+            .flex()
+            .flex_col()
+            .items_center()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.cancel_create_project(cx);
+                }),
+            )
+            .child(modal),
+    )
 }
 
 #[cfg(test)]

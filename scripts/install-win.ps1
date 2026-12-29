@@ -23,11 +23,13 @@ if (Test-Path $ZipExe) {
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Tinklight"
 $DstExe = Join-Path $InstallDir "tinklight.exe"
 
+$WasRunning = $false
 $Running = @(Get-Process -Name "tinklight" -ErrorAction SilentlyContinue | Where-Object {
     $_.Path -and [string]::Equals($_.Path, $DstExe, [System.StringComparison]::OrdinalIgnoreCase)
 })
 if ($Running.Count -gt 0) {
     if ($Force) {
+        $WasRunning = $true
         $Running | Stop-Process -Force
         foreach ($Proc in $Running) {
             try {
@@ -56,3 +58,8 @@ $Shortcut.Save()
 
 Write-Host "Installed $DstExe"
 Write-Host "Created Start Menu shortcut $ShortcutPath"
+
+if ($WasRunning) {
+    Start-Process -FilePath $DstExe -WorkingDirectory $InstallDir
+    Write-Host "Relaunched $DstExe"
+}

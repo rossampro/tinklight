@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -12,7 +12,8 @@ use hermes_host::{FsEntry, GitReviewSnapshot};
 use hermes_protocol::{
     CommandsCatalogResult, DesktopSlashSuggestion, GatewayEvent, GatewayEventEnvelope,
     GroupRoom, GroupRoomEvent, GroupsCapabilitiesResult, ModelOptionProvider, ModelOptionsResult,
-    ProfileRow, ProfilesDescribeResult, ServerRequestKind, SessionCreateResult, SessionListRow,
+    ProfileRow, ProfilesDescribeResult, ProjectMembershipEdit, ProjectRow, ServerRequestKind,
+    SessionCreateResult, SessionListRow,
     SessionResumeResult, SubagentListResult, TranscriptMessage, filter_desktop_catalog_suggestions,
     offline_slash_suggestions,
 };
@@ -1608,6 +1609,82 @@ pub struct TabContextMenuState {
     pub confirm_delete: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct CreateProjectModalState {
+    pub profile: String,
+    pub assign_session: Option<String>,
+    pub folder_path: Option<String>,
+}
+
+fn normalize_match_path(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    while s.len() > 1 && s.ends_with('/') {
+        s.pop();
+    }
+    if cfg!(windows) {
+        s.to_ascii_lowercase()
+    } else {
+        s
+    }
+}
+
+/// Resolve which active project owns a session row, mirroring Hermes `project_tree.py`:
+/// 1. Explicit `""` means detached (never infer from folder).
+/// 2. Explicit active `project_id` wins.
+/// 3. Otherwise fall back to longest normalized path prefix match against active project folders.
+pub fn resolve_session_project_id<'a>(
+    row: &SessionListRow,
+    projects: &'a [ProjectRow],
+) -> Option<&'a str> {
+    if let Some(pid) = row.project_id.as_deref() {
+        if pid.is_empty() {
+            return None;
+        }
+        if let Some(p) = projects.iter().find(|p| !p.archived && p.id == pid) {
+            return Some(p.id.as_str());
+        }
+    }
+
+    let candidates: Vec<String> = [row.cwd.as_deref(), row.git_repo_root.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .map(normalize_match_path)
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<(usize, &str)> = None;
+    for proj in projects.iter().filter(|p| !p.archived) {
+        let paths = proj
+            .folders
+            .iter()
+            .map(|f| f.path.as_str())
+            .chain(proj.primary_path.as_deref());
+        for raw_folder in paths {
+            if raw_folder.trim().is_empty() {
+                continue;
+            }
+            let folder = normalize_match_path(raw_folder);
+            let folder_prefix = if folder == "/" {
+                "/".to_string()
+            } else {
+                format!("{folder}/")
+            };
+            for cand in &candidates {
+                if cand == &folder || cand.starts_with(&folder_prefix) {
+                    let len = folder.len();
+                    if best.is_none_or(|(best_len, _)| len > best_len) {
+                        best = Some((len, proj.id.as_str()));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, pid)| pid)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTab {
     pub key: SessionKey,
@@ -1730,6 +1807,14 @@ pub struct AppState {
     pub renaming_session: Option<(String, String)>,
     pub tab_context_menu: Option<TabContextMenuState>,
     pub renaming_from_tab: bool,
+    pub projects_by_profile: BTreeMap<String, Vec<ProjectRow>>,
+    pub active_project_by_profile: BTreeMap<String, String>,
+    pub collapsed_projects: HashSet<String>,
+    pub project_context_menu: Option<(String, String)>,
+    pub renaming_project: Option<(String, String)>,
+    pub confirm_delete_project: Option<(String, String)>,
+    pub move_to_project_session: Option<(String, String)>,
+    pub create_project_modal: Option<CreateProjectModalState>,
     pub copied_feedback: Option<String>,
     pub find_query: String,
     pub find_matches: Vec<usize>,
@@ -2014,6 +2099,14 @@ impl AppState {
             renaming_session: None,
             tab_context_menu: None,
             renaming_from_tab: false,
+            projects_by_profile: BTreeMap::new(),
+            active_project_by_profile: BTreeMap::new(),
+            collapsed_projects: HashSet::new(),
+            project_context_menu: None,
+            renaming_project: None,
+            confirm_delete_project: None,
+            move_to_project_session: None,
+            create_project_modal: None,
             copied_feedback: None,
             find_query: String::new(),
             find_matches: Vec::new(),
@@ -3045,6 +3138,59 @@ impl AppState {
 
     pub fn apply_catalog(&mut self, catalog: CommandsCatalogResult) {
         self.slash_suggestions = filter_desktop_catalog_suggestions(&catalog);
+    }
+
+    pub fn active_projects_for(&self, profile: &str) -> Vec<&ProjectRow> {
+        self.projects_by_profile
+            .get(profile)
+            .map(|list| list.iter().filter(|p| !p.archived).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn is_project_collapsed(&self, profile: &str, project_id: &str) -> bool {
+        self.collapsed_projects
+            .contains(&format!("{profile}:{project_id}"))
+    }
+
+    pub fn toggle_project_collapsed(&mut self, profile: &str, project_id: &str) {
+        let key = format!("{profile}:{project_id}");
+        if !self.collapsed_projects.remove(&key) {
+            self.collapsed_projects.insert(key);
+        }
+    }
+
+    pub fn apply_projects(
+        &mut self,
+        profile: String,
+        projects: Vec<ProjectRow>,
+        active_id: Option<String>,
+    ) {
+        self.projects_by_profile.insert(profile.clone(), projects);
+        if let Some(aid) = active_id.filter(|s| !s.trim().is_empty()) {
+            self.active_project_by_profile.insert(profile, aid);
+        } else {
+            self.active_project_by_profile.remove(&profile);
+        }
+    }
+
+    pub fn apply_local_session_project(
+        &mut self,
+        profile: &str,
+        session_id: &str,
+        membership: &ProjectMembershipEdit,
+    ) {
+        let new_val = match membership {
+            ProjectMembershipEdit::Assigned(pid) => Some(pid.clone()),
+            ProjectMembershipEdit::Detached => Some(String::new()),
+            ProjectMembershipEdit::Auto => None,
+        };
+        if let Some(rows) = self.sessions_by_profile.get_mut(profile) {
+            for row in rows.iter_mut() {
+                if row.id == session_id || row.effective_id() == session_id {
+                    row.project_id = new_val.clone();
+                }
+            }
+        }
     }
 
     pub fn apply_gateway_event(&mut self, env: GatewayEventEnvelope) {
@@ -5652,5 +5798,97 @@ mod tests {
             Some("120 in / 30 out")
         );
         assert_eq!(st2.transcripts[&key].total_tokens, Some((120, 30)));
+    }
+
+    #[test]
+    fn resolve_session_project_id_handles_explicit_detached_and_folder_inference() {
+        let projects = vec![
+            ProjectRow {
+                id: "p_root".into(),
+                name: "Root".into(),
+                primary_path: Some("C:\\work".into()),
+                ..Default::default()
+            },
+            ProjectRow {
+                id: "p_app".into(),
+                name: "App".into(),
+                folders: vec![hermes_protocol::ProjectFolderRow {
+                    path: "C:\\work\\tinklight".into(),
+                    label: None,
+                    is_primary: true,
+                }],
+                ..Default::default()
+            },
+            ProjectRow {
+                id: "p_arch".into(),
+                name: "Archived".into(),
+                archived: true,
+                primary_path: Some("C:\\work\\old".into()),
+                ..Default::default()
+            },
+        ];
+
+        // Explicit assigned wins even when folder points elsewhere.
+        let assigned = SessionListRow {
+            id: "s1".into(),
+            project_id: Some("p_root".into()),
+            cwd: Some("C:\\work\\tinklight\\crates".into()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_session_project_id(&assigned, &projects), Some("p_root"));
+
+        // Explicit detached "" never falls back to folder inference.
+        let detached = SessionListRow {
+            id: "s2".into(),
+            project_id: Some(String::new()),
+            cwd: Some("C:\\work\\tinklight\\crates".into()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_session_project_id(&detached, &projects), None);
+
+        // Auto-inference chooses the longest normalized prefix match.
+        let inferred = SessionListRow {
+            id: "s3".into(),
+            cwd: Some("C:/work/tinklight/crates/hermes-ui".into()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_session_project_id(&inferred, &projects), Some("p_app"));
+
+        // Archived explicit project falls back to folder match (p_root) instead of p_arch.
+        let archived = SessionListRow {
+            id: "s4".into(),
+            project_id: Some("p_arch".into()),
+            cwd: Some("C:\\work\\old".into()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_session_project_id(&archived, &projects), Some("p_root"));
+    }
+
+    #[test]
+    fn apply_local_session_project_updates_row_membership_optimistically() {
+        let mut st = AppState::default();
+        st.sessions_by_profile.insert(
+            "default".into(),
+            vec![SessionListRow {
+                id: "s-1".into(),
+                ..Default::default()
+            }],
+        );
+        st.apply_local_session_project(
+            "default",
+            "s-1",
+            &ProjectMembershipEdit::Assigned("p_1".into()),
+        );
+        assert_eq!(
+            st.sessions_by_profile["default"][0].project_id.as_deref(),
+            Some("p_1")
+        );
+        st.apply_local_session_project("default", "s-1", &ProjectMembershipEdit::Detached);
+        assert_eq!(
+            st.sessions_by_profile["default"][0].project_id.as_deref(),
+            Some("")
+        );
+        st.apply_local_session_project("default", "s-1", &ProjectMembershipEdit::Auto);
+        assert_eq!(st.sessions_by_profile["default"][0].project_id, None);
     }
 }

@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::rpc_actions::{
-    dispatch_rpc_command, fetch_groups, fetch_sessions, fetch_subagents, refresh_cron,
+    dispatch_rpc_command, fetch_groups, fetch_projects, fetch_sessions, fetch_subagents,
+    refresh_cron,
 };
 
 pub(crate) async fn connect_canonical(
@@ -639,6 +640,7 @@ async fn hydrate_initial(
         let tx = ui_tx.clone();
         joins.spawn(async move {
             fetch_sessions(&cl, &pname, &tx).await;
+            fetch_projects(&cl, &pname, &tx).await;
         });
     }
     while joins.join_next().await.is_some() {}

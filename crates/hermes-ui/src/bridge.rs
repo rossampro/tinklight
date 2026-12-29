@@ -3,8 +3,8 @@ use hermes_gateway::{ConnectionState as WsState, InboundServerRequest, SavedConn
 use hermes_protocol::{
     CommandsCatalogResult, GatewayEventEnvelope, GroupRoom, GroupRoomEvent,
     GroupsCapabilitiesResult, GroupsStateResult, ModelOptionsResult, ProfileRow,
-    ProfilesDescribeResult, SessionCreateResult, SessionListRow, SessionResumeResult,
-    SubagentListResult,
+    ProfilesDescribeResult, ProjectMembershipEdit, ProjectRow, SessionCreateResult,
+    SessionListRow, SessionResumeResult, SubagentListResult,
 };
 use serde_json::Value;
 
@@ -45,6 +45,37 @@ pub enum AppCommand {
         initial_prompt: Option<String>,
         attachments: Vec<PendingAttachment>,
         reply_to: Option<Value>,
+        project_id: Option<String>,
+        cwd: Option<String>,
+    },
+    RefreshProjects {
+        profile: String,
+    },
+    CreateProject {
+        profile: String,
+        name: String,
+        primary_path: Option<String>,
+        assign_session: Option<String>,
+    },
+    RenameProject {
+        profile: String,
+        project_id: String,
+        name: String,
+    },
+    DeleteProject {
+        profile: String,
+        project_id: String,
+    },
+    AddProjectFolder {
+        profile: String,
+        project_id: String,
+        path: String,
+    },
+    SetSessionProject {
+        profile: String,
+        session_id: String,
+        membership: ProjectMembershipEdit,
+        revision: u64,
     },
     ResumeSession {
         profile: String,
@@ -1248,5 +1279,10 @@ pub enum GatewayUiUpdate {
     FocusSession {
         profile: String,
         session_id: String,
+    },
+    Projects {
+        profile: String,
+        projects: Vec<ProjectRow>,
+        active_id: Option<String>,
     },
 }

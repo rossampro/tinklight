@@ -165,6 +165,9 @@ pub enum GatewayEvent {
     PreviewClose {
         url: Option<String>,
     },
+    ProjectsChanged {
+        raw: Value,
+    },
     ApprovalRequest {
         raw: Value,
     },
@@ -322,6 +325,7 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
         "preview.close" => GatewayEvent::PreviewClose {
             url: opt_str(&p, "url"),
         },
+        "projects.changed" => GatewayEvent::ProjectsChanged { raw: p },
         "approval.request" => GatewayEvent::ApprovalRequest { raw: p },
         "approval.settled" => GatewayEvent::ApprovalSettled {
             prompt_id: opt_str(&p, "prompt_id")

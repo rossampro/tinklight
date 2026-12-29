@@ -5,7 +5,8 @@ use hermes_protocol::{
     CommandDispatchResult, MessageReactParams, ProcessListParams, PromptAttachmentRef,
     PromptCancelParams, PromptHistoryAddParams, PromptReplaceQueuedParams,
     PromptResolveUnknownParams, PromptResumeQueueParams, PromptSteerQueuedParams,
-    PromptSubmitParams, RollbackSessionDiffParams, SessionContextBreakdownParams,
+    PromptSubmitParams, ProjectMembershipEdit, ProjectsListResult, RollbackSessionDiffParams,
+    SessionContextBreakdownParams,
     SessionControlParams, SessionCreateParams,
     SessionCreateResult, SessionEventsSinceParams, SessionInterruptParams, SessionListParams,
     SessionListResult, SessionMutateParams, SessionResumeParams, SessionResumeResult,
@@ -32,17 +33,205 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     fetch_sessions(&cl, &profile, &tx).await;
                 });
             }
-AppCommand::CreateSession {
+            AppCommand::RefreshProjects { profile } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_projects(&cl, &profile, &tx).await;
+                });
+            }
+            AppCommand::CreateProject {
+                profile,
+                name,
+                primary_path,
+                assign_session,
+            } => {
+                let cl = client.clone();
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let mut body = json!({
+                        "profile": profile,
+                        "name": name,
+                        "agents": [profile],
+                    });
+                    if let Some(p) = primary_path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && let Some(obj) = body.as_object_mut()
+                    {
+                        obj.insert("primary_path".to_string(), json!(p));
+                        obj.insert("folders".to_string(), json!([p]));
+                    }
+                    match cl.call_raw("projects.create", body, 15_000).await {
+                        Ok(val) => {
+                            let created_id = val
+                                .get("project")
+                                .and_then(|p| p.get("id"))
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                            if let (Some(sid), Some(pid)) = (assign_session, created_id) {
+                                apply_session_project_membership(
+                                    &cl,
+                                    &http,
+                                    &ep_slot,
+                                    profile,
+                                    sid,
+                                    ProjectMembershipEdit::Assigned(pid),
+                                    0,
+                                    &tx,
+                                )
+                                .await;
+                            } else {
+                                fetch_projects(&cl, &profile, &tx).await;
+                            }
+                        }
+                        Err(e) => {
+                            log_line(
+                                "WARN",
+                                &format!("projects.create failed profile={profile}: {e}"),
+                            );
+                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                session_id: None,
+                                message: format!("Could not create project: {e}"),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::RenameProject {
+                profile,
+                project_id,
+                name,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = cl
+                        .call_raw(
+                            "projects.update",
+                            json!({ "profile": profile, "id": project_id, "name": name }),
+                            15_000,
+                        )
+                        .await
+                    {
+                        log_line(
+                            "WARN",
+                            &format!("projects.update failed profile={profile} id={project_id}: {e}"),
+                        );
+                        let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                            session_id: None,
+                            message: format!("Could not rename project: {e}"),
+                        });
+                    }
+                    fetch_projects(&cl, &profile, &tx).await;
+                });
+            }
+            AppCommand::DeleteProject {
+                profile,
+                project_id,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = cl
+                        .call_raw(
+                            "projects.delete",
+                            json!({ "profile": profile, "id": project_id }),
+                            15_000,
+                        )
+                        .await
+                    {
+                        log_line(
+                            "WARN",
+                            &format!("projects.delete failed profile={profile} id={project_id}: {e}"),
+                        );
+                        let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                            session_id: None,
+                            message: format!("Could not delete project: {e}"),
+                        });
+                    }
+                    fetch_projects(&cl, &profile, &tx).await;
+                    fetch_sessions(&cl, &profile, &tx).await;
+                });
+            }
+            AppCommand::AddProjectFolder {
+                profile,
+                project_id,
+                path,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = cl
+                        .call_raw(
+                            "projects.add_folder",
+                            json!({
+                                "profile": profile,
+                                "id": project_id,
+                                "path": path,
+                                "is_primary": false,
+                            }),
+                            15_000,
+                        )
+                        .await
+                    {
+                        log_line(
+                            "WARN",
+                            &format!(
+                                "projects.add_folder failed profile={profile} id={project_id}: {e}"
+                            ),
+                        );
+                        let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                            session_id: None,
+                            message: format!("Could not add project folder: {e}"),
+                        });
+                    }
+                    fetch_projects(&cl, &profile, &tx).await;
+                    fetch_sessions(&cl, &profile, &tx).await;
+                });
+            }
+            AppCommand::SetSessionProject {
+                profile,
+                session_id,
+                membership,
+                revision,
+            } => {
+                let cl = client.clone();
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    apply_session_project_membership(
+                        &cl,
+                        &http,
+                        &ep_slot,
+                        profile,
+                        session_id,
+                        membership,
+                        revision,
+                        &tx,
+                    )
+                    .await;
+                });
+            }
+            AppCommand::CreateSession {
                 profile,
                 initial_prompt,
                 attachments,
                 reply_to,
+                project_id,
+                cwd,
             } => {
                 let cl = client.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
                     let mut params = SessionCreateParams::desktop(Some(profile.clone()));
                     params.request_id = Some(uuid_like_id());
+                    params.project_id = project_id.clone();
+                    params.cwd = cwd;
                     match cl
                         .call::<_, SessionCreateResult>("session.create", &params)
                         .await
@@ -69,6 +258,9 @@ AppCommand::CreateSession {
                                 .await;
                             }
                             fetch_sessions(&cl, &profile, &tx).await;
+                            if project_id.is_some() {
+                                fetch_projects(&cl, &profile, &tx).await;
+                            }
                         }
                         Err(e) => {
                             log_line(
@@ -2022,6 +2214,111 @@ pub(crate) async fn fetch_subagents(
             result,
         });
     }
+}
+
+pub(crate) async fn fetch_projects(
+    client: &GatewayWsClient,
+    profile: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    match client
+        .call::<_, ProjectsListResult>("projects.list", &json!({ "profile": profile }))
+        .await
+    {
+        Ok(res) => {
+            let _ = ui_tx.send(GatewayUiUpdate::Projects {
+                profile: profile.to_string(),
+                projects: res.projects,
+                active_id: res.active_id,
+            });
+        }
+        Err(e) => {
+            log_line(
+                "WARN",
+                &format!("projects.list failed for profile={profile}: {e}"),
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_session_project_membership(
+    client: &GatewayWsClient,
+    http_client: &std::sync::Arc<hermes_gateway::GatewayHttpClient>,
+    active_endpoint: &std::sync::Arc<
+        tokio::sync::Mutex<Option<hermes_protocol::GatewayEndpoint>>,
+    >,
+    profile: String,
+    session_id: String,
+    membership: ProjectMembershipEdit,
+    revision: u64,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    let wire = membership.to_wire_json();
+    let ws_params = SessionMutateParams {
+        session_id: session_id.clone(),
+        profile: Some(profile.clone()),
+        request_id: uuid_like_id(),
+        expected_revision: revision,
+        expected_generation: None,
+        operation: "sidebar".to_string(),
+        payload: json!({ "project_membership": wire.clone() }),
+    };
+    let mut final_err: Option<String> = match call_session_mutate(client, ws_params).await {
+        Ok(_) => None,
+        Err(ws_err) => Some(ws_err.to_string()),
+    };
+
+    if let Some(ws_err_msg) = final_err.clone()
+        && let Some(ep) = active_endpoint.lock().await.clone()
+    {
+        let enc = hermes_gateway::encode_uri_component(&session_id);
+        let snap_rev = http_client
+            .get_json(
+                &ep,
+                Some(&profile),
+                &format!("/api/sessions/{enc}/mutation-snapshot"),
+            )
+            .await
+            .ok()
+            .and_then(|v| v.get("runtime_revision").and_then(Value::as_u64))
+            .unwrap_or(revision);
+        match http_client
+            .patch_json(
+                &ep,
+                Some(&profile),
+                &format!("/api/sessions/{enc}"),
+                json!({
+                    "project_membership": wire,
+                    "request_id": uuid_like_id(),
+                    "expected_revision": snap_rev,
+                    "profile": profile,
+                }),
+            )
+            .await
+        {
+            Ok(_) => final_err = None,
+            Err(http_err) => {
+                final_err = Some(format!("{ws_err_msg}; HTTP fallback: {http_err}"));
+            }
+        }
+    }
+
+    if let Some(err) = final_err {
+        log_line(
+            "WARN",
+            &format!(
+                "set session project failed profile={profile} session={session_id}: {err}"
+            ),
+        );
+        let _ = ui_tx.send(GatewayUiUpdate::ErrorNotice {
+            session_id: Some(session_id),
+            message: format!("Could not update session project: {err}"),
+        });
+    }
+
+    fetch_sessions(client, &profile, ui_tx).await;
+    fetch_projects(client, &profile, ui_tx).await;
 }
 
 pub(crate) async fn fetch_sessions(

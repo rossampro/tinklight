@@ -24,6 +24,7 @@ pub enum PortalIcon {
     ExpandRight,
     ChevronDown,
     ChevronRight,
+    Folder,
     WindowMinimize,
     WindowMaximize,
     WindowRestore,
@@ -49,6 +50,7 @@ impl PortalIcon {
         Self::ExpandRight,
         Self::ChevronDown,
         Self::ChevronRight,
+        Self::Folder,
         Self::WindowMinimize,
         Self::WindowMaximize,
         Self::WindowRestore,
@@ -91,6 +93,8 @@ impl PortalIcon {
             Self::ChevronDown => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="8" width="2" height="2" fill="#ffffff"/><rect x="7" y="10" width="2" height="2" fill="#ffffff"/><rect x="9" y="12" width="2" height="2" fill="#ffffff"/><rect x="11" y="14" width="2" height="2" fill="#ffffff"/><rect x="13" y="12" width="2" height="2" fill="#ffffff"/><rect x="15" y="10" width="2" height="2" fill="#ffffff"/><rect x="17" y="8" width="2" height="2" fill="#ffffff"/></svg>"##,
             // Pixel chevron right.
             Self::ChevronRight => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="8" y="5" width="2" height="2" fill="#ffffff"/><rect x="10" y="7" width="2" height="2" fill="#ffffff"/><rect x="12" y="9" width="2" height="2" fill="#ffffff"/><rect x="14" y="11" width="2" height="2" fill="#ffffff"/><rect x="12" y="13" width="2" height="2" fill="#ffffff"/><rect x="10" y="15" width="2" height="2" fill="#ffffff"/><rect x="8" y="17" width="2" height="2" fill="#ffffff"/></svg>"##,
+            // Pixel folder silhouette matching the portal icon grid.
+            Self::Folder => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="5" width="8" height="2" fill="#ffffff"/><rect x="10" y="7" width="12" height="2" fill="#ffffff"/><rect x="2" y="7" width="2" height="12" fill="#ffffff"/><rect x="20" y="9" width="2" height="10" fill="#ffffff"/><rect x="2" y="17" width="20" height="2" fill="#ffffff"/></svg>"##,
             // Win11 minimize bar (1px crisp at 12px).
             Self::WindowMinimize => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="2" fill="#ffffff"/></svg>"##,
             // Win11 maximize hollow square (1px crisp at 12px).

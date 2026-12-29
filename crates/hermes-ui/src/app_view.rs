@@ -195,6 +195,7 @@ pub struct HermesAppView {
     pub subagent_steer_input: Entity<TextInput>,
     pub steering_subagent_id: Option<String>,
     pub rename_input: Entity<TextInput>,
+    pub project_name_input: Entity<TextInput>,
     pub select_msg_input: Entity<TextInput>,
     pub hf_search_input: Entity<TextInput>,
     pub sideload_path_input: Entity<TextInput>,
@@ -325,6 +326,7 @@ impl HermesAppView {
         let provider_key_input = cx.new(|cx| TextInput::new(cx, "Paste API key (sk-…)", false, true));
         let subagent_steer_input = cx.new(|cx| TextInput::new(cx, "Steer sub-agent…", false, false));
         let rename_input = cx.new(|cx| TextInput::new(cx, "Session name…", false, false));
+        let project_name_input = cx.new(|cx| TextInput::new(cx, "Project name…", false, false));
         let hf_search_input =
             cx.new(|cx| TextInput::new(cx, "Search Hugging Face GGUF models…", false, false));
         let sideload_path_input =
@@ -562,6 +564,19 @@ impl HermesAppView {
                         this.state.kanban_selected_task_id = None;
                         this.state.kanban_confirm_delete_task = None;
                         cx.notify();
+                    } else if this.state.create_project_modal.is_some() {
+                        this.cancel_create_project(cx);
+                    } else if this.state.move_to_project_session.is_some() {
+                        this.state.move_to_project_session = None;
+                        cx.notify();
+                    } else if this.state.project_context_menu.is_some() {
+                        this.state.project_context_menu = None;
+                        cx.notify();
+                    } else if this.state.confirm_delete_project.is_some() {
+                        this.state.confirm_delete_project = None;
+                        cx.notify();
+                    } else if this.state.renaming_project.is_some() {
+                        this.cancel_rename_project(cx);
                     } else if this.state.tab_context_menu.is_some() {
                         this.state.tab_context_menu = None;
                         cx.notify();
@@ -776,6 +791,27 @@ impl HermesAppView {
             }
         })
         .detach();
+        cx.subscribe(
+            &project_name_input,
+            |this, _, action: &TextInputAction, cx| match action {
+                TextInputAction::Submit(_) => {
+                    if this.state.create_project_modal.is_some() {
+                        this.commit_create_project(cx);
+                    } else if this.state.renaming_project.is_some() {
+                        this.commit_rename_project(cx);
+                    }
+                }
+                TextInputAction::Escape => {
+                    if this.state.create_project_modal.is_some() {
+                        this.cancel_create_project(cx);
+                    } else if this.state.renaming_project.is_some() {
+                        this.cancel_rename_project(cx);
+                    }
+                }
+                _ => {}
+            },
+        )
+        .detach();
         cx.subscribe(&search_input, |this, _, action: &TextInputAction, cx| {
             if let TextInputAction::Changed(q) = action {
                 this.state.sidebar_filter = q.clone();
@@ -980,6 +1016,7 @@ impl HermesAppView {
             subagent_steer_input,
             steering_subagent_id: None,
             rename_input,
+            project_name_input,
             select_msg_input,
             hf_search_input,
             sideload_path_input,
@@ -1925,6 +1962,32 @@ impl HermesAppView {
                             self.pending_preview_load = Some(resolved_url);
                         }
                     }
+                    GatewayEvent::ProjectsChanged { raw } => {
+                        let mut targets: Vec<String> = raw
+                            .get("profiles")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_str())
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if targets.is_empty() {
+                            targets = self
+                                .state
+                                .profiles
+                                .iter()
+                                .map(|p| p.name.clone())
+                                .collect();
+                        }
+                        if targets.is_empty() {
+                            targets.push(self.state.active_profile.clone());
+                        }
+                        for prof in targets {
+                            let _ = self.cmd_tx.send(AppCommand::RefreshProjects { profile: prof });
+                        }
+                    }
                     GatewayEvent::PreviewClose { url } => {
                         let target = url
                             .as_deref()
@@ -2107,6 +2170,13 @@ impl HermesAppView {
             GatewayUiUpdate::FocusQuickEntry => {
                 self.state.active_page = ActivePage::Chat;
                 self.state.overlay = ActiveOverlay::None;
+            }
+            GatewayUiUpdate::Projects {
+                profile,
+                projects,
+                active_id,
+            } => {
+                self.state.apply_projects(profile, projects, active_id);
             }
             GatewayUiUpdate::FocusSession {
                 profile,
@@ -4755,8 +4825,224 @@ impl HermesAppView {
             initial_prompt: None,
             attachments: Vec::new(),
             reply_to: None,
+            project_id: None,
+            cwd: None,
         });
         cx.notify();
+    }
+
+    pub fn create_session_in_project(
+        &mut self,
+        profile: &str,
+        project_id: &str,
+        cwd: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.project_context_menu = None;
+        let _ = self.cmd_tx.send(AppCommand::CreateSession {
+            profile: profile.to_string(),
+            initial_prompt: None,
+            attachments: Vec::new(),
+            reply_to: None,
+            project_id: Some(project_id.to_string()),
+            cwd,
+        });
+        cx.notify();
+    }
+
+    pub fn assign_session_project(
+        &mut self,
+        profile: &str,
+        session_id: &str,
+        membership: hermes_protocol::ProjectMembershipEdit,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.move_to_project_session = None;
+        self.state.context_menu_session = None;
+        self.state.tab_context_menu = None;
+        let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+        let revision = self
+            .state
+            .transcripts
+            .get(&key)
+            .map(|t| t.revision)
+            .unwrap_or(0);
+        self.state
+            .apply_local_session_project(profile, session_id, &membership);
+        let _ = self.cmd_tx.send(AppCommand::SetSessionProject {
+            profile: profile.to_string(),
+            session_id: session_id.to_string(),
+            membership,
+            revision,
+        });
+        cx.notify();
+    }
+
+    pub fn open_move_to_project_modal(
+        &mut self,
+        profile: String,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.context_menu_session = None;
+        self.state.tab_context_menu = None;
+        self.state.project_context_menu = None;
+        self.state.move_to_project_session = Some((profile.clone(), session_id));
+        if !self.state.projects_by_profile.contains_key(&profile) {
+            let _ = self.cmd_tx.send(AppCommand::RefreshProjects { profile });
+        }
+        cx.notify();
+    }
+
+    pub fn open_create_project_modal(
+        &mut self,
+        profile: String,
+        assign_session: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.context_menu_session = None;
+        self.state.tab_context_menu = None;
+        self.state.project_context_menu = None;
+        self.state.move_to_project_session = None;
+        self.state.renaming_project = None;
+        self.state.create_project_modal = Some(crate::state::CreateProjectModalState {
+            profile,
+            assign_session,
+            folder_path: None,
+        });
+        self.project_name_input
+            .update(cx, |i, cx| i.set_text(String::new(), cx));
+        let fh = self.project_name_input.read(cx).focus_handle.clone();
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    pub fn pick_create_project_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose project folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(m) = view.state.create_project_modal.as_mut() {
+                        m.folder_path = Some(dir.display().to_string());
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn commit_create_project(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = self.state.create_project_modal.take() else {
+            return;
+        };
+        let name = self.project_name_input.read(cx).text.trim().to_string();
+        if name.is_empty() {
+            cx.notify();
+            return;
+        }
+        let _ = self.cmd_tx.send(AppCommand::CreateProject {
+            profile: modal.profile,
+            name,
+            primary_path: modal.folder_path,
+            assign_session: modal.assign_session,
+        });
+        self.project_name_input.update(cx, |i, cx| i.clear(cx));
+        cx.notify();
+    }
+
+    pub fn cancel_create_project(&mut self, cx: &mut Context<Self>) {
+        self.state.create_project_modal = None;
+        self.project_name_input.update(cx, |i, cx| i.clear(cx));
+        cx.notify();
+    }
+
+    pub fn begin_rename_project(
+        &mut self,
+        profile: String,
+        project_id: String,
+        current_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.project_context_menu = None;
+        self.state.create_project_modal = None;
+        self.state.renaming_project = Some((profile, project_id));
+        self.project_name_input
+            .update(cx, |i, cx| i.set_text(current_name, cx));
+        let fh = self.project_name_input.read(cx).focus_handle.clone();
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    pub fn commit_rename_project(&mut self, cx: &mut Context<Self>) {
+        let Some((profile, project_id)) = self.state.renaming_project.take() else {
+            return;
+        };
+        let name = self.project_name_input.read(cx).text.trim().to_string();
+        if !name.is_empty() {
+            let _ = self.cmd_tx.send(AppCommand::RenameProject {
+                profile,
+                project_id,
+                name,
+            });
+        }
+        self.project_name_input.update(cx, |i, cx| i.clear(cx));
+        cx.notify();
+    }
+
+    pub fn cancel_rename_project(&mut self, cx: &mut Context<Self>) {
+        self.state.renaming_project = None;
+        self.project_name_input.update(cx, |i, cx| i.clear(cx));
+        cx.notify();
+    }
+
+    pub fn delete_project(&mut self, profile: &str, project_id: &str, cx: &mut Context<Self>) {
+        self.state.project_context_menu = None;
+        self.state.confirm_delete_project = None;
+        let _ = self.cmd_tx.send(AppCommand::DeleteProject {
+            profile: profile.to_string(),
+            project_id: project_id.to_string(),
+        });
+        cx.notify();
+    }
+
+    pub fn prompt_add_project_folder(
+        &mut self,
+        profile: String,
+        project_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.project_context_menu = None;
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add folder to project".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |view, cx| {
+                    let _ = view.cmd_tx.send(AppCommand::AddProjectFolder {
+                        profile,
+                        project_id,
+                        path: dir.display().to_string(),
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn set_composer_dragging(&mut self, dragging: bool) {
@@ -5551,6 +5837,8 @@ impl HermesAppView {
                     initial_prompt: Some(trimmed),
                     attachments,
                     reply_to,
+                    project_id: None,
+                    cwd: None,
                 });
                 cx.notify();
                 return;
@@ -6240,6 +6528,10 @@ impl Render for HermesAppView {
             .child(render_status_bar(self, window, cx))
             .children(crate::shell_titlebar::render_tab_context_menu(self, window, cx))
             .children(crate::shell_titlebar::render_tab_rename_modal(self, cx))
+            .children(crate::shell_sidebar::render_move_to_project_modal(self, cx))
+            .children(crate::shell_sidebar::render_create_project_modal(
+                self, window, cx,
+            ))
             .children(crate::kanban_page::render_kanban_task_modal(self, window, cx))
             .children(overlay)
     }
