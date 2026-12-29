@@ -327,13 +327,17 @@ pub fn render_thinking_wave(
     let text_hsla = to_hsla(text_color);
     let lbl: SharedString = label.into();
     div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_row()
-        .items_center()
-        .gap(px(4.0))
+        .items_start()
+        .gap(px(6.0))
         .py(px(2.0))
         .child(
             div()
+                .flex_shrink_0()
+                .mt(px(3.0))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -370,7 +374,8 @@ pub fn render_thinking_wave(
         )
         .child(
             div()
-                .pl(px(3.0))
+                .flex_1()
+                .min_w_0()
                 .text_size(hermes_theme::ui_px(hermes_theme::TYPE_META))
                 .text_color(text_hsla)
                 .child(lbl),
@@ -381,6 +386,7 @@ pub fn render_thinking_wave(
 /// Subtle pulsing indicator dot shown beneath streaming assistant markdown.
 pub fn render_streaming_pulse(id: impl Into<ElementId>, color: gpui::Rgba) -> AnyElement {
     div()
+        .flex_shrink_0()
         .w(px(6.0))
         .h(px(6.0))
         .rounded(px(99.0))

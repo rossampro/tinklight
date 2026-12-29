@@ -25,6 +25,9 @@ makedepends=(
 )
 optdepends=(
   'xdg-desktop-portal: native file picker dialogs'
+  'libpulse: PulseAudio/PipeWire audio playback via paplay'
+  'alsa-utils: ALSA audio playback via aplay'
+  'ffmpeg: fallback audio playback via ffplay'
 )
 options=('!lto')
 

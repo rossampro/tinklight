@@ -69,6 +69,7 @@ pub enum GatewayEvent {
     },
     MessageInterim {
         text: String,
+        already_streamed: bool,
     },
     MessageComplete {
         text: Option<String>,
@@ -202,6 +203,10 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
         },
         "message.interim" => GatewayEvent::MessageInterim {
             text: opt_str(&p, "text").unwrap_or_default(),
+            already_streamed: p
+                .get("already_streamed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         },
         "message.complete" => GatewayEvent::MessageComplete {
             text: opt_str(&p, "text"),

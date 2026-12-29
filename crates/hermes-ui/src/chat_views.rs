@@ -207,6 +207,7 @@ pub fn render_transcript(
                     .child(
                         div()
                             .w_full()
+                            .min_w_0()
                             .max_w(px(780.0))
                             .px(px(20.0))
                             .py(px(6.0))
@@ -1226,18 +1227,22 @@ fn render_message_row(
                     let st_trimmed = status_text.map(str::trim).filter(|s| !s.is_empty());
                     body = body.child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .flex_row()
-                            .items_center()
+                            .items_start()
                             .gap(px(6.0))
                             .pt(px(2.0))
-                            .child(render_streaming_pulse(
+                            .child(div().flex_shrink_0().pt(px(5.0)).child(render_streaming_pulse(
                                 SharedString::from(format!("stream-pulse-{}", msg.id)),
                                 p.text_brand,
-                            ))
+                            )))
                             .when_some(st_trimmed, |d, st| {
                                 d.child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(p.text_tertiary))
                                         .child(st.to_string()),
@@ -4046,14 +4051,20 @@ pub fn render_composer(
             )
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(6.0))
                             .child(
@@ -4133,9 +4144,13 @@ pub fn render_composer(
                                     "Thinking: Off".to_string()
                                 };
                                 let menu_open = view.state.reasoning_menu_open;
-                                let tokens_lbl = tr
-                                    .and_then(|t| t.total_tokens)
-                                    .map(|(i, o)| format!("{i}/{o} tok"));
+                                let tokens_lbl = tr.and_then(|t| t.total_tokens).map(|(i, o)| {
+                                    format!(
+                                        "{}/{} tok",
+                                        crate::usage_page::format_token_count(i),
+                                        crate::usage_page::format_token_count(o)
+                                    )
+                                });
                                 d.when(caps.supports_reasoning, |d| {
                                     d.child(
                                         div()
@@ -4332,6 +4347,7 @@ pub fn render_composer(
                     .child(if is_compacting {
                         div()
                             .id("composer-cta")
+                            .flex_shrink_0()
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -4360,6 +4376,7 @@ pub fn render_composer(
                     } else {
                         div()
                             .id("composer-cta")
+                            .flex_shrink_0()
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -4877,6 +4894,7 @@ pub fn render_split_pane(
                     .child(
                         div()
                             .w_full()
+                            .min_w_0()
                             .max_w(px(780.0))
                             .px(px(20.0))
                             .py(px(6.0))

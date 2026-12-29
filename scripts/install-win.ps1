@@ -1,16 +1,46 @@
 # Installs the built release binary into %LOCALAPPDATA%\Programs\Tinklight
-# and creates a Start Menu shortcut. Run after building target\release\tinklight.exe.
+# and creates a Start Menu shortcut. Works both from an extracted release zip
+# (tinklight.exe alongside this script) and from the repo (target\release\tinklight.exe).
+
+param(
+    [switch]$Force
+)
 
 $ErrorActionPreference = "Stop"
 
+$ZipExe = Join-Path $PSScriptRoot "tinklight.exe"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
-$SrcExe = Join-Path $RepoRoot "target\release\tinklight.exe"
-if (-not (Test-Path $SrcExe)) {
-    throw "Release binary not found at $SrcExe. Run cargo build --release -p tinklight first."
+$RepoExe = Join-Path $RepoRoot "target\release\tinklight.exe"
+
+if (Test-Path $ZipExe) {
+    $SrcExe = $ZipExe
+} elseif (Test-Path $RepoExe) {
+    $SrcExe = $RepoExe
+} else {
+    throw "Release binary not found at $ZipExe or $RepoExe. Run cargo build --release -p tinklight first or run from an extracted release zip."
 }
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Tinklight"
 $DstExe = Join-Path $InstallDir "tinklight.exe"
+
+$Running = @(Get-Process -Name "tinklight" -ErrorAction SilentlyContinue | Where-Object {
+    $_.Path -and [string]::Equals($_.Path, $DstExe, [System.StringComparison]::OrdinalIgnoreCase)
+})
+if ($Running.Count -gt 0) {
+    if ($Force) {
+        $Running | Stop-Process -Force
+        foreach ($Proc in $Running) {
+            try {
+                $Proc.WaitForExit(5000) | Out-Null
+            } catch {
+                # Process already exited.
+            }
+        }
+    } else {
+        throw "Tinklight is currently running from $DstExe. Close it first or re-run with -Force."
+    }
+}
+
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Copy-Item -Force $SrcExe $DstExe
 

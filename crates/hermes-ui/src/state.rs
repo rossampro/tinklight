@@ -3128,14 +3128,61 @@ impl AppState {
                     msg.text.push_str(&text);
                 }
             }
-            GatewayEvent::MessageInterim { text } => {
-                if let Some(sid) = env.session_id {
+            GatewayEvent::MessageInterim {
+                text,
+                already_streamed,
+            } => {
+                if let Some(sid) = env.session_id
+                    && !text.trim().is_empty()
+                {
                     let key = self.find_or_default_key(&sid);
+                    self.remote_session_status
+                        .insert(sid, "working".to_string());
                     let tr = self.transcripts.entry(key).or_default();
-                    tr.status_text = Some(text);
+                    tr.running = true;
+                    if tr.compressing.is_none() {
+                        tr.status_text = None;
+                    }
+                    let trimmed = text.trim().to_string();
+                    let msg = tr.ensure_streaming_assistant();
+                    if msg.text.trim().is_empty() {
+                        msg.text = text;
+                        msg.streaming = false;
+                    } else if already_streamed || msg.text.trim() == trimmed {
+                        if text.len() > msg.text.len() {
+                            msg.text = text;
+                        }
+                        msg.streaming = false;
+                    } else {
+                        msg.streaming = false;
+                        let mut interim = ChatMessage::assistant_streaming();
+                        interim.text = text;
+                        interim.streaming = false;
+                        tr.messages.push(interim);
+                    }
+                    tr.messages.push(ChatMessage::assistant_streaming());
                 }
             }
-            GatewayEvent::ThinkingDelta { text } | GatewayEvent::ReasoningDelta { text } => {
+            GatewayEvent::ThinkingDelta { text } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    if text.trim().is_empty() {
+                        let tr = self.transcripts.entry(key).or_default();
+                        if tr.compressing.is_none() {
+                            tr.status_text = None;
+                        }
+                    } else {
+                        self.remote_session_status
+                            .insert(sid, "working".to_string());
+                        let tr = self.transcripts.entry(key).or_default();
+                        tr.running = true;
+                        if tr.compressing.is_none() {
+                            tr.status_text = Some(text);
+                        }
+                    }
+                }
+            }
+            GatewayEvent::ReasoningDelta { text } => {
                 if let Some(sid) = env.session_id {
                     let key = self.find_or_default_key(&sid);
                     self.remote_session_status
@@ -3297,25 +3344,61 @@ impl AppState {
                     if !is_active {
                         tr.unread = true;
                     }
-                    let msg = tr.ensure_streaming_assistant();
-                    msg.streaming = false;
-                    if let Some(t) = text
-                        && (msg.text.is_empty() || t.len() >= msg.text.len())
-                    {
-                        msg.text = t;
-                    }
-                    if let Some(r) = reasoning
-                        && msg.thinking.is_empty()
-                    {
-                        msg.thinking = r;
-                    }
-                    msg.error = error;
-                    if let Some(u) = usage {
-                        let inp = u.get("input_tokens").and_then(Value::as_u64);
-                        let out = u.get("output_tokens").and_then(Value::as_u64);
-                        if let (Some(i), Some(o)) = (inp, out) {
-                            msg.usage_summary = Some(format!("{i} in / {o} out"));
-                            tr.total_tokens = Some((i, o));
+                    let drop_empty_placeholder = error.is_none()
+                        && tr.messages.len() >= 2
+                        && tr.messages.last().is_some_and(|m| {
+                            m.role == MessageRole::Assistant
+                                && m.streaming
+                                && m.text.is_empty()
+                                && m.thinking.is_empty()
+                                && m.tools.is_empty()
+                                && m.media_paths.is_empty()
+                                && m.error.is_none()
+                        })
+                        && tr.messages[tr.messages.len() - 2].role == MessageRole::Assistant
+                        && !tr.messages[tr.messages.len() - 2].streaming
+                        && match text.as_deref().map(str::trim) {
+                            None | Some("") => true,
+                            Some(t) => t == tr.messages[tr.messages.len() - 2].text.trim(),
+                        };
+                    if drop_empty_placeholder {
+                        tr.messages.pop();
+                        if let Some(msg) = tr.messages.last_mut() {
+                            if let Some(r) = reasoning
+                                && msg.thinking.is_empty()
+                            {
+                                msg.thinking = r;
+                            }
+                            if let Some(u) = usage {
+                                let inp = u.get("input_tokens").and_then(Value::as_u64);
+                                let out = u.get("output_tokens").and_then(Value::as_u64);
+                                if let (Some(i), Some(o)) = (inp, out) {
+                                    msg.usage_summary = Some(format!("{i} in / {o} out"));
+                                    tr.total_tokens = Some((i, o));
+                                }
+                            }
+                        }
+                    } else {
+                        let msg = tr.ensure_streaming_assistant();
+                        msg.streaming = false;
+                        if let Some(t) = text
+                            && (msg.text.is_empty() || t.len() >= msg.text.len())
+                        {
+                            msg.text = t;
+                        }
+                        if let Some(r) = reasoning
+                            && msg.thinking.is_empty()
+                        {
+                            msg.thinking = r;
+                        }
+                        msg.error = error;
+                        if let Some(u) = usage {
+                            let inp = u.get("input_tokens").and_then(Value::as_u64);
+                            let out = u.get("output_tokens").and_then(Value::as_u64);
+                            if let (Some(i), Some(o)) = (inp, out) {
+                                msg.usage_summary = Some(format!("{i} in / {o} out"));
+                                tr.total_tokens = Some((i, o));
+                            }
                         }
                     }
                     if let Some(bb) = raw.get("billing_block").filter(|v| v.is_object()) {
@@ -5418,5 +5501,156 @@ mod tests {
         assert!(c.progress_fraction() <= 0.90);
         c.phase = CompressingPhase::Finalizing;
         assert!((c.progress_fraction() - 0.94).abs() < 0.001);
+    }
+
+    #[test]
+    fn thinking_delta_updates_status_without_polluting_reasoning() {
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s-think");
+        st.transcripts.entry(key.clone()).or_default();
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "thinking.delta".into(),
+            session_id: Some("s-think".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ThinkingDelta {
+                text: "( ˘o˘)♡ mulling...".into(),
+            },
+        });
+        assert_eq!(
+            st.transcripts[&key].status_text.as_deref(),
+            Some("( ˘o˘)♡ mulling...")
+        );
+        assert!(
+            st.transcripts[&key]
+                .messages
+                .iter()
+                .all(|m| m.thinking.is_empty())
+        );
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "reasoning.delta".into(),
+            session_id: Some("s-think".into()),
+            seq: Some(2),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ReasoningDelta {
+                text: "Checking purge criteria".into(),
+            },
+        });
+        assert_eq!(
+            st.transcripts[&key].messages[0].thinking,
+            "Checking purge criteria"
+        );
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "thinking.delta".into(),
+            session_id: Some("s-think".into()),
+            seq: Some(3),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ThinkingDelta { text: "".into() },
+        });
+        assert_eq!(st.transcripts[&key].status_text, None);
+        assert_eq!(
+            st.transcripts[&key].messages[0].thinking,
+            "Checking purge criteria"
+        );
+    }
+
+    #[test]
+    fn message_interim_seals_segment_and_complete_avoids_duplicates() {
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s-int");
+        st.transcripts.entry(key.clone()).or_default();
+
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "thinking.delta".into(),
+            session_id: Some("s-int".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ThinkingDelta {
+                text: "mulling...".into(),
+            },
+        });
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.interim".into(),
+            session_id: Some("s-int".into()),
+            seq: Some(2),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageInterim {
+                text: "You're right. Checking finished tickets.".into(),
+                already_streamed: false,
+            },
+        });
+
+        let tr = &st.transcripts[&key];
+        assert_eq!(tr.status_text, None);
+        assert_eq!(tr.messages.len(), 2);
+        assert_eq!(tr.messages[0].text, "You're right. Checking finished tickets.");
+        assert!(!tr.messages[0].streaming);
+        assert!(tr.messages[1].streaming);
+        assert!(tr.messages[1].text.is_empty());
+
+        // Case (a): distinct final answer lands cleanly in the second message.
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.complete".into(),
+            session_id: Some("s-int".into()),
+            seq: Some(3),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageComplete {
+                text: Some("All done.".into()),
+                reasoning: None,
+                status: None,
+                error: None,
+                usage: None,
+                raw: serde_json::Value::Null,
+            },
+        });
+        assert_eq!(st.transcripts[&key].messages.len(), 2);
+        assert_eq!(st.transcripts[&key].messages[1].text, "All done.");
+        assert!(!st.transcripts[&key].messages[1].streaming);
+
+        // Case (b): repeated/empty MessageComplete after an interim message drops empty placeholder.
+        let mut st2 = AppState::default();
+        st2.transcripts.entry(key.clone()).or_default();
+        st2.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.interim".into(),
+            session_id: Some("s-int".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageInterim {
+                text: "Same final reply.".into(),
+                already_streamed: true,
+            },
+        });
+        st2.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.complete".into(),
+            session_id: Some("s-int".into()),
+            seq: Some(2),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageComplete {
+                text: Some("Same final reply.".into()),
+                reasoning: None,
+                status: None,
+                error: None,
+                usage: Some(serde_json::json!({ "input_tokens": 120, "output_tokens": 30 })),
+                raw: serde_json::Value::Null,
+            },
+        });
+        assert_eq!(st2.transcripts[&key].messages.len(), 1);
+        assert_eq!(st2.transcripts[&key].messages[0].text, "Same final reply.");
+        assert_eq!(
+            st2.transcripts[&key].messages[0].usage_summary.as_deref(),
+            Some("120 in / 30 out")
+        );
+        assert_eq!(st2.transcripts[&key].total_tokens, Some((120, 30)));
     }
 }
