@@ -218,26 +218,26 @@ mod tests {
             .unwrap(),
         );
 
-        assert_schema(
-            "CanonicalSubmitParams",
-            serde_json::to_value(PromptSubmitParams {
-                session_id: "s1".into(),
-                text: "hi".into(),
-                profile: None,
-                submission_id: "sub-1".into(),
-                queued: Some(true),
-                attachments: Some(vec![PromptAttachmentRef {
-                    path: "/tmp/a.png".into(),
-                    mime: "image/png".into(),
-                }]),
-                reply_to: Some(json!({ "message_id": "m1", "preview": "hello" })),
-                goal_resume: Some("goal-1".into()),
-                api_text: None,
-                client_surface: None,
-                voice_context: None,
-            })
-            .unwrap(),
-        );
+        let submit_json = serde_json::to_value(PromptSubmitParams {
+            session_id: "s1".into(),
+            text: "hi".into(),
+            profile: None,
+            submission_id: "sub-1".into(),
+            queued: Some(true),
+            attachments: Some(vec![PromptAttachmentRef {
+                path: "/tmp/a.png".into(),
+                mime: "image/png".into(),
+            }]),
+            reply_to: Some(json!({ "message_id": "m1", "preview": "hello" })),
+            goal_resume: Some("goal-1".into()),
+            api_text: None,
+            surface: Some("voice-live".into()),
+            voice_context: Some("user said hi".into()),
+        })
+        .unwrap();
+        assert_eq!(submit_json["surface"], "voice-live");
+        assert!(submit_json.get("client_surface").is_none());
+        assert_schema("CanonicalSubmitParams", submit_json);
 
         assert_schema(
             "CanonicalSteerQueuedParams",

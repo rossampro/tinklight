@@ -2055,7 +2055,7 @@ async fn submit_prompt(
     reply_to: Option<Value>,
     goal_resume: Option<String>,
     mut api_text: Option<String>,
-    client_surface: Option<String>,
+    surface: Option<String>,
     voice_context: Option<String>,
 ) {
     let staged_refs = if attachments.is_empty() {
@@ -2104,7 +2104,7 @@ async fn submit_prompt(
         reply_to,
         goal_resume,
         api_text,
-        client_surface,
+        surface,
         voice_context,
     };
     let mut resp = client.call_typed_raw("prompt.submit", &params, 120_000).await;

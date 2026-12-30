@@ -2827,6 +2827,17 @@ impl HermesAppView {
                     tr.messages
                         .push(ChatMessage::system_note(format!("Error: {message}")));
                     self.state.clear_remote_status_for_session(&sid);
+                    if self.state.voice_call_active
+                        && self.state.voice_call_is_gpt_live
+                        && self.state.voice_call_phase == crate::state::VoiceCallPhase::Thinking
+                    {
+                        self.state.gpt_live_delegation_id = None;
+                        self.state.voice_call_phase = if self.state.voice_call_muted {
+                            crate::state::VoiceCallPhase::Muted
+                        } else {
+                            crate::state::VoiceCallPhase::Listening
+                        };
+                    }
                     self.sync_transcript_list_len();
                 } else {
                     self.state.connection = ConnectionBanner::Degraded(message);

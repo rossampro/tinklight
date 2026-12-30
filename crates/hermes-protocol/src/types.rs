@@ -600,7 +600,7 @@ pub struct PromptSubmitParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_surface: Option<String>,
+    pub surface: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_context: Option<String>,
 }
