@@ -162,7 +162,7 @@ pub fn render_global_nav(
                                 .font_family(FONT_DISPLAY)
                                 .text_size(hermes_theme::ui_px(TYPE_DISPLAY_SM))
                                 .text_color(to_hsla(p.text_primary))
-                                .child(if collapsed { "H" } else { "HERMES" }),
+                                .child(if collapsed { "T" } else { "TINKLIGHT" }),
                         )
                         .when(!collapsed, |d| {
                             d.child(

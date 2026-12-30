@@ -1,5 +1,9 @@
 # Third-Party Licenses
 
+## Tinklight Project Assets
+
+Tinklight's app icon (`crates/tinklight/assets/icon.ico`, `crates/tinklight/assets/icon.png`) and bundled wallpaper presets (`crates/hermes-theme/assets/wallpapers/*`) are original project assets distributed under the [MIT License](LICENSE).
+
 ## Hermes Agent (design tokens, schemas, icon geometry)
 
 - **License**: MIT License
@@ -20,5 +24,15 @@ All embedded fonts are located in `crates/hermes-theme/assets/fonts/` and licens
 
 ## Key Rust Dependencies
 
-- `gpui-ce` / `gpui_ce_platform` — Apache-2.0 (see Cargo.lock / crate metadata).
-- Other crates carry their respective MIT / Apache-2.0 / BSD licenses as declared in Cargo metadata.
+| Crate | License |
+| --- | --- |
+| `gpui-ce` / `gpui_ce_platform` | Apache-2.0 |
+| `tokio` | MIT |
+| `reqwest` | MIT OR Apache-2.0 |
+| `wry` | Apache-2.0 OR MIT |
+| `portable-pty` | MIT |
+| `alacritty_terminal` | Apache-2.0 |
+| `pulldown-cmark` | MIT |
+| `image` | MIT OR Apache-2.0 |
+
+Other transitive crates carry their respective MIT / Apache-2.0 / BSD licenses as declared in `Cargo.lock` / crate metadata.
