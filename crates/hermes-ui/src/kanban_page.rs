@@ -7,9 +7,42 @@ use serde_json::Value;
 use crate::app_view::HermesAppView;
 use crate::bridge::AppCommand;
 use crate::bot_pages::input_field;
-use crate::pages::page_header;
 use crate::primitives::{PortalIcon, render_icon, render_markdown, render_smooth_spinner};
+use crate::shell_sidebar::{agent_tile_color, parse_hex_color, render_bot_avatar};
 use crate::state::KanbanDetailTab;
+
+#[derive(Clone)]
+struct DraggedKanbanTask {
+    task_id: String,
+    title: String,
+    from_lane: String,
+}
+
+struct DraggedKanbanTaskView {
+    title: String,
+    bg: gpui::Rgba,
+    border: gpui::Rgba,
+    text: gpui::Rgba,
+}
+
+impl gpui::Render for DraggedKanbanTaskView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(260.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(self.bg))
+            .border_1()
+            .border_color(to_hsla(self.border))
+            .shadow_lg()
+            .text_size(hermes_theme::ui_px(TYPE_META))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(to_hsla(self.text))
+            .truncate()
+            .child(self.title.clone())
+    }
+}
 
 pub const KANBAN_LANES: &[(&str, &str)] = &[
     ("triage", "Triage"),
@@ -322,6 +355,40 @@ fn task_card_snippet(task: &Value) -> Option<String> {
     })
 }
 
+fn deduplicated_boards(boards: &[Value]) -> Vec<(String, String, Option<u64>)> {
+    let mut out: Vec<(String, String, Option<u64>)> = Vec::new();
+    let mut has_default = false;
+    for b in boards {
+        let b_slug = b
+            .get("slug")
+            .or_else(|| b.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if b_slug.is_empty() {
+            continue;
+        }
+        let b_name = b
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&b_slug)
+            .to_string();
+        let count = b.get("total").and_then(Value::as_u64);
+        if b_slug == "default" {
+            has_default = true;
+        }
+        if !out.iter().any(|(s, _, _)| s == &b_slug) {
+            out.push((b_slug, b_name, count));
+        }
+    }
+    if !has_default {
+        out.insert(0, ("default".to_string(), "Default".to_string(), None));
+    }
+    out
+}
+
 pub fn render_board_page(
     view: &HermesAppView,
     window: &mut Window,
@@ -331,399 +398,101 @@ pub fn render_board_page(
     let hover = to_hsla(p.surface_hover);
     let slug = view.state.kanban_slug.clone();
     let include_archived = view.state.kanban_include_archived;
+    let hide_empty = view.state.kanban_hide_empty_lanes;
     let columns = kanban_columns_from_board(view.state.kanban_board.as_ref(), include_archived);
     let total_tasks: usize = columns.iter().map(|(_, _, t)| t.len()).sum();
 
-    let board_bar = div()
+    let boards = deduplicated_boards(&view.state.kanban_boards);
+    let active_board_key = if slug.is_empty() { "default" } else { slug.as_str() };
+    let active_board_label = boards
+        .iter()
+        .find(|(s, _, _)| s == active_board_key)
+        .map(|(_, name, _)| name.clone())
+        .unwrap_or_else(|| "Default".to_string());
+
+    let active_filter_label = if view.state.kanban_filter_assignee.is_empty() {
+        "All bots".to_string()
+    } else if view.state.kanban_filter_assignee == "__unassigned__" {
+        "Unassigned".to_string()
+    } else {
+        view.state
+            .profiles
+            .iter()
+            .find(|pr| pr.name == view.state.kanban_filter_assignee)
+            .map(hermes_protocol::ProfileRow::display_label)
+            .unwrap_or_else(|| view.state.kanban_filter_assignee.clone())
+    };
+
+    // Single-line Linear-style header toolbar.
+    let toolbar = div()
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(6.0))
-        .child(
-            div()
-                .id("kb-board-default")
-                .cursor_pointer()
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
-                .bg(to_hsla(if slug.is_empty() {
-                    p.surface_brand_selected
-                } else {
-                    p.surface_keycap
-                }))
-                .border_1()
-                .border_color(to_hsla(if slug.is_empty() {
-                    p.stroke_brand
-                } else {
-                    p.stroke_hairline
-                }))
-                .text_size(hermes_theme::ui_px(11.0))
-                .font_weight(if slug.is_empty() {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(to_hsla(if slug.is_empty() {
-                    p.text_brand
-                } else {
-                    p.text_secondary
-                }))
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |this, _, _win, cx| {
-                    this.state.kanban_slug.clear();
-                    this.state.kanban_confirm_delete_board = None;
-                    let _ = this.cmd_tx.send(AppCommand::FetchKanban {
-                        board: String::new(),
-                        include_archived: this.state.kanban_include_archived,
-                    });
-                    cx.notify();
-                }))
-                .child("Default"),
-        )
-        .children(view.state.kanban_boards.iter().enumerate().map(|(bi, b)| {
-            let b_slug = b
-                .get("slug")
-                .or_else(|| b.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let b_name = b
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&b_slug)
-                .to_string();
-            let count = b.get("total").and_then(Value::as_u64);
-            let active = !b_slug.is_empty() && slug == b_slug;
-            let label = match count {
-                Some(n) => format!("{b_name} ({n})"),
-                None => b_name,
-            };
-            let b_slug_click = b_slug.clone();
-            div()
-                .id(SharedString::from(format!("kb-board-{bi}")))
-                .cursor_pointer()
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
-                .bg(to_hsla(if active {
-                    p.surface_brand_selected
-                } else {
-                    p.surface_keycap
-                }))
-                .border_1()
-                .border_color(to_hsla(if active {
-                    p.stroke_brand
-                } else {
-                    p.stroke_hairline
-                }))
-                .text_size(hermes_theme::ui_px(11.0))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(to_hsla(if active {
-                    p.text_brand
-                } else {
-                    p.text_secondary
-                }))
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |this, _, _win, cx| {
-                    this.state.kanban_slug = b_slug_click.clone();
-                    this.state.kanban_confirm_delete_board = None;
-                    let _ = this.cmd_tx.send(AppCommand::FetchKanban {
-                        board: b_slug_click.clone(),
-                        include_archived: this.state.kanban_include_archived,
-                    });
-                    cx.notify();
-                }))
-                .child(label)
-        }))
-        .when(!slug.is_empty() && slug != "default", |row| {
-            let confirming = view.state.kanban_confirm_delete_board.as_deref() == Some(slug.as_str());
-            let sl_del = slug.clone();
-            let sl_arm = slug.clone();
-            if confirming {
-                row.child(
-                    div()
-                        .id("kb-del-board-confirm")
-                        .cursor_pointer()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
-                        .bg(to_hsla(p.danger_tint))
-                        .text_size(hermes_theme::ui_px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(to_hsla(p.text_danger))
-                        .on_click(cx.listener(move |this, _, _win, cx| {
-                            this.state.kanban_confirm_delete_board = None;
-                            this.state.kanban_slug.clear();
-                            let _ = this
-                                .cmd_tx
-                                .send(AppCommand::DeleteKanbanBoard { slug: sl_del.clone() });
-                            cx.notify();
-                        }))
-                        .child("Confirm archive board"),
-                )
-                .child(
-                    div()
-                        .id("kb-del-board-cancel")
-                        .cursor_pointer()
-                        .px(px(7.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
-                        .bg(to_hsla(p.surface_keycap))
-                        .text_size(hermes_theme::ui_px(11.0))
-                        .text_color(to_hsla(p.text_secondary))
-                        .on_click(cx.listener(|this, _, _win, cx| {
-                            this.state.kanban_confirm_delete_board = None;
-                            cx.notify();
-                        }))
-                        .child("Cancel"),
-                )
-            } else {
-                row.child(
-                    div()
-                        .id("kb-del-board")
-                        .cursor_pointer()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
-                        .bg(to_hsla(p.surface_keycap))
-                        .text_size(hermes_theme::ui_px(11.0))
-                        .text_color(to_hsla(p.text_tertiary))
-                        .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(move |this, _, _win, cx| {
-                            this.state.kanban_confirm_delete_board = Some(sl_arm.clone());
-                            cx.notify();
-                        }))
-                        .child("Archive board"),
-                )
-            }
-        })
-        .child(div().w(px(160.0)).child(input_field(
-            "kb-new-board",
-            &view.kanban_board_input,
-            window,
-            p,
-            false,
-            cx,
-        )))
-        .child(
-            div()
-                .id("kb-add-board")
-                .cursor_pointer()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
-                .bg(to_hsla(p.surface_keycap))
-                .text_size(hermes_theme::ui_px(11.0))
-                .text_color(to_hsla(p.text_secondary))
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(|this, _, _win, cx| {
-                    let name = this.kanban_board_input.read(cx).text.trim().to_string();
-                    if name.is_empty() {
-                        return;
-                    }
-                    this.kanban_board_input.update(cx, |i, cx| i.clear(cx));
-                    let _ = this.cmd_tx.send(AppCommand::CreateKanbanBoard { name });
-                    cx.notify();
-                }))
-                .child("+ Board"),
-        );
-
-    let filter_bar = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
-        .child(div().w(px(210.0)).child(input_field(
-            "kb-filter-search",
-            &view.kanban_search_input,
-            window,
-            p,
-            false,
-            cx,
-        )))
-        .child(
-            div()
-                .id("kb-filter-all")
-                .cursor_pointer()
-                .px(px(7.0))
-                .py(px(3.0))
-                .rounded(px(4.0))
-                .bg(to_hsla(if view.state.kanban_filter_assignee.is_empty() {
-                    p.surface_brand_selected
-                } else {
-                    p.surface_keycap
-                }))
-                .text_size(hermes_theme::ui_px(11.0))
-                .text_color(to_hsla(if view.state.kanban_filter_assignee.is_empty() {
-                    p.text_brand
-                } else {
-                    p.text_secondary
-                }))
-                .on_click(cx.listener(|this, _, _win, cx| {
-                    this.state.kanban_filter_assignee.clear();
-                    cx.notify();
-                }))
-                .child("All"),
-        )
-        .child(
-            div()
-                .id("kb-filter-unassigned")
-                .cursor_pointer()
-                .px(px(7.0))
-                .py(px(3.0))
-                .rounded(px(4.0))
-                .bg(to_hsla(
-                    if view.state.kanban_filter_assignee == "__unassigned__" {
-                        p.surface_brand_selected
-                    } else {
-                        p.surface_keycap
-                    },
-                ))
-                .text_size(hermes_theme::ui_px(11.0))
-                .text_color(to_hsla(
-                    if view.state.kanban_filter_assignee == "__unassigned__" {
-                        p.text_brand
-                    } else {
-                        p.text_secondary
-                    },
-                ))
-                .on_click(cx.listener(|this, _, _win, cx| {
-                    this.state.kanban_filter_assignee = "__unassigned__".to_string();
-                    cx.notify();
-                }))
-                .child("Unassigned"),
-        )
-        .children(view.state.profiles.iter().map(|prof| {
-            let active = view.state.kanban_filter_assignee == prof.name;
-            let pname = prof.name.clone();
-            div()
-                .id(SharedString::from(format!("kb-flt-{pname}")))
-                .cursor_pointer()
-                .px(px(7.0))
-                .py(px(3.0))
-                .rounded(px(4.0))
-                .bg(to_hsla(if active {
-                    p.surface_brand_selected
-                } else {
-                    p.surface_keycap
-                }))
-                .text_size(hermes_theme::ui_px(11.0))
-                .text_color(to_hsla(if active {
-                    p.text_brand
-                } else {
-                    p.text_secondary
-                }))
-                .on_click(cx.listener(move |this, _, _win, cx| {
-                    this.state.kanban_filter_assignee = pname.clone();
-                    cx.notify();
-                }))
-                .child(format!("@{}", prof.display_label()))
-        }))
-        .child(div().flex_1())
-        .child(
-            div()
-                .id("kb-toggle-archived")
-                .cursor_pointer()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
-                .bg(to_hsla(if include_archived {
-                    p.surface_brand_selected
-                } else {
-                    p.surface_keycap
-                }))
-                .text_size(hermes_theme::ui_px(11.0))
-                .text_color(to_hsla(if include_archived {
-                    p.text_brand
-                } else {
-                    p.text_secondary
-                }))
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(|this, _, _win, cx| {
-                    this.state.kanban_include_archived = !this.state.kanban_include_archived;
-                    let _ = this.cmd_tx.send(AppCommand::FetchKanban {
-                        board: this.state.kanban_slug.clone(),
-                        include_archived: this.state.kanban_include_archived,
-                    });
-                    cx.notify();
-                }))
-                .child(if include_archived {
-                    "Hide Archived"
-                } else {
-                    "Archived"
-                }),
-        )
-        .child(
-            div()
-                .id("kb-dispatch-btn")
-                .cursor_pointer()
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
-                .bg(to_hsla(p.surface_keycap))
-                .text_size(hermes_theme::ui_px(11.0))
-                .text_color(to_hsla(p.text_brand))
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener({
-                    let sl = slug.clone();
-                    move |this, _, _win, cx| {
-                        let _ = this
-                            .cmd_tx
-                            .send(AppCommand::DispatchKanban { board: sl.clone() });
-                        cx.notify();
-                    }
-                }))
-                .child("Dispatch"),
-        )
-        .child(
-            div()
-                .id("kb-refresh-btn")
-                .cursor_pointer()
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
-                .bg(to_hsla(p.surface_keycap))
-                .text_size(hermes_theme::ui_px(11.0))
-                .text_color(to_hsla(p.text_secondary))
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener({
-                    let sl = slug.clone();
-                    move |this, _, _win, cx| {
-                        let _ = this.cmd_tx.send(AppCommand::FetchKanban {
-                            board: sl.clone(),
-                            include_archived: this.state.kanban_include_archived,
-                        });
-                        cx.notify();
-                    }
-                }))
-                .child("Refresh"),
-        );
-
-    let quick_add = div()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .p(px(10.0))
-        .rounded(px(8.0))
-        .bg(to_hsla(p.surface_machine))
-        .border_1()
-        .border_color(to_hsla(p.stroke_hairline))
+        .justify_between()
+        .gap(px(8.0))
+        .w_full()
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().flex_1().min_w_0().child(input_field(
-                    "kb-new-title",
-                    &view.kanban_title_input,
+                .child(
+                    div()
+                        .id("kb-board-picker-btn")
+                        .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(if view.state.kanban_board_menu_open {
+                            p.stroke_brand
+                        } else {
+                            p.stroke_hairline
+                        }))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.state.kanban_board_menu_open = !this.state.kanban_board_menu_open;
+                            this.state.kanban_assignee_menu_open = false;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_size(hermes_theme::ui_px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(to_hsla(p.text_primary))
+                                .child(active_board_label),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(999.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .font_family(FONT_MONO)
+                                .text_size(hermes_theme::ui_px(10.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .child(total_tasks.to_string()),
+                        )
+                        .child(render_icon(
+                            if view.state.kanban_board_menu_open {
+                                PortalIcon::ChevronDown
+                            } else {
+                                PortalIcon::ChevronRight
+                            },
+                            12.0,
+                            p.text_tertiary,
+                        )),
+                )
+                .child(div().w(px(190.0)).child(input_field(
+                    "kb-filter-search",
+                    &view.kanban_search_input,
                     window,
                     p,
                     false,
@@ -731,166 +500,644 @@ pub fn render_board_page(
                 )))
                 .child(
                     div()
-                        .id("kb-create-priority")
+                        .id("kb-assignee-picker-btn")
                         .cursor_pointer()
-                        .flex_shrink_0()
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .rounded(px(5.0))
-                        .bg(to_hsla(p.surface_keycap))
-                        .font_family(FONT_MONO)
-                        .text_size(hermes_theme::ui_px(11.0))
-                        .text_color(to_hsla(p.text_secondary))
-                        .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(|this, _, _win, cx| {
-                            this.state.kanban_create_priority =
-                                (this.state.kanban_create_priority + 1) % 4;
-                            cx.notify();
-                        }))
-                        .child(format!(
-                            "Priority: {}",
-                            priority_label(view.state.kanban_create_priority)
-                        )),
-                )
-                .child(
-                    div()
-                        .id("kb-add-btn")
-                        .cursor_pointer()
-                        .flex_shrink_0()
-                        .px(px(12.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .px(px(9.0))
                         .py(px(6.0))
                         .rounded(px(6.0))
-                        .bg(to_hsla(p.surface_brand))
-                        .text_size(hermes_theme::ui_px(TYPE_META))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(to_hsla(p.text_on_brand))
-                        .on_click(cx.listener({
-                            let sl = slug.clone();
-                            move |this, _, _win, cx| {
-                                let title =
-                                    this.kanban_title_input.read(cx).text.trim().to_string();
-                                if title.is_empty() {
-                                    return;
-                                }
-                                let assignee = (!this.state.kanban_assignee.is_empty())
-                                    .then(|| this.state.kanban_assignee.clone());
-                                let status = this.state.kanban_create_lane.clone();
-                                let priority = (this.state.kanban_create_priority > 0)
-                                    .then_some(this.state.kanban_create_priority);
-                                this.kanban_title_input.update(cx, |i, cx| i.clear(cx));
-                                let _ = this.cmd_tx.send(AppCommand::CreateKanbanTask {
-                                    board: sl.clone(),
-                                    title,
-                                    body: None,
-                                    assignee,
-                                    status,
-                                    priority,
-                                });
-                                cx.notify();
-                            }
+                        .bg(to_hsla(if !view.state.kanban_filter_assignee.is_empty() {
+                            p.surface_brand_selected
+                        } else {
+                            p.surface_keycap
                         }))
-                        .child("+ Task"),
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(if !view.state.kanban_filter_assignee.is_empty() {
+                            p.text_brand
+                        } else {
+                            p.text_secondary
+                        }))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.state.kanban_assignee_menu_open =
+                                !this.state.kanban_assignee_menu_open;
+                            this.state.kanban_board_menu_open = false;
+                            cx.notify();
+                        }))
+                        .child(active_filter_label)
+                        .child("▾"),
                 ),
         )
         .child(
             div()
                 .flex()
                 .flex_row()
-                .flex_wrap()
                 .items_center()
-                .gap(px(4.0))
+                .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(hermes_theme::ui_px(10.0))
-                        .text_color(to_hsla(p.text_quaternary))
-                        .pr(px(2.0))
-                        .child("Lane:"),
-                )
-                .children(QUICK_CREATE_LANES.iter().map(|&(lk, ll)| {
-                    let active = view.state.kanban_create_lane == lk;
-                    let lk_s = lk.to_string();
-                    div()
-                        .id(SharedString::from(format!("kb-clane-{lk}")))
+                        .id("kb-toggle-empty")
                         .cursor_pointer()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .bg(to_hsla(if active {
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(if hide_empty {
                             p.surface_brand_selected
                         } else {
                             p.surface_keycap
                         }))
-                        .text_size(hermes_theme::ui_px(10.0))
-                        .text_color(to_hsla(if active {
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(if hide_empty {
                             p.text_brand
                         } else {
                             p.text_secondary
                         }))
-                        .on_click(cx.listener(move |this, _, _win, cx| {
-                            this.state.kanban_create_lane = lk_s.clone();
-                            cx.notify();
-                        }))
-                        .child(ll)
-                }))
-                .child(
-                    div()
-                        .text_size(hermes_theme::ui_px(10.0))
-                        .text_color(to_hsla(p.text_quaternary))
-                        .pl(px(8.0))
-                        .pr(px(2.0))
-                        .child("Assignee:"),
-                )
-                .child(
-                    div()
-                        .id("kb-asg-none")
-                        .cursor_pointer()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .bg(to_hsla(if view.state.kanban_assignee.is_empty() {
-                            p.surface_brand_selected
-                        } else {
-                            p.surface_keycap
-                        }))
-                        .text_size(hermes_theme::ui_px(10.0))
-                        .text_color(to_hsla(if view.state.kanban_assignee.is_empty() {
-                            p.text_brand
-                        } else {
-                            p.text_secondary
-                        }))
+                        .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(|this, _, _win, cx| {
-                            this.state.kanban_assignee.clear();
+                            this.state.kanban_hide_empty_lanes =
+                                !this.state.kanban_hide_empty_lanes;
                             cx.notify();
                         }))
-                        .child("None"),
+                        .child(if hide_empty {
+                            "Show empty"
+                        } else {
+                            "Hide empty"
+                        }),
                 )
-                .children(view.state.profiles.iter().map(|prof| {
-                    let active = view.state.kanban_assignee == prof.name;
-                    let pname = prof.name.clone();
+                .child(
                     div()
-                        .id(SharedString::from(format!("kb-asg-{pname}")))
+                        .id("kb-toggle-archived")
                         .cursor_pointer()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .bg(to_hsla(if active {
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(if include_archived {
                             p.surface_brand_selected
                         } else {
                             p.surface_keycap
                         }))
-                        .text_size(hermes_theme::ui_px(10.0))
-                        .text_color(to_hsla(if active {
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(if include_archived {
                             p.text_brand
                         } else {
                             p.text_secondary
                         }))
-                        .on_click(cx.listener(move |this, _, _win, cx| {
-                            this.state.kanban_assignee = pname.clone();
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.state.kanban_include_archived =
+                                !this.state.kanban_include_archived;
+                            let _ = this.cmd_tx.send(AppCommand::FetchKanban {
+                                board: this.state.kanban_slug.clone(),
+                                include_archived: this.state.kanban_include_archived,
+                            });
                             cx.notify();
                         }))
-                        .child(prof.display_label())
-                })),
+                        .child(if include_archived {
+                            "Hide archived"
+                        } else {
+                            "Archived"
+                        }),
+                )
+                .child(
+                    div()
+                        .id("kb-dispatch-btn")
+                        .cursor_pointer()
+                        .px(px(9.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(p.text_brand))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener({
+                            let sl = slug.clone();
+                            move |this, _, _win, cx| {
+                                let _ = this
+                                    .cmd_tx
+                                    .send(AppCommand::DispatchKanban { board: sl.clone() });
+                                cx.notify();
+                            }
+                        }))
+                        .child("Dispatch"),
+                )
+                .child(
+                    div()
+                        .id("kb-refresh-btn")
+                        .cursor_pointer()
+                        .px(px(9.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener({
+                            let sl = slug.clone();
+                            move |this, _, _win, cx| {
+                                let _ = this.cmd_tx.send(AppCommand::FetchKanban {
+                                    board: sl.clone(),
+                                    include_archived: this.state.kanban_include_archived,
+                                });
+                                cx.notify();
+                            }
+                        }))
+                        .child("Refresh"),
+                )
+                .child(
+                    div()
+                        .id("kb-toggle-create")
+                        .cursor_pointer()
+                        .px(px(11.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_brand))
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_on_brand))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.state.kanban_create_open = !this.state.kanban_create_open;
+                            cx.notify();
+                        }))
+                        .child(if view.state.kanban_create_open {
+                            "× Close"
+                        } else {
+                            "+ Task"
+                        }),
+                ),
         );
+
+    let board_menu = view.state.kanban_board_menu_open.then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(10.0))
+            .rounded(px(10.0))
+            .bg(to_hsla(p.floating))
+            .border_1()
+            .border_color(to_hsla(p.stroke_floating))
+            .shadow_md()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .children(boards.iter().enumerate().map(|(bi, (b_slug, b_name, count))| {
+                        let active = b_slug == active_board_key;
+                        let target_slug = if b_slug == "default" {
+                            String::new()
+                        } else {
+                            b_slug.clone()
+                        };
+                        let label = match count {
+                            Some(n) => format!("{b_name} · {n}"),
+                            None => b_name.clone(),
+                        };
+                        div()
+                            .id(SharedString::from(format!("kb-board-{bi}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(if active {
+                                p.surface_brand_selected
+                            } else {
+                                p.surface_keycap
+                            }))
+                            .text_size(hermes_theme::ui_px(11.0))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(to_hsla(if active {
+                                p.text_brand
+                            } else {
+                                p.text_secondary
+                            }))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.state.kanban_slug = target_slug.clone();
+                                this.state.kanban_confirm_delete_board = None;
+                                this.state.kanban_board_menu_open = false;
+                                let _ = this.cmd_tx.send(AppCommand::FetchKanban {
+                                    board: target_slug.clone(),
+                                    include_archived: this.state.kanban_include_archived,
+                                });
+                                cx.notify();
+                            }))
+                            .child(label)
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .pt(px(4.0))
+                    .border_t_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .child(div().w(px(190.0)).child(input_field(
+                        "kb-new-board",
+                        &view.kanban_board_input,
+                        window,
+                        p,
+                        false,
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .id("kb-add-board")
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(hermes_theme::ui_px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                let name =
+                                    this.kanban_board_input.read(cx).text.trim().to_string();
+                                if name.is_empty() {
+                                    return;
+                                }
+                                this.kanban_board_input.update(cx, |i, cx| i.clear(cx));
+                                this.state.kanban_board_menu_open = false;
+                                let _ = this.cmd_tx.send(AppCommand::CreateKanbanBoard { name });
+                                cx.notify();
+                            }))
+                            .child("+ New board"),
+                    )
+                    .child(div().flex_1())
+                    .when(!slug.is_empty() && slug != "default", |row| {
+                        let confirming =
+                            view.state.kanban_confirm_delete_board.as_deref() == Some(slug.as_str());
+                        let sl_del = slug.clone();
+                        let sl_arm = slug.clone();
+                        if confirming {
+                            row.child(
+                                div()
+                                    .id("kb-del-board-confirm")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.danger_tint))
+                                    .text_size(hermes_theme::ui_px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(to_hsla(p.text_danger))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.state.kanban_confirm_delete_board = None;
+                                        this.state.kanban_board_menu_open = false;
+                                        this.state.kanban_slug.clear();
+                                        let _ = this.cmd_tx.send(AppCommand::DeleteKanbanBoard {
+                                            slug: sl_del.clone(),
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child("Confirm archive"),
+                            )
+                            .child(
+                                div()
+                                    .id("kb-del-board-cancel")
+                                    .cursor_pointer()
+                                    .px(px(7.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(hermes_theme::ui_px(11.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        this.state.kanban_confirm_delete_board = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Cancel"),
+                            )
+                        } else {
+                            row.child(
+                                div()
+                                    .id("kb-del-board")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(hermes_theme::ui_px(11.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                        this.state.kanban_confirm_delete_board =
+                                            Some(sl_arm.clone());
+                                        cx.notify();
+                                    }))
+                                    .child("Archive board"),
+                            )
+                        }
+                    }),
+            )
+    });
+
+    let assignee_menu = view.state.kanban_assignee_menu_open.then(|| {
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .p(px(8.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(p.floating))
+            .border_1()
+            .border_color(to_hsla(p.stroke_floating))
+            .shadow_md()
+            .child(
+                div()
+                    .id("kb-filter-all")
+                    .cursor_pointer()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(if view.state.kanban_filter_assignee.is_empty() {
+                        p.surface_brand_selected
+                    } else {
+                        p.surface_keycap
+                    }))
+                    .text_size(hermes_theme::ui_px(11.0))
+                    .text_color(to_hsla(if view.state.kanban_filter_assignee.is_empty() {
+                        p.text_brand
+                    } else {
+                        p.text_secondary
+                    }))
+                    .on_click(cx.listener(|this, _, _win, cx| {
+                        this.state.kanban_filter_assignee.clear();
+                        this.state.kanban_assignee_menu_open = false;
+                        cx.notify();
+                    }))
+                    .child("All bots"),
+            )
+            .child(
+                div()
+                    .id("kb-filter-unassigned")
+                    .cursor_pointer()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(
+                        if view.state.kanban_filter_assignee == "__unassigned__" {
+                            p.surface_brand_selected
+                        } else {
+                            p.surface_keycap
+                        },
+                    ))
+                    .text_size(hermes_theme::ui_px(11.0))
+                    .text_color(to_hsla(
+                        if view.state.kanban_filter_assignee == "__unassigned__" {
+                            p.text_brand
+                        } else {
+                            p.text_secondary
+                        },
+                    ))
+                    .on_click(cx.listener(|this, _, _win, cx| {
+                        this.state.kanban_filter_assignee = "__unassigned__".to_string();
+                        this.state.kanban_assignee_menu_open = false;
+                        cx.notify();
+                    }))
+                    .child("Unassigned"),
+            )
+            .children(view.state.ordered_profiles().into_iter().map(|prof| {
+                let active = view.state.kanban_filter_assignee == prof.name;
+                let pname = prof.name.clone();
+                let label = prof.display_label();
+                let color = prof
+                    .bot_meta_color()
+                    .and_then(parse_hex_color)
+                    .unwrap_or_else(|| agent_tile_color(&pname));
+                let avatar = view.state.profile_avatars.get(&pname);
+                div()
+                    .id(SharedString::from(format!("kb-flt-{pname}")))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(if active {
+                        p.surface_brand_selected
+                    } else {
+                        p.surface_keycap
+                    }))
+                    .text_size(hermes_theme::ui_px(11.0))
+                    .text_color(to_hsla(if active {
+                        p.text_brand
+                    } else {
+                        p.text_secondary
+                    }))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        this.state.kanban_filter_assignee = pname.clone();
+                        this.state.kanban_assignee_menu_open = false;
+                        cx.notify();
+                    }))
+                    .child(render_bot_avatar(avatar, &label, color, 14.0, 999.0))
+                    .child(label)
+            }))
+    });
+
+    let quick_add = view.state.kanban_create_open.then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(10.0))
+            .rounded(px(10.0))
+            .bg(to_hsla(p.surface_machine))
+            .border_1()
+            .border_color(to_hsla(p.stroke_brand))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_w_0().child(input_field(
+                        "kb-new-title",
+                        &view.kanban_title_input,
+                        window,
+                        p,
+                        false,
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .id("kb-create-priority")
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .font_family(FONT_MONO)
+                            .text_size(hermes_theme::ui_px(11.0))
+                            .text_color(to_hsla(p.text_secondary))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                this.state.kanban_create_priority =
+                                    (this.state.kanban_create_priority + 1) % 4;
+                                cx.notify();
+                            }))
+                            .child(format!(
+                                "Priority: {}",
+                                priority_label(view.state.kanban_create_priority)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("kb-add-btn")
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener({
+                                let sl = slug.clone();
+                                move |this, _, _win, cx| {
+                                    let title =
+                                        this.kanban_title_input.read(cx).text.trim().to_string();
+                                    if title.is_empty() {
+                                        return;
+                                    }
+                                    let assignee = (!this.state.kanban_assignee.is_empty())
+                                        .then(|| this.state.kanban_assignee.clone());
+                                    let status = this.state.kanban_create_lane.clone();
+                                    let priority = (this.state.kanban_create_priority > 0)
+                                        .then_some(this.state.kanban_create_priority);
+                                    this.kanban_title_input.update(cx, |i, cx| i.clear(cx));
+                                    this.state.kanban_create_open = false;
+                                    let _ = this.cmd_tx.send(AppCommand::CreateKanbanTask {
+                                        board: sl.clone(),
+                                        title,
+                                        body: None,
+                                        assignee,
+                                        status,
+                                        priority,
+                                    });
+                                    cx.notify();
+                                }
+                            }))
+                            .child("Create"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(hermes_theme::ui_px(10.0))
+                            .text_color(to_hsla(p.text_quaternary))
+                            .pr(px(2.0))
+                            .child("Lane:"),
+                    )
+                    .children(QUICK_CREATE_LANES.iter().map(|&(lk, ll)| {
+                        let active = view.state.kanban_create_lane == lk;
+                        let lk_s = lk.to_string();
+                        div()
+                            .id(SharedString::from(format!("kb-clane-{lk}")))
+                            .cursor_pointer()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(if active {
+                                p.surface_brand_selected
+                            } else {
+                                p.surface_keycap
+                            }))
+                            .text_size(hermes_theme::ui_px(10.0))
+                            .text_color(to_hsla(if active {
+                                p.text_brand
+                            } else {
+                                p.text_secondary
+                            }))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.state.kanban_create_lane = lk_s.clone();
+                                cx.notify();
+                            }))
+                            .child(ll)
+                    }))
+                    .child(
+                        div()
+                            .text_size(hermes_theme::ui_px(10.0))
+                            .text_color(to_hsla(p.text_quaternary))
+                            .pl(px(8.0))
+                            .pr(px(2.0))
+                            .child("Assignee:"),
+                    )
+                    .child(
+                        div()
+                            .id("kb-asg-none")
+                            .cursor_pointer()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(if view.state.kanban_assignee.is_empty() {
+                                p.surface_brand_selected
+                            } else {
+                                p.surface_keycap
+                            }))
+                            .text_size(hermes_theme::ui_px(10.0))
+                            .text_color(to_hsla(if view.state.kanban_assignee.is_empty() {
+                                p.text_brand
+                            } else {
+                                p.text_secondary
+                            }))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                this.state.kanban_assignee.clear();
+                                cx.notify();
+                            }))
+                            .child("None"),
+                    )
+                    .children(view.state.ordered_profiles().into_iter().map(|prof| {
+                        let active = view.state.kanban_assignee == prof.name;
+                        let pname = prof.name.clone();
+                        div()
+                            .id(SharedString::from(format!("kb-asg-{pname}")))
+                            .cursor_pointer()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(if active {
+                                p.surface_brand_selected
+                            } else {
+                                p.surface_keycap
+                            }))
+                            .text_size(hermes_theme::ui_px(10.0))
+                            .text_color(to_hsla(if active {
+                                p.text_brand
+                            } else {
+                                p.text_secondary
+                            }))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.state.kanban_assignee = pname.clone();
+                                cx.notify();
+                            }))
+                            .child(prof.display_label())
+                    })),
+            )
+    });
 
     let mut cols_row = div()
         .id("kb-cols-scroll")
@@ -904,100 +1151,68 @@ pub fn render_board_page(
         .overflow_x_scroll();
 
     let lane_keys: Vec<String> = columns.iter().map(|(k, _, _)| k.clone()).collect();
+    let mut hidden_empty_count = 0usize;
     for (lane_idx, (lane_key, lane_label, lane_raw_tasks)) in columns.iter().enumerate() {
         let filtered = filter_kanban_tasks(
             lane_raw_tasks,
             &view.state.kanban_filter_query,
             &view.state.kanban_filter_assignee,
         );
-        let collapsed = view
-            .state
-            .kanban_collapsed_lanes
-            .get(lane_key)
-            .copied()
-            .unwrap_or(filtered.is_empty());
-        let accent = lane_accent_color(lane_key, p);
-        let key_toggle = lane_key.clone();
-
-        if collapsed {
-            cols_row = cols_row.child(
-                div()
-                    .id(SharedString::from(format!("kb-lane-rail-{lane_key}")))
-                    .cursor_pointer()
-                    .flex_shrink_0()
-                    .w(px(44.0))
-                    .min_h(px(140.0))
-                    .py(px(10.0))
-                    .px(px(4.0))
-                    .rounded(px(8.0))
-                    .bg(to_hsla(p.surface_machine))
-                    .border_1()
-                    .border_color(to_hsla(p.stroke_hairline))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(8.0))
-                    .hover(move |s| s.bg(hover))
-                    .on_click(cx.listener(move |this, _, _win, cx| {
-                        this.state
-                            .kanban_collapsed_lanes
-                            .insert(key_toggle.clone(), false);
-                        cx.notify();
-                    }))
-                    .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(to_hsla(accent)))
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(hermes_theme::ui_px(10.0))
-                            .text_color(to_hsla(p.text_quaternary))
-                            .child(filtered.len().to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_size(hermes_theme::ui_px(10.0))
-                            .text_color(to_hsla(p.text_secondary))
-                            .truncate()
-                            .max_w(px(36.0))
-                            .child(lane_label.clone()),
-                    ),
-            );
+        if hide_empty && filtered.is_empty() {
+            hidden_empty_count += 1;
             continue;
         }
+        let accent = lane_accent_color(lane_key, p);
+        let lane_key_over = lane_key.clone();
+        let lane_key_drop = lane_key.clone();
+        let lane_key_add = lane_key.clone();
+        let board_drop = slug.clone();
+        let drop_border = to_hsla(p.stroke_brand);
 
         let mut col = div()
+            .id(SharedString::from(format!("kb-lane-{lane_key}")))
             .flex_shrink_0()
-            .w(px(264.0))
+            .w(px(276.0))
+            .min_h(px(260.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .p(px(8.0))
-            .rounded(px(8.0))
+            .gap(px(8.0))
+            .p(px(10.0))
+            .rounded(px(10.0))
             .bg(to_hsla(p.surface_machine))
             .border_1()
             .border_color(to_hsla(p.stroke_hairline))
+            .drag_over::<DraggedKanbanTask>(move |style, dragged, _win, _cx| {
+                if dragged.from_lane != lane_key_over {
+                    style.border_color(drop_border)
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, dragged: &DraggedKanbanTask, _win, cx| {
+                if dragged.from_lane != lane_key_drop {
+                    let _ = this.cmd_tx.send(AppCommand::MoveKanbanTask {
+                        board: board_drop.clone(),
+                        task_id: dragged.task_id.clone(),
+                        status: lane_key_drop.clone(),
+                    });
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
-                    .id(SharedString::from(format!("kb-lane-hdr-{lane_key}")))
-                    .cursor_pointer()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .pb(px(5.0))
-                    .border_b_1()
-                    .border_color(to_hsla(p.stroke_hairline))
-                    .on_click(cx.listener(move |this, _, _win, cx| {
-                        this.state
-                            .kanban_collapsed_lanes
-                            .insert(key_toggle.clone(), true);
-                        cx.notify();
-                    }))
+                    .px(px(2.0))
+                    .pb(px(4.0))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(7.0))
                             .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(to_hsla(accent)))
                             .child(
                                 div()
@@ -1005,14 +1220,35 @@ pub fn render_board_page(
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(to_hsla(p.text_primary))
                                     .child(lane_label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(999.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .font_family(FONT_MONO)
+                                    .text_size(hermes_theme::ui_px(10.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .child(filtered.len().to_string()),
                             ),
                     )
                     .child(
                         div()
-                            .font_family(FONT_MONO)
-                            .text_size(hermes_theme::ui_px(11.0))
+                            .id(SharedString::from(format!("kb-lane-add-{lane_key}")))
+                            .cursor_pointer()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .text_size(hermes_theme::ui_px(13.0))
                             .text_color(to_hsla(p.text_quaternary))
-                            .child(filtered.len().to_string()),
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.state.kanban_create_lane = lane_key_add.clone();
+                                this.state.kanban_create_open = true;
+                                cx.notify();
+                            }))
+                            .child("+"),
                     ),
             );
 
@@ -1020,10 +1256,10 @@ pub fn render_board_page(
             col = col.child(
                 div()
                     .px(px(6.0))
-                    .py(px(12.0))
+                    .py(px(14.0))
                     .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_quaternary))
-                    .child("No tasks"),
+                    .child("Drop tasks here"),
             );
         }
 
@@ -1082,6 +1318,23 @@ pub fn render_board_page(
             let sl_r = slug.clone();
             let sl_q = slug.clone();
 
+            let drag_bg = p.floating;
+            let drag_border = p.stroke_brand;
+            let drag_text = p.text_primary;
+            let has_top_badges = is_running || priority > 0 || warn_count > 0;
+            let assignee_profile = (!assignee.is_empty()).then(|| {
+                let prof = view.state.profiles.iter().find(|pr| pr.name == assignee);
+                let label = prof
+                    .map(hermes_protocol::ProfileRow::display_label)
+                    .unwrap_or_else(|| assignee.clone());
+                let color = prof
+                    .and_then(hermes_protocol::ProfileRow::bot_meta_color)
+                    .and_then(parse_hex_color)
+                    .unwrap_or_else(|| agent_tile_color(&assignee));
+                let avatar = view.state.profile_avatars.get(&assignee);
+                (label, color, avatar)
+            });
+
             col = col.child(
                 div()
                     .id(SharedString::from(format!("kb-card-{tid}")))
@@ -1091,10 +1344,10 @@ pub fn render_board_page(
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap(px(5.0))
-                    .p(px(9.0))
-                    .rounded(px(7.0))
-                    .bg(to_hsla(p.canvas))
+                    .gap(px(6.0))
+                    .p(px(11.0))
+                    .rounded(px(8.0))
+                    .bg(to_hsla(p.elevated))
                     .border_1()
                     .border_color(to_hsla(if selected {
                         p.stroke_brand
@@ -1102,79 +1355,74 @@ pub fn render_board_page(
                         p.stroke_hairline
                     }))
                     .hover(move |s| s.bg(hover))
+                    .on_drag(
+                        DraggedKanbanTask {
+                            task_id: tid.clone(),
+                            title: title.clone(),
+                            from_lane: lane_key.clone(),
+                        },
+                        move |drag, _pos, _win, cx| {
+                            cx.new(|_| DraggedKanbanTaskView {
+                                title: drag.title.clone(),
+                                bg: drag_bg,
+                                border: drag_border,
+                                text: drag_text,
+                            })
+                        },
+                    )
                     .on_click(cx.listener(move |this, _, _win, cx| {
                         if !tid_open.is_empty() {
                             this.open_kanban_task(tid_open.clone(), cx);
                         }
                     }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .when(is_running, |d| {
-                                        d.child(render_smooth_spinner(
-                                            SharedString::from(format!("kb-card-spin-{tid}")),
-                                            10.0,
-                                            p.status_online,
-                                        ))
-                                    })
-                                    .child(
+                    .when(has_top_badges, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.0))
+                                .when(is_running, |r| {
+                                    r.child(render_smooth_spinner(
+                                        SharedString::from(format!("kb-card-spin-{tid}")),
+                                        10.0,
+                                        p.status_online,
+                                    ))
+                                })
+                                .when_some(priority_chip(priority, p), |r, (lbl, bg, ink)| {
+                                    r.child(
                                         div()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(3.0))
+                                            .bg(to_hsla(bg))
                                             .font_family(FONT_MONO)
-                                            .text_size(hermes_theme::ui_px(10.0))
-                                            .text_color(to_hsla(p.text_quaternary))
-                                            .child(short_id(&tid)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .when_some(priority_chip(priority, p), |d, (lbl, bg, ink)| {
-                                        d.child(
-                                            div()
-                                                .px(px(4.0))
-                                                .py(px(1.0))
-                                                .rounded(px(3.0))
-                                                .bg(to_hsla(bg))
-                                                .font_family(FONT_MONO)
-                                                .text_size(hermes_theme::ui_px(9.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(to_hsla(ink))
-                                                .child(lbl),
-                                        )
-                                    })
-                                    .when(warn_count > 0, |d| {
-                                        d.child(
-                                            div()
-                                                .px(px(4.0))
-                                                .py(px(1.0))
-                                                .rounded(px(3.0))
-                                                .bg(to_hsla(p.danger_tint))
-                                                .font_family(FONT_MONO)
-                                                .text_size(hermes_theme::ui_px(9.0))
-                                                .text_color(to_hsla(p.text_danger))
-                                                .child(format!("!{warn_count}")),
-                                        )
-                                    }),
-                            ),
-                    )
+                                            .text_size(hermes_theme::ui_px(9.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(to_hsla(ink))
+                                            .child(lbl),
+                                    )
+                                })
+                                .when(warn_count > 0, |r| {
+                                    r.child(
+                                        div()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(3.0))
+                                            .bg(to_hsla(p.danger_tint))
+                                            .font_family(FONT_MONO)
+                                            .text_size(hermes_theme::ui_px(9.0))
+                                            .text_color(to_hsla(p.text_danger))
+                                            .child(format!("!{warn_count}")),
+                                    )
+                                }),
+                        )
+                    })
                     .child(
                         div()
                             .w_full()
                             .min_w_0()
-                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_size(hermes_theme::ui_px(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(to_hsla(p.text_primary))
                             .child(title),
@@ -1185,7 +1433,7 @@ pub fn render_board_page(
                                 .w_full()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_size(hermes_theme::ui_px(11.5))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child(s),
                         )
@@ -1219,13 +1467,24 @@ pub fn render_board_page(
                                     .items_center()
                                     .gap(px(6.0))
                                     .min_w_0()
-                                    .when(!assignee.is_empty(), |d| {
+                                    .when_some(assignee_profile, |d, (label, color, avatar)| {
                                         d.child(
                                             div()
-                                                .truncate()
-                                                .text_size(hermes_theme::ui_px(10.0))
-                                                .text_color(to_hsla(p.text_brand))
-                                                .child(format!("@{assignee}")),
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .min_w_0()
+                                                .child(render_bot_avatar(
+                                                    avatar, &label, color, 16.0, 999.0,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(hermes_theme::ui_px(10.5))
+                                                        .text_color(to_hsla(p.text_secondary))
+                                                        .child(label),
+                                                ),
                                         )
                                     })
                                     .when_some(progress, |d, (done, total)| {
@@ -1342,6 +1601,26 @@ pub fn render_board_page(
         }
         cols_row = cols_row.child(col);
     }
+    if hidden_empty_count > 0 {
+        cols_row = cols_row.child(
+            div()
+                .id("kb-show-empty-chip")
+                .cursor_pointer()
+                .flex_shrink_0()
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(10.0))
+                .bg(to_hsla(p.surface_keycap))
+                .text_size(hermes_theme::ui_px(11.0))
+                .text_color(to_hsla(p.text_tertiary))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(|this, _, _win, cx| {
+                    this.state.kanban_hide_empty_lanes = false;
+                    cx.notify();
+                }))
+                .child(format!("Show {hidden_empty_count} empty")),
+        );
+    }
 
     div()
         .flex()
@@ -1349,11 +1628,6 @@ pub fn render_board_page(
         .w_full()
         .min_w_0()
         .gap(px(12.0))
-        .child(page_header(
-            &format!("BOARD ({total_tasks})"),
-            "Multi-agent Kanban board backed by /api/plugins/kanban/*. Click any card for details, logs, and comments.",
-            p,
-        ))
         .when_some(view.state.kanban_status_msg.clone(), |d, msg| {
             d.child(
                 div()
@@ -1366,9 +1640,10 @@ pub fn render_board_page(
                     .child(msg),
             )
         })
-        .child(board_bar)
-        .child(filter_bar)
-        .child(quick_add)
+        .child(toolbar)
+        .children(board_menu)
+        .children(assignee_menu)
+        .children(quick_add)
         .child(cols_row)
 }
 

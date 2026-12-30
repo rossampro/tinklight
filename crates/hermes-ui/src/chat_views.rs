@@ -21,6 +21,57 @@ use crate::state::{ChatMessage, MessageRole, PendingRequest, extract_html_code_b
 
 /// Detect an active `@ref` token at the end of the composer text.
 /// Returns `(byte_start_of_at, query_after_at)` when preceded by start-of-string or whitespace.
+/// Find the active `/command` or `/skill` token around `cursor` anywhere in `text`.
+/// Returns `(token_start, token_end, query_after_slash)` where `token_start` is at start
+/// of input or preceded by whitespace (so URLs like `https://a/b` never trigger it).
+pub fn active_slash_token(text: &str, cursor: usize) -> Option<(usize, usize, &str)> {
+    let mut cur = cursor.min(text.len());
+    while cur > 0 && !text.is_char_boundary(cur) {
+        cur -= 1;
+    }
+    let start = text[..cur]
+        .rfind(char::is_whitespace)
+        .map(|i| {
+            let ch = text[i..].chars().next().unwrap_or(' ');
+            i + ch.len_utf8()
+        })
+        .unwrap_or(0);
+    let end = text[cur..]
+        .find(char::is_whitespace)
+        .map(|rel| cur + rel)
+        .unwrap_or(text.len());
+    let token = &text[start..end];
+    if !token.starts_with('/') {
+        return None;
+    }
+    if start > 0 && !text[..start].chars().last().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let q_end = cur.max(start + 1).min(end);
+    Some((start, end, &text[start + 1..q_end]))
+}
+
+#[cfg(test)]
+mod slash_token_tests {
+    use super::*;
+
+    #[test]
+    fn active_slash_token_matches_start_mid_line_and_ignores_urls() {
+        assert_eq!(active_slash_token("/rev", 4), Some((0, 4, "rev")));
+        assert_eq!(
+            active_slash_token("please run /ross-docs now", 21),
+            Some((11, 21, "ross-docs"))
+        );
+        assert_eq!(
+            active_slash_token("line1\n/sk", 9),
+            Some((6, 9, "sk"))
+        );
+        assert_eq!(active_slash_token("see https://example.com/foo", 27), None);
+        assert_eq!(active_slash_token("hello world", 5), None);
+        assert_eq!(active_slash_token("/done next", 10), None);
+    }
+}
+
 pub fn active_at_token(text: &str) -> Option<(usize, &str)> {
     let at_pos = text.rfind('@')?;
     if at_pos > 0 {
@@ -2473,12 +2524,13 @@ pub fn render_composer(
     let p = &view.state.palette;
     let is_streaming = view.state.active_transcript().is_some_and(|t| t.running);
     let comp_text = view.composer_input.read(cx).text.clone();
+    let comp_cursor = view.composer_input.read(cx).cursor;
     let comp_focused = view.composer_input.read(cx).focus_handle.is_focused(window);
     let comp_fh = view.composer_input.read(cx).focus_handle.clone();
     let hover = to_hsla(p.surface_hover);
 
-    let slash_matches = if comp_text.starts_with('/') && !comp_text.contains(' ') {
-        let q = comp_text.trim_start_matches('/');
+    let active_slash = active_slash_token(&comp_text, comp_cursor).map(|(s, e, q)| (s, e, q.to_string()));
+    let slash_matches = if let Some((_, _, ref q)) = active_slash {
         fuzzy_rank(q, &view.state.slash_suggestions, |s| &s.name)
             .into_iter()
             .map(|(i, _)| view.state.slash_suggestions[i].clone())
@@ -2556,7 +2608,18 @@ pub fn render_composer(
             .overflow_y_scroll()
             .track_scroll(&view.slash_scroll);
         for (i, item) in slash_matches.iter().enumerate() {
-            let chosen = format!("{} ", item.name);
+            let (tok_start, tok_end) = active_slash
+                .as_ref()
+                .map(|(s, e, _)| (*s, *e))
+                .unwrap_or((0, comp_text.len()));
+            let insert_text = format!("{} ", item.name);
+            let chosen = format!(
+                "{}{}{}",
+                &comp_text[..tok_start],
+                insert_text,
+                &comp_text[tok_end..]
+            );
+            let new_cursor = tok_start + insert_text.len();
             let is_sel = i == sel;
             list = list.child(
                 div()
@@ -2578,8 +2641,12 @@ pub fn render_composer(
                     }))
                     .hover(move |s| s.bg(hover))
                     .on_click(cx.listener(move |this, _, win, cx| {
-                        this.composer_input
-                            .update(cx, |inp, cx| inp.set_text(chosen.clone(), cx));
+                        this.composer_input.update(cx, |inp, cx| {
+                            inp.set_text(chosen.clone(), cx);
+                            inp.cursor = new_cursor.min(inp.text.len());
+                            inp.selection_anchor = None;
+                            cx.notify();
+                        });
                         let fh = this.composer_input.read(cx).focus_handle.clone();
                         win.focus(&fh, cx);
                     }))
@@ -4288,6 +4355,94 @@ pub fn render_composer(
                                     }))
                                     .child("+ Attach"),
                             )
+                            .child({
+                                let primary = to_hsla(p.text_primary);
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .id("fmt-bold")
+                                            .cursor_pointer()
+                                            .px(px(5.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(to_hsla(p.text_tertiary))
+                                            .hover(move |s| s.bg(hover).text_color(primary))
+                                            .on_click(cx.listener(|this, _, win, cx| {
+                                                this.composer_input.update(cx, |inp, cx| {
+                                                    inp.wrap_selection("**", "**", cx);
+                                                });
+                                                let fh = this.composer_input.read(cx).focus_handle.clone();
+                                                win.focus(&fh, cx);
+                                            }))
+                                            .child("B"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("fmt-italic")
+                                            .cursor_pointer()
+                                            .px(px(5.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
+                                            .italic()
+                                            .text_color(to_hsla(p.text_tertiary))
+                                            .hover(move |s| s.bg(hover).text_color(primary))
+                                            .on_click(cx.listener(|this, _, win, cx| {
+                                                this.composer_input.update(cx, |inp, cx| {
+                                                    inp.wrap_selection("*", "*", cx);
+                                                });
+                                                let fh = this.composer_input.read(cx).focus_handle.clone();
+                                                win.focus(&fh, cx);
+                                            }))
+                                            .child("I"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("fmt-strike")
+                                            .cursor_pointer()
+                                            .px(px(5.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
+                                            .line_through()
+                                            .text_color(to_hsla(p.text_tertiary))
+                                            .hover(move |s| s.bg(hover).text_color(primary))
+                                            .on_click(cx.listener(|this, _, win, cx| {
+                                                this.composer_input.update(cx, |inp, cx| {
+                                                    inp.wrap_selection("~~", "~~", cx);
+                                                });
+                                                let fh = this.composer_input.read(cx).focus_handle.clone();
+                                                win.focus(&fh, cx);
+                                            }))
+                                            .child("S"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("fmt-code")
+                                            .cursor_pointer()
+                                            .px(px(5.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .font_family(FONT_MONO)
+                                            .text_size(hermes_theme::ui_px(10.5))
+                                            .text_color(to_hsla(p.text_tertiary))
+                                            .hover(move |s| s.bg(hover).text_color(primary))
+                                            .on_click(cx.listener(|this, _, win, cx| {
+                                                this.composer_input.update(cx, |inp, cx| {
+                                                    inp.wrap_selection("`", "`", cx);
+                                                });
+                                                let fh = this.composer_input.read(cx).focus_handle.clone();
+                                                win.focus(&fh, cx);
+                                            }))
+                                            .child("</>"),
+                                    )
+                            })
                             .child({
                                 let recording = view.state.voice_recording;
                                 div()

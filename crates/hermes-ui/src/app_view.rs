@@ -284,6 +284,7 @@ impl HermesAppView {
                 .with_font_size(init_chat_fs + 1.0)
                 .with_fixed_font_size()
                 .with_intercept_arrows(true)
+                .with_markdown_highlight()
         });
         let search_input = cx.new(|cx| TextInput::new(cx, "Filter chats…", false, false));
         let palette_input = cx.new(|cx| {
@@ -354,6 +355,7 @@ impl HermesAppView {
             TextInput::new(cx, "Message split chat…", true, false)
                 .with_font_size(init_chat_fs)
                 .with_fixed_font_size()
+                .with_markdown_highlight()
         });
         let library_search_input =
             cx.new(|cx| TextInput::new(cx, "Filter library…", false, false));
@@ -621,8 +623,11 @@ impl HermesAppView {
                     cx.notify();
                 }
                 TextInputAction::Up => {
-                    let cur = this.composer_input.read(cx).text.clone();
-                    if cur.starts_with('/') && !cur.contains(' ') {
+                    let (cur, cur_pos) = {
+                        let inp = this.composer_input.read(cx);
+                        (inp.text.clone(), inp.cursor)
+                    };
+                    if crate::chat_views::active_slash_token(&cur, cur_pos).is_some() {
                         this.state.slash_selected = this.state.slash_selected.saturating_sub(1);
                         this.slash_scroll.scroll_to_item(this.state.slash_selected);
                         cx.notify();
@@ -653,9 +658,11 @@ impl HermesAppView {
                     }
                 }
                 TextInputAction::Down => {
-                    let cur = this.composer_input.read(cx).text.clone();
-                    if cur.starts_with('/') && !cur.contains(' ') {
-                        let q = cur.trim_start_matches('/');
+                    let (cur, cur_pos) = {
+                        let inp = this.composer_input.read(cx);
+                        (inp.text.clone(), inp.cursor)
+                    };
+                    if let Some((_, _, q)) = crate::chat_views::active_slash_token(&cur, cur_pos) {
                         let count = fuzzy_rank(q, &this.state.slash_suggestions, |s| &s.name).len();
                         if count > 0 {
                             this.state.slash_selected =
@@ -704,16 +711,31 @@ impl HermesAppView {
                     }
                 }
                 TextInputAction::Tab => {
-                    let cur = this.composer_input.read(cx).text.clone();
-                    if cur.starts_with('/') && !cur.contains(' ') {
-                        let q = cur.trim_start_matches('/');
+                    let (cur, cur_pos) = {
+                        let inp = this.composer_input.read(cx);
+                        (inp.text.clone(), inp.cursor)
+                    };
+                    if let Some((tok_start, tok_end, q)) =
+                        crate::chat_views::active_slash_token(&cur, cur_pos)
+                    {
                         let ranked = fuzzy_rank(q, &this.state.slash_suggestions, |s| &s.name);
                         if !ranked.is_empty() {
                             let idx = this.state.slash_selected.min(ranked.len() - 1);
-                            let picked =
+                            let insert_text =
                                 format!("{} ", this.state.slash_suggestions[ranked[idx].0].name);
-                            this.composer_input
-                                .update(cx, |inp, cx| inp.set_text(picked, cx));
+                            let picked = format!(
+                                "{}{}{}",
+                                &cur[..tok_start],
+                                insert_text,
+                                &cur[tok_end..]
+                            );
+                            let new_cursor = tok_start + insert_text.len();
+                            this.composer_input.update(cx, |inp, cx| {
+                                inp.set_text(picked, cx);
+                                inp.cursor = new_cursor.min(inp.text.len());
+                                inp.selection_anchor = None;
+                                cx.notify();
+                            });
                         }
                     } else if let Some((at_pos, q)) = crate::chat_views::active_at_token(&cur) {
                         let cands = crate::bot_mentions::build_at_completion_candidates(

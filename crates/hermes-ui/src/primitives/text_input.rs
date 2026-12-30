@@ -4,10 +4,11 @@ use std::rc::Rc;
 
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, Edges,
-    Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
-    ImageFormat, InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedText, SharedString, Style,
-    TextAlign, TextRun, TextSelectionKind, Window, div, point, prelude::*, px, relative, size,
+    Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight,
+    GlobalElementId, Hsla, ImageFormat, InspectorElementId, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedText,
+    SharedString, StrikethroughStyle, Style, TextAlign, TextRun, TextSelectionKind, Window, div,
+    point, prelude::*, px, relative, size,
 };
 use hermes_theme::{PortalPalette, TYPE_BODY, to_hsla};
 
@@ -47,6 +48,7 @@ pub struct TextInput {
     pub read_only: bool,
     pub max_height: Option<f32>,
     pub intercept_arrows: bool,
+    pub markdown_highlight: bool,
     pub font_size: f32,
     pub scale_with_rem: bool,
     pub focus_handle: FocusHandle,
@@ -84,6 +86,7 @@ impl TextInput {
             read_only: false,
             max_height: if multiline { Some(160.0) } else { None },
             intercept_arrows: false,
+            markdown_highlight: false,
             font_size: TYPE_BODY,
             scale_with_rem: true,
             focus_handle: cx.focus_handle(),
@@ -113,6 +116,60 @@ impl TextInput {
     pub fn with_intercept_arrows(mut self, intercept: bool) -> Self {
         self.intercept_arrows = intercept;
         self
+    }
+
+    pub fn with_markdown_highlight(mut self) -> Self {
+        self.markdown_highlight = true;
+        self
+    }
+
+    /// Wrap or unwrap the current selection (or insert markers centered at caret) with markdown syntax.
+    pub fn wrap_selection(&mut self, prefix: &str, suffix: &str, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        self.push_undo();
+        if let Some(range) = self.selection_range()
+            && !range.is_empty()
+        {
+            let selected = self.text[range.clone()].to_string();
+            let already_inside = selected.len() >= prefix.len() + suffix.len()
+                && selected.starts_with(prefix)
+                && selected.ends_with(suffix);
+            let already_outside = range.start >= prefix.len()
+                && range.end + suffix.len() <= self.text.len()
+                && &self.text[range.start - prefix.len()..range.start] == prefix
+                && &self.text[range.end..range.end + suffix.len()] == suffix;
+            if already_inside {
+                let inner = &selected[prefix.len()..selected.len() - suffix.len()];
+                let new_end = range.start + inner.len();
+                self.text.replace_range(range.clone(), inner);
+                self.selection_anchor = Some(range.start);
+                self.cursor = new_end;
+            } else if already_outside {
+                let new_start = range.start - prefix.len();
+                let new_end = new_start + selected.len();
+                self.text
+                    .replace_range(new_start..range.end + suffix.len(), &selected);
+                self.selection_anchor = Some(new_start);
+                self.cursor = new_end;
+            } else {
+                let replacement = format!("{prefix}{selected}{suffix}");
+                let new_start = range.start + prefix.len();
+                let new_end = new_start + selected.len();
+                self.text.replace_range(range, &replacement);
+                self.selection_anchor = Some(new_start);
+                self.cursor = new_end;
+            }
+        } else {
+            let pos = self.cursor.min(self.text.len());
+            self.text.insert_str(pos, &format!("{prefix}{suffix}"));
+            self.cursor = pos + prefix.len();
+            self.selection_anchor = None;
+        }
+        *self.follow_caret.borrow_mut() = true;
+        cx.emit(TextInputAction::Changed(self.text.clone()));
+        cx.notify();
     }
 
     pub fn set_text(&mut self, next: String, cx: &mut Context<Self>) {
@@ -412,6 +469,22 @@ impl TextInput {
                     cx.notify();
                     return;
                 }
+                "b" if self.markdown_highlight && !self.read_only => {
+                    self.wrap_selection("**", "**", cx);
+                    return;
+                }
+                "i" if self.markdown_highlight && !self.read_only => {
+                    self.wrap_selection("*", "*", cx);
+                    return;
+                }
+                "e" if self.markdown_highlight && !self.read_only => {
+                    self.wrap_selection("`", "`", cx);
+                    return;
+                }
+                "x" if shift && self.markdown_highlight && !self.read_only => {
+                    self.wrap_selection("~~", "~~", cx);
+                    return;
+                }
                 "z" if !self.read_only => {
                     let changed = if shift { self.redo() } else { self.undo() };
                     if changed {
@@ -709,6 +782,9 @@ impl TextInput {
                 placeholder_color: to_hsla(palette.text_tertiary),
                 selection_color: to_hsla(palette.surface_brand_selected),
                 caret_color: to_hsla(palette.text_brand),
+                markdown_highlight: self.markdown_highlight,
+                syntax_color: to_hsla(palette.text_quaternary),
+                accent_color: to_hsla(palette.text_brand),
                 scroll_y: Rc::clone(&self.scroll_y),
                 follow_caret: Rc::clone(&self.follow_caret),
                 last_max_scroll: Rc::clone(&self.last_max_scroll),
@@ -802,6 +878,9 @@ struct TextInputElement {
     placeholder_color: Hsla,
     selection_color: Hsla,
     caret_color: Hsla,
+    markdown_highlight: bool,
+    syntax_color: Hsla,
+    accent_color: Hsla,
     scroll_y: Rc<RefCell<f32>>,
     follow_caret: Rc<RefCell<bool>>,
     last_max_scroll: Rc<RefCell<f32>>,
@@ -852,6 +931,9 @@ impl Element for TextInputElement {
             self.text_color
         };
         let measure_font = font.clone();
+        let md_hl = self.markdown_highlight && !self.is_placeholder;
+        let syntax_color = self.syntax_color;
+        let accent_color = self.accent_color;
 
         let layout_id =
             window.request_measured_layout(style, move |known_dimensions, available_space, window, _cx| {
@@ -870,18 +952,28 @@ impl Element for TextInputElement {
                 let height = if display_text.is_empty() {
                     line_height
                 } else {
-                    let run = TextRun {
-                        len: display_text.len(),
-                        font: measure_font.clone(),
-                        color,
-                        ..Default::default()
+                    let runs: Vec<TextRun> = if md_hl {
+                        build_markdown_text_runs(
+                            &display_text,
+                            &measure_font,
+                            color,
+                            syntax_color,
+                            accent_color,
+                        )
+                    } else {
+                        vec![TextRun {
+                            len: display_text.len(),
+                            font: measure_font.clone(),
+                            color,
+                            ..Default::default()
+                        }]
                     };
                     window
                         .text_system()
                         .shape_text(
                             display_text.clone(),
                             font_size,
-                            &[run],
+                            &runs,
                             wrap_w.map(|w| w.max(px(1.0))),
                             None,
                         )
@@ -924,11 +1016,21 @@ impl Element for TextInputElement {
         let shaped = if self.display_text.is_empty() {
             None
         } else {
-            let run = TextRun {
-                len: self.display_text.len(),
-                font: layout.font.clone(),
-                color,
-                ..Default::default()
+            let runs: Vec<TextRun> = if self.markdown_highlight && !self.is_placeholder {
+                build_markdown_text_runs(
+                    &self.display_text,
+                    &layout.font,
+                    color,
+                    self.syntax_color,
+                    self.accent_color,
+                )
+            } else {
+                vec![TextRun {
+                    len: self.display_text.len(),
+                    font: layout.font.clone(),
+                    color,
+                    ..Default::default()
+                }]
             };
             let wrap_width = if self.multiline {
                 Some(bounds.size.width.max(px(1.0)))
@@ -940,7 +1042,7 @@ impl Element for TextInputElement {
                 .shape_text(
                     self.display_text.clone(),
                     layout.font_size,
-                    &[run],
+                    &runs,
                     wrap_width,
                     None,
                 )
@@ -1155,6 +1257,123 @@ pub fn vertical_line_fallback(s: &str, cursor: usize, delta_lines: i32) -> Optio
     Some(ts + offset)
 }
 
+/// Scan raw markdown text into GPUI `TextRun`s preserving exact byte offsets.
+/// Unclosed markers fall back to plain text so typing never flickers.
+pub fn build_markdown_text_runs(
+    text: &str,
+    base_font: &Font,
+    base_color: Hsla,
+    syntax_color: Hsla,
+    accent_color: Hsla,
+) -> Vec<TextRun> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut runs = Vec::new();
+    let mut push = |len: usize, font: Font, color: Hsla, strike: bool| {
+        if len == 0 {
+            return;
+        }
+        runs.push(TextRun {
+            len,
+            font,
+            color,
+            strikethrough: strike.then_some(StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(color),
+            }),
+            ..Default::default()
+        });
+    };
+
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let line_end = text[pos..]
+            .find('\n')
+            .map(|rel| pos + rel)
+            .unwrap_or(bytes.len());
+        let line = &text[pos..line_end];
+
+        // Heading prefix: "# " .. "###### "
+        let hashes = line.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && line.as_bytes().get(hashes) == Some(&b' ') {
+            let mut hfont = base_font.clone();
+            hfont.weight = FontWeight::BOLD;
+            push(hashes + 1, base_font.clone(), syntax_color, false);
+            push(line.len() - (hashes + 1), hfont, accent_color, false);
+        } else if let Some(rest) = line.strip_prefix("> ") {
+            let mut qfont = base_font.clone();
+            qfont.style = FontStyle::Italic;
+            let mut qcolor = base_color;
+            qcolor.alpha *= 0.85;
+            push(2, base_font.clone(), syntax_color, false);
+            push(rest.len(), qfont, qcolor, false);
+        } else {
+            let mut i = 0usize;
+            let mut plain_start = 0usize;
+            while i < line.len() {
+                let tail = &line[i..];
+                let matched = if tail.starts_with("`") {
+                    tail[1..].find('`').filter(|&n| n > 0).map(|n| {
+                        let mut f = base_font.clone();
+                        f.family = hermes_theme::FONT_MONO.into();
+                        (1usize, n, f, accent_color, false)
+                    })
+                } else if tail.starts_with("***") {
+                    tail[3..].find("***").filter(|&n| n > 0).map(|n| {
+                        let mut f = base_font.clone();
+                        f.weight = FontWeight::BOLD;
+                        f.style = FontStyle::Italic;
+                        (3usize, n, f, base_color, false)
+                    })
+                } else if tail.starts_with("**") {
+                    tail[2..].find("**").filter(|&n| n > 0).map(|n| {
+                        let mut f = base_font.clone();
+                        f.weight = FontWeight::BOLD;
+                        (2usize, n, f, base_color, false)
+                    })
+                } else if tail.starts_with("~~") {
+                    tail[2..].find("~~").filter(|&n| n > 0).map(|n| {
+                        (2usize, n, base_font.clone(), base_color, true)
+                    })
+                } else if tail.starts_with('*') && !tail.starts_with("**") {
+                    tail[1..]
+                        .find('*')
+                        .filter(|&n| n > 0)
+                        .map(|n| {
+                            let mut f = base_font.clone();
+                            f.style = FontStyle::Italic;
+                            (1usize, n, f, base_color, false)
+                        })
+                } else {
+                    None
+                };
+
+                if let Some((delim_len, inner_len, font, color, strike)) = matched {
+                    push(i - plain_start, base_font.clone(), base_color, false);
+                    push(delim_len, base_font.clone(), syntax_color, false);
+                    push(inner_len, font, color, strike);
+                    push(delim_len, base_font.clone(), syntax_color, false);
+                    i += delim_len + inner_len + delim_len;
+                    plain_start = i;
+                } else {
+                    i = next_char_boundary(line, i);
+                }
+            }
+            push(line.len() - plain_start, base_font.clone(), base_color, false);
+        }
+
+        if line_end < bytes.len() {
+            push(1, base_font.clone(), base_color, false);
+            pos = line_end + 1;
+        } else {
+            break;
+        }
+    }
+    runs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1201,5 +1420,30 @@ mod tests {
         assert_eq!(display_byte_offset("ab c", 3, true), 9);
         assert_eq!(display_byte_offset("ab c", 4, true), 12);
         assert_eq!(display_byte_offset(utf8, 3, true), 6);
+    }
+
+    #[test]
+    fn build_markdown_text_runs_covers_exact_byte_length() {
+        let font = gpui::font("Mona Sans");
+        let base = gpui::hsla(0.0, 0.0, 0.9, 1.0);
+        let syntax = gpui::hsla(0.0, 0.0, 0.5, 1.0);
+        let accent = gpui::hsla(0.6, 0.7, 0.6, 1.0);
+        let samples = [
+            "plain text",
+            "**bold** and *italic* and ***both***",
+            "~~struck~~ and `code()`",
+            "# Heading\n> quote\n*unclosed and **also open",
+            "emoji 💜 **héllo** `a+b`",
+        ];
+        for s in samples {
+            let runs = build_markdown_text_runs(s, &font, base, syntax, accent);
+            let total: usize = runs.iter().map(|r| r.len).sum();
+            assert_eq!(total, s.len(), "byte mismatch for {s:?}");
+            let mut offset = 0usize;
+            for r in &runs {
+                offset += r.len;
+                assert!(s.is_char_boundary(offset), "split UTF-8 in {s:?}");
+            }
+        }
     }
 }
