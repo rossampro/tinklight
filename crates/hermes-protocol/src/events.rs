@@ -189,6 +189,78 @@ pub enum GatewayEvent {
     ConnectionUpdate {
         raw: Value,
     },
+    Error {
+        message: String,
+        code: Option<String>,
+        raw: Value,
+    },
+    Notice {
+        message: String,
+    },
+    NotificationShow {
+        key: Option<String>,
+        text: String,
+        detail: Option<String>,
+        level: String,
+        kind: String,
+        ttl_ms: Option<u64>,
+    },
+    NotificationClear {
+        key: String,
+        scope: Option<String>,
+    },
+    SideAgentComplete {
+        kind: String,
+        task_id: Option<String>,
+        question: Option<String>,
+        text: String,
+    },
+    PluginCard {
+        plugin_id: String,
+        card_id: String,
+        text: String,
+    },
+    SessionReclaimed {
+        session_id: String,
+        stored_session_id: Option<String>,
+        reason: Option<String>,
+    },
+    SessionReplayGap {
+        session_id: Option<String>,
+    },
+    SessionUpdated {
+        raw: Value,
+    },
+    SessionsChanged {
+        raw: Value,
+    },
+    LiveSyncChanged {
+        kind: String,
+        raw: Value,
+    },
+    ToolOutputRisk {
+        tool_id: String,
+        name: String,
+        risk: String,
+        findings: Vec<String>,
+        redacted: bool,
+    },
+    MessageReaction {
+        row_id: i64,
+        reactions: Vec<String>,
+        role: Option<String>,
+    },
+    PaneReveal {
+        pane: String,
+    },
+    BrowserProgress {
+        message: String,
+        level: Option<String>,
+    },
+    BillingStepUp {
+        verification_url: String,
+        user_code: String,
+    },
     Unknown {
         event_type: String,
         raw: Value,
@@ -354,6 +426,108 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
         },
         "connection.request" => GatewayEvent::ConnectionRequest { raw: p },
         "connection.update" => GatewayEvent::ConnectionUpdate { raw: p },
+        "error" => GatewayEvent::Error {
+            message: opt_str(&p, "message")
+                .or_else(|| opt_str(&p, "error"))
+                .unwrap_or_else(|| "Hermes reported an error".to_string()),
+            code: opt_str(&p, "code"),
+            raw: p,
+        },
+        "notice" => GatewayEvent::Notice {
+            message: opt_str(&p, "message")
+                .or_else(|| opt_str(&p, "text"))
+                .unwrap_or_default(),
+        },
+        "notification.show" => GatewayEvent::NotificationShow {
+            key: opt_str(&p, "key"),
+            text: opt_str(&p, "text").unwrap_or_default(),
+            detail: opt_str(&p, "detail"),
+            level: opt_str(&p, "level").unwrap_or_else(|| "info".to_string()),
+            kind: opt_str(&p, "kind").unwrap_or_else(|| "ttl".to_string()),
+            ttl_ms: p.get("ttl_ms").and_then(Value::as_u64),
+        },
+        "notification.clear" => GatewayEvent::NotificationClear {
+            key: opt_str(&p, "key").unwrap_or_default(),
+            scope: opt_str(&p, "scope"),
+        },
+        "btw.complete" | "background.complete" => GatewayEvent::SideAgentComplete {
+            kind: event_type.to_string(),
+            task_id: opt_str(&p, "task_id"),
+            question: opt_str(&p, "question"),
+            text: opt_str(&p, "text").unwrap_or_default(),
+        },
+        "plugin.card" => GatewayEvent::PluginCard {
+            plugin_id: opt_str(&p, "plugin_id").unwrap_or_default(),
+            card_id: opt_str(&p, "card_id").unwrap_or_default(),
+            text: opt_str(&p, "text").unwrap_or_default(),
+        },
+        "session.reclaimed" => GatewayEvent::SessionReclaimed {
+            session_id: opt_str(&p, "session_id").unwrap_or_default(),
+            stored_session_id: opt_str(&p, "stored_session_id"),
+            reason: opt_str(&p, "reason"),
+        },
+        "session.replay_gap" => GatewayEvent::SessionReplayGap {
+            session_id: opt_str(&p, "session_id"),
+        },
+        "session.updated" => GatewayEvent::SessionUpdated { raw: p },
+        "sessions.changed" => GatewayEvent::SessionsChanged { raw: p },
+        "cron.changed"
+        | "groups.changed"
+        | "skills.changed"
+        | "platforms.changed"
+        | "pairing.changed"
+        | "model_catalog.changed"
+        | "provider.auth.changed" => GatewayEvent::LiveSyncChanged {
+            kind: event_type.to_string(),
+            raw: p,
+        },
+        "tool.output_risk" => GatewayEvent::ToolOutputRisk {
+            tool_id: opt_str(&p, "tool_id").unwrap_or_default(),
+            name: opt_str(&p, "name").unwrap_or_default(),
+            risk: opt_str(&p, "risk").unwrap_or_else(|| "high".to_string()),
+            findings: p
+                .get("findings")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            redacted: p.get("redacted").and_then(Value::as_bool).unwrap_or(false),
+        },
+        "message.reaction" => {
+            let reactions = p
+                .get("reactions")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|el| {
+                            el.as_str()
+                                .or_else(|| el.get("emoji").and_then(Value::as_str))
+                                .map(ToString::to_string)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            GatewayEvent::MessageReaction {
+                row_id: p.get("row_id").and_then(Value::as_i64).unwrap_or(0),
+                reactions,
+                role: opt_str(&p, "role"),
+            }
+        }
+        "pane.reveal" => GatewayEvent::PaneReveal {
+            pane: opt_str(&p, "pane").unwrap_or_default(),
+        },
+        "browser.progress" => GatewayEvent::BrowserProgress {
+            message: opt_str(&p, "message").unwrap_or_default(),
+            level: opt_str(&p, "level"),
+        },
+        "billing.step_up.verification" => GatewayEvent::BillingStepUp {
+            verification_url: opt_str(&p, "verification_url").unwrap_or_default(),
+            user_code: opt_str(&p, "user_code").unwrap_or_default(),
+        },
         t if t.starts_with("subagent.") => GatewayEvent::Subagent {
             kind: t.to_string(),
             raw: p,
@@ -362,5 +536,93 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
             event_type: other.to_string(),
             raw: p,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_tier1_and_tier2_gateway_events() {
+        let err = GatewayEventEnvelope::from_value(json!({
+            "type": "error",
+            "session_id": "s1",
+            "payload": { "message": "disk full", "code": "disk_full" }
+        }));
+        assert!(matches!(err.event, GatewayEvent::Error { ref message, ref code, .. }
+            if message == "disk full" && code.as_deref() == Some("disk_full")));
+
+        let notif = GatewayEventEnvelope::from_value(json!({
+            "type": "notification.show",
+            "payload": { "key": "credits.low", "text": "Low credits", "level": "warn", "kind": "sticky" }
+        }));
+        assert!(matches!(notif.event, GatewayEvent::NotificationShow { ref key, ref level, .. }
+            if key.as_deref() == Some("credits.low") && level == "warn"));
+
+        let clr = GatewayEventEnvelope::from_value(json!({
+            "type": "notification.clear",
+            "payload": { "key": "credits.low", "scope": "account" }
+        }));
+        assert!(matches!(clr.event, GatewayEvent::NotificationClear { ref key, ref scope }
+            if key == "credits.low" && scope.as_deref() == Some("account")));
+
+        let btw = GatewayEventEnvelope::from_value(json!({
+            "type": "btw.complete",
+            "session_id": "s1",
+            "payload": { "task_id": "t1", "question": "why?", "text": "because" }
+        }));
+        assert!(matches!(btw.event, GatewayEvent::SideAgentComplete { ref kind, ref text, .. }
+            if kind == "btw.complete" && text == "because"));
+
+        let card = GatewayEventEnvelope::from_value(json!({
+            "type": "plugin.card",
+            "session_id": "s1",
+            "payload": { "plugin_id": "my-plug", "card_id": "c1", "text": "hello" }
+        }));
+        assert!(matches!(card.event, GatewayEvent::PluginCard { ref plugin_id, ref card_id, ref text }
+            if plugin_id == "my-plug" && card_id == "c1" && text == "hello"));
+
+        let react = GatewayEventEnvelope::from_value(json!({
+            "type": "message.reaction",
+            "session_id": "s1",
+            "payload": { "row_id": 42, "role": "assistant", "reactions": ["👍", { "emoji": "❤️" }] }
+        }));
+        match react.event {
+            GatewayEvent::MessageReaction { row_id, reactions, role } => {
+                assert_eq!(row_id, 42);
+                assert_eq!(reactions, vec!["👍", "❤️"]);
+                assert_eq!(role.as_deref(), Some("assistant"));
+            }
+            other => panic!("expected MessageReaction, got {other:?}"),
+        }
+
+        let risk = GatewayEventEnvelope::from_value(json!({
+            "type": "tool.output_risk",
+            "session_id": "s1",
+            "payload": { "tool_id": "tc1", "name": "terminal", "risk": "high", "findings": ["secret"], "redacted": true }
+        }));
+        assert!(matches!(risk.event, GatewayEvent::ToolOutputRisk { redacted: true, ref findings, .. }
+            if findings == &vec!["secret".to_string()]));
+
+        let sync = GatewayEventEnvelope::from_value(json!({
+            "type": "cron.changed",
+            "payload": {}
+        }));
+        assert!(matches!(sync.event, GatewayEvent::LiveSyncChanged { ref kind, .. } if kind == "cron.changed"));
+
+        let pane = GatewayEventEnvelope::from_value(json!({
+            "type": "pane.reveal",
+            "session_id": "s1",
+            "payload": { "pane": "review" }
+        }));
+        assert!(matches!(pane.event, GatewayEvent::PaneReveal { ref pane } if pane == "review"));
+
+        let stepup = GatewayEventEnvelope::from_value(json!({
+            "type": "billing.step_up.verification",
+            "payload": { "verification_url": "https://example.com", "user_code": "ABCD-1234" }
+        }));
+        assert!(matches!(stepup.event, GatewayEvent::BillingStepUp { ref user_code, .. } if user_code == "ABCD-1234"));
     }
 }

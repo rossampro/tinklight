@@ -2484,10 +2484,19 @@ fn render_single_request(
 
     match &req.kind {
         ServerRequestKind::Approval(ap) => {
+            let header_title = match ap.kind.as_deref() {
+                Some("access") => "Folder access required",
+                Some("network") => "Network access required",
+                Some("schedule") => "Schedule approval required",
+                Some("schedule_edit") => "Schedule edit approval",
+                _ => "Approval required",
+            };
             let cmd = ap
                 .command
                 .as_deref()
                 .or(ap.path.as_deref())
+                .or(ap.host.as_deref())
+                .or(ap.label.as_deref())
                 .or(ap.description.as_deref())
                 .unwrap_or("Action requires approval")
                 .to_string();
@@ -2497,6 +2506,48 @@ fn render_single_request(
                 .filter(|d| !d.trim().is_empty() && *d != cmd)
                 .map(ToString::to_string);
             let why = req.why.clone();
+            let meta_badges: Vec<String> = {
+                let mut b = Vec::new();
+                if let Some(acc) = ap.access.as_deref().filter(|s| !s.trim().is_empty()) {
+                    b.push(format!("access: {acc}"));
+                }
+                if let Some(ro) = ap.runs_on.as_deref().filter(|s| !s.trim().is_empty()) {
+                    b.push(format!("on: {ro}"));
+                }
+                if let Some(rk) = ap.risk.as_deref().filter(|s| !s.trim().is_empty()) {
+                    b.push(rk.to_string());
+                }
+                if let Some(eff) = ap.effect.as_ref().and_then(|v| v.as_object()) {
+                    let act = eff
+                        .get("action")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("action");
+                    let recips = eff
+                        .get("recipients")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(serde_json::Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    if recips.is_empty() {
+                        b.push(format!("effect: {act}"));
+                    } else {
+                        b.push(format!("effect: {act} → {recips}"));
+                    }
+                    if let Some(acct) = eff.get("account").and_then(serde_json::Value::as_str)
+                        && !acct.is_empty()
+                    {
+                        b.push(format!("as: {acct}"));
+                    }
+                    if eff.get("reversible").and_then(serde_json::Value::as_bool) == Some(false) {
+                        b.push("irreversible".to_string());
+                    }
+                }
+                b
+            };
             let choices = if req.choices.is_empty() {
                 vec!["once".to_string(), "session".to_string(), "deny".to_string()]
             } else {
@@ -2590,6 +2641,24 @@ fn render_single_request(
                         .child(d),
                 );
             }
+            if !meta_badges.is_empty() {
+                let mut badge_row = div().flex().flex_row().flex_wrap().gap(px(4.0));
+                for mb in meta_badges {
+                    badge_row = badge_row.child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .border_1()
+                            .border_color(to_hsla(p.stroke_hairline))
+                            .text_size(hermes_theme::ui_px(10.0))
+                            .text_color(to_hsla(p.text_secondary))
+                            .child(mb),
+                    );
+                }
+                body = body.child(badge_row);
+            }
             if let Some(w) = why {
                 body = body.child(
                     div()
@@ -2599,6 +2668,48 @@ fn render_single_request(
                         .text_color(to_hsla(p.text_secondary))
                         .child(w),
                 );
+            }
+            if let Some(jobs) = ap.jobs.as_ref().filter(|j| j.len() >= 2) {
+                let mut job_list = div().flex().flex_col().gap(px(3.0));
+                for (ji, job) in jobs.iter().enumerate() {
+                    let jidx = job
+                        .get("index")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or((ji + 1) as u64);
+                    let included = !req.excluded_jobs.contains(&jidx);
+                    let jname = job
+                        .get("name")
+                        .or_else(|| job.get("summary"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("Scheduled job")
+                        .to_string();
+                    let rid_j = req.id.clone();
+                    job_list = job_list.child(
+                        div()
+                            .id(SharedString::from(format!("ap-job-{idx}-{ji}")))
+                            .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(if included {
+                                p.text_primary
+                            } else {
+                                p.text_tertiary
+                            }))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.toggle_approval_job(&rid_j, jidx, cx);
+                            }))
+                            .child(if included { "☑" } else { "☐" })
+                            .child(jname),
+                    );
+                }
+                body = body.child(job_list);
             }
             body = body.child(
                 div()
@@ -2626,7 +2737,7 @@ fn render_single_request(
                             .text_size(hermes_theme::ui_px(TYPE_META))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(to_hsla(p.status_attention))
-                            .child("Approval required"),
+                            .child(header_title),
                     )
                     .child(
                         div()
@@ -2778,7 +2889,15 @@ fn render_single_request(
         }
         ServerRequestKind::Sudo(s) => {
             let label = format!("Sudo password required: {}", s.command);
-            render_secret_prompt_card(idx, req, view, p, window, cx, label, "password")
+            render_secret_prompt_card(idx, req, view, p, window, cx, label, "value")
+        }
+        ServerRequestKind::DisplayInstallSudo(d) => {
+            let label = d
+                .description
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Bot Screen package install requires sudo password".to_string());
+            render_secret_prompt_card(idx, req, view, p, window, cx, label, "value")
         }
         ServerRequestKind::Secret(s) => {
             let label = if s.prompt.is_empty() {
@@ -2787,6 +2906,166 @@ fn render_single_request(
                 s.prompt.clone()
             };
             render_secret_prompt_card(idx, req, view, p, window, cx, label, "value")
+        }
+        ServerRequestKind::VaultUnlock(v) => {
+            let name = if v.display_name.trim().is_empty() {
+                v.backend.as_str()
+            } else {
+                v.display_name.as_str()
+            };
+            let label = format!("Unlock {name} ({}) master password", v.backend);
+            render_secret_prompt_card(idx, req, view, p, window, cx, label, "value")
+        }
+        ServerRequestKind::VaultCode(v) => {
+            let site = v
+                .site
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("account");
+            let hint = v
+                .hint
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|h| format!(" ({h})"))
+                .unwrap_or_default();
+            let label = format!("Enter verification code for {site}{hint}");
+            render_secret_prompt_card(idx, req, view, p, window, cx, label, "value")
+        }
+        ServerRequestKind::VaultSaveLogin(v) => {
+            let site = if v.site.trim().is_empty() {
+                v.origin.as_str()
+            } else {
+                v.site.as_str()
+            };
+            let h_ok = req.handle.clone();
+            let h_cancel = req.handle.clone();
+            let rid_ok = req.id.clone();
+            let rid_cancel = req.id.clone();
+            let id_focused = view
+                .vault_identifier_input
+                .read(cx)
+                .focus_handle
+                .is_focused(window);
+            let pw_focused = view.secret_input.read(cx).focus_handle.is_focused(window);
+            let id_fh = view.vault_identifier_input.read(cx).focus_handle.clone();
+            let pw_fh = view.secret_input.read(cx).focus_handle.clone();
+            card.child(
+                div()
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(to_hsla(p.text_primary))
+                    .child(format!("Save login for {site}")),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("vault-id-{idx}")))
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.surface_keycap))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_field))
+                    .track_focus(&id_fh)
+                    .on_key_down(cx.listener(|this, ev, win, cx| {
+                        this.vault_identifier_input
+                            .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                    }))
+                    .on_click(cx.listener(|this, _, win, cx| {
+                        let fh = this.vault_identifier_input.read(cx).focus_handle.clone();
+                        win.focus(&fh, cx);
+                    }))
+                    .child(crate::primitives::TextInput::interactive_box(
+                        &view.vault_identifier_input,
+                        p,
+                        id_focused,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("vault-pw-{idx}")))
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.surface_keycap))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_field))
+                    .track_focus(&pw_fh)
+                    .on_key_down(cx.listener(|this, ev, win, cx| {
+                        this.secret_input
+                            .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                    }))
+                    .on_click(cx.listener(|this, _, win, cx| {
+                        let fh = this.secret_input.read(cx).focus_handle.clone();
+                        win.focus(&fh, cx);
+                    }))
+                    .child(crate::primitives::TextInput::interactive_box(
+                        &view.secret_input,
+                        p,
+                        pw_focused,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("vault-save-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                let identifier =
+                                    this.vault_identifier_input.read(cx).text.clone();
+                                let password = this.secret_input.read(cx).text.clone();
+                                this.vault_identifier_input
+                                    .update(cx, |inp, cx| inp.clear(cx));
+                                this.secret_input.update(cx, |inp, cx| inp.clear(cx));
+                                if let Some(h) = &h_ok {
+                                    let val = serde_json::to_string(&json!({
+                                        "identifier": identifier,
+                                        "password": password,
+                                    }))
+                                    .unwrap_or_default();
+                                    let _ = h.respond(json!({ "value": val }));
+                                }
+                                this.remove_pending_request(&rid_ok);
+                                cx.notify();
+                            }))
+                            .child("Save"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("vault-skip-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_secondary))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.vault_identifier_input
+                                    .update(cx, |inp, cx| inp.clear(cx));
+                                this.secret_input.update(cx, |inp, cx| inp.clear(cx));
+                                if let Some(h) = &h_cancel {
+                                    let _ = h.respond(json!({ "value": "" }));
+                                }
+                                this.remove_pending_request(&rid_cancel);
+                                cx.notify();
+                            }))
+                            .child("Skip"),
+                    ),
+            )
         }
         ServerRequestKind::Connection(val) => {
             let service = val
@@ -3804,6 +4083,93 @@ pub fn render_composer(
             }
         }
         wrapper = wrapper.child(card);
+    }
+
+    // Agent notices strip (credits, disk, model refusals, billing step-up).
+    for (ni, notice) in view.state.agent_notices.clone().into_iter().enumerate() {
+        let is_err = notice.level == "error";
+        let is_warn = notice.level == "warn" || notice.level == "warning";
+        let (bg, border, fg) = if is_err {
+            (p.danger_tint, p.text_danger, p.text_danger)
+        } else if is_warn {
+            (p.surface_keycap, p.status_attention, p.status_attention)
+        } else {
+            (p.surface_keycap, p.stroke_hairline, p.text_secondary)
+        };
+        let dismiss_key = notice.key.clone();
+        let action_url = notice.action_url.clone();
+        let action_label = notice
+            .action_label
+            .clone()
+            .unwrap_or_else(|| "Open".to_string());
+        wrapper = wrapper.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .max_w(px(780.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .mb(px(6.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(bg))
+                .border_1()
+                .border_color(to_hsla(border))
+                .text_size(hermes_theme::ui_px(TYPE_META))
+                .text_color(to_hsla(fg))
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(div().child(notice.text))
+                        .when_some(notice.detail, |d, det| {
+                            d.child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(10.5))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .child(det),
+                            )
+                        }),
+                )
+                .when_some(action_url, |d, url| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("agent-notice-act-{ni}")))
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(move |_, _, _| {
+                                let _ = hermes_host::open_external_url(&url);
+                            })
+                            .child(action_label),
+                    )
+                })
+                .child(
+                    div()
+                        .id(SharedString::from(format!("agent-notice-x-{ni}")))
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.state.agent_notices.retain(|n| n.key != dismiss_key);
+                            cx.notify();
+                        }))
+                        .child("×"),
+                ),
+        );
     }
 
     // Queued prompts strip (while a turn is running).
@@ -6918,6 +7284,19 @@ fn render_tool_row(
                     .text_size(hermes_theme::ui_px(10.0))
                     .text_color(to_hsla(p.text_quaternary))
                     .child(dur),
+            )
+        })
+        .when_some(tool.risk_warning.as_ref(), |d, warn| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .bg(to_hsla(p.danger_tint))
+                    .text_size(hermes_theme::ui_px(10.0))
+                    .text_color(to_hsla(p.text_danger))
+                    .child(format!("⚠ {warn}")),
             )
         })
         .when(!tool.expanded && tool.image_path.as_deref().is_some_and(|s| !s.trim().is_empty()), |d| {

@@ -475,6 +475,7 @@ pub struct ToolCallItem {
     pub error: bool,
     pub expanded: bool,
     pub created_at: Option<std::time::Instant>,
+    pub risk_warning: Option<String>,
 }
 
 impl ToolCallItem {
@@ -969,6 +970,31 @@ pub struct PendingRequest {
     pub choices: Vec<String>,
     pub why: Option<String>,
     pub job_indices: Vec<u64>,
+    pub excluded_jobs: Vec<u64>,
+}
+
+fn is_sandbox_approval_kind(req: &PendingRequest) -> bool {
+    matches!(&req.kind, ServerRequestKind::Approval(ap) if matches!(ap.kind.as_deref(), Some("access") | Some("network")))
+}
+
+fn disarm_pending_requests(reqs: &mut Vec<PendingRequest>, keep_sandbox: bool) {
+    reqs.retain(|r| {
+        let keep = keep_sandbox && is_sandbox_approval_kind(r);
+        if !keep && let Some(h) = &r.handle {
+            h.disarm();
+        }
+        keep
+    });
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentNotice {
+    pub key: String,
+    pub text: String,
+    pub detail: Option<String>,
+    pub level: String,
+    pub action_url: Option<String>,
+    pub action_label: Option<String>,
 }
 
 pub fn pending_request_from_prompt(
@@ -1039,6 +1065,7 @@ pub fn pending_request_from_prompt(
             choices: Vec::new(),
             why: None,
             job_indices: Vec::new(),
+            excluded_jobs: Vec::new(),
         });
     }
 
@@ -1068,6 +1095,14 @@ pub fn pending_request_from_prompt(
                 .collect()
         })
         .unwrap_or_default();
+    let path = raw.get("path").and_then(Value::as_str).map(ToString::to_string);
+    let access = raw.get("access").and_then(Value::as_str).map(ToString::to_string);
+    let host = raw.get("host").and_then(Value::as_str).map(ToString::to_string);
+    let label = raw.get("label").and_then(Value::as_str).map(ToString::to_string);
+    let risk = raw.get("risk").and_then(Value::as_str).map(ToString::to_string);
+    let runs_on = raw.get("runs_on").and_then(Value::as_str).map(ToString::to_string);
+    let jobs = raw.get("jobs").and_then(Value::as_array).cloned();
+    let effect = raw.get("effect").cloned();
     let allowed = if choices.is_empty() {
         vec!["once".to_string(), "session".to_string(), "deny".to_string()]
     } else {
@@ -1077,21 +1112,29 @@ pub fn pending_request_from_prompt(
         id: prompt_id,
         method: "approval".to_string(),
         session_id: Some(session_id.to_string()),
-        kind: ServerRequestKind::Approval(hermes_protocol::ApprovalParams {
+        kind: ServerRequestKind::Approval(Box::new(hermes_protocol::ApprovalParams {
             session_id: session_id.to_string(),
             kind: approval_kind,
             command,
             description,
-            path: None,
-            access: None,
-            risk: None,
+            path,
+            access,
+            host,
+            label,
+            risk,
+            runs_on,
+            why: why.clone(),
+            choices: Some(allowed.clone()),
+            jobs,
+            effect,
             extra: serde_json::Map::new(),
-        }),
+        })),
         handle: None,
         execution_generation: exec_gen,
         choices: allowed,
         why,
         job_indices,
+        excluded_jobs: Vec::new(),
     })
 }
 
@@ -2385,6 +2428,7 @@ pub struct AppState {
     pub voice_auto_speak: bool,
     pub voice_hands_free: bool,
     pub voice_notice: Option<String>,
+    pub agent_notices: Vec<AgentNotice>,
     pub screen_status_by_profile: HashMap<String, Value>,
     pub screen_unavailable: HashSet<String>,
     pub screen_error: Option<String>,
@@ -2705,6 +2749,7 @@ impl AppState {
             voice_auto_speak: false,
             voice_hands_free: false,
             voice_notice: None,
+            agent_notices: Vec::new(),
             screen_status_by_profile: HashMap::new(),
             screen_unavailable: HashSet::new(),
             screen_error: None,
@@ -4051,6 +4096,38 @@ impl AppState {
                     tr.failed = false;
                     tr.prompt_suggestion = None;
                     tr.billing_block = None;
+                    if dk.is_none()
+                        && raw.get("user_prompt_deferred").and_then(Value::as_bool) != Some(true)
+                        && let Some(peer_text) = raw
+                            .get("user_text")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        let dup_user = tr
+                            .messages
+                            .iter()
+                            .rev()
+                            .find(|m| !m.streaming && m.role == MessageRole::User)
+                            .is_some_and(|m| m.text.trim() == peer_text);
+                        if !dup_user {
+                            let user_msg = ChatMessage::user(peer_text.to_string());
+                            let has_empty_placeholder = tr.messages.last().is_some_and(|m| {
+                                m.role == MessageRole::Assistant
+                                    && m.streaming
+                                    && m.text.is_empty()
+                                    && m.thinking.is_empty()
+                                    && m.tools.is_empty()
+                                    && m.media_paths.is_empty()
+                            });
+                            if has_empty_placeholder {
+                                let idx = tr.messages.len() - 1;
+                                tr.messages.insert(idx, user_msg);
+                            } else {
+                                tr.messages.push(user_msg);
+                            }
+                        }
+                    }
                     tr.ensure_streaming_assistant();
                 }
             }
@@ -4061,6 +4138,13 @@ impl AppState {
                         .insert(sid, "working".to_string());
                     let tr = self.transcripts.entry(key).or_default();
                     tr.running = true;
+                    if tr
+                        .status_text
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("Drafting "))
+                    {
+                        tr.status_text = None;
+                    }
                     let msg = tr.ensure_streaming_assistant();
                     msg.text.push_str(&text);
                 }
@@ -4208,6 +4292,13 @@ impl AppState {
                         .insert(sid, "working".to_string());
                     let tr = self.transcripts.entry(key).or_default();
                     tr.running = true;
+                    if tr
+                        .status_text
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("Drafting "))
+                    {
+                        tr.status_text = None;
+                    }
                     let msg = tr.ensure_streaming_assistant();
                     let args_preview = args
                         .as_ref()
@@ -4232,7 +4323,53 @@ impl AppState {
                             error: false,
                             expanded: false,
                             created_at: Some(std::time::Instant::now()),
+                            risk_warning: None,
                         });
+                    }
+                }
+            }
+            GatewayEvent::ToolGenerating { name, .. } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    if let Some(tr) = self.transcripts.get_mut(&key)
+                        && tr.running
+                    {
+                        let label = name
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|n| format!("Drafting {n}…"))
+                            .unwrap_or_else(|| "Drafting tool call…".to_string());
+                        tr.status_text = Some(label);
+                    }
+                }
+            }
+            GatewayEvent::ToolOutputRisk {
+                tool_id,
+                name,
+                risk,
+                findings,
+                redacted,
+            } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    if let Some(tr) = self.transcripts.get_mut(&key)
+                        && let Some(msg) = tr
+                            .messages
+                            .iter_mut()
+                            .rev()
+                            .find(|m| m.role == MessageRole::Assistant)
+                        && let Some(item) = msg.tools.iter_mut().rev().find(|t| {
+                            (!tool_id.is_empty() && t.tool_id == tool_id)
+                                || (!name.is_empty() && t.name == name)
+                        })
+                    {
+                        let red = if redacted { " (redacted)" } else { "" };
+                        let detail = if findings.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {}", findings.join("; "))
+                        };
+                        item.risk_warning = Some(format!("{risk} risk{red}{detail}"));
                     }
                 }
             }
@@ -4396,7 +4533,11 @@ impl AppState {
                             }
                         }
                     }
-                    if let Some(bb) = raw.get("billing_block").filter(|v| v.is_object()) {
+                    if let Some(bb) = raw
+                        .get("billing")
+                        .or_else(|| raw.get("billing_block"))
+                        .filter(|v| v.is_object())
+                    {
                         let provider = bb
                             .get("provider_label")
                             .or_else(|| bb.get("provider"))
@@ -4419,6 +4560,15 @@ impl AppState {
                             url,
                         });
                     }
+                    if let Some(w) = raw
+                        .get("warning")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        tr.messages.push(ChatMessage::system_note(w.to_string()));
+                    }
+                    disarm_pending_requests(&mut tr.pending_requests, true);
                     if !tr.queued_prompts.is_empty() {
                         let next = tr.queued_prompts.remove(0);
                         tr.messages.push(ChatMessage::from_user_or_notice(
@@ -4653,7 +4803,13 @@ impl AppState {
             }
             GatewayEvent::RequestCancel { id, .. } => {
                 for tr in self.transcripts.values_mut() {
-                    tr.pending_requests.retain(|r| r.id != id);
+                    tr.pending_requests.retain(|r| {
+                        let drop = r.id == id;
+                        if drop && let Some(h) = &r.handle {
+                            h.disarm();
+                        }
+                        !drop
+                    });
                 }
             }
             GatewayEvent::ApprovalCancelled {
@@ -4663,8 +4819,311 @@ impl AppState {
             } => {
                 let key = self.find_or_default_key(&session_id);
                 if let Some(tr) = self.transcripts.get_mut(&key) {
-                    tr.pending_requests
-                        .retain(|r| !request_ids.contains(&r.id));
+                    tr.pending_requests.retain(|r| {
+                        let drop = if request_ids.is_empty() {
+                            matches!(r.kind, ServerRequestKind::Approval(_))
+                        } else {
+                            request_ids.contains(&r.id)
+                        };
+                        if drop && let Some(h) = &r.handle {
+                            h.disarm();
+                        }
+                        !drop
+                    });
+                }
+            }
+            GatewayEvent::Error { message, .. } => {
+                let msg_text = if message.trim().is_empty() {
+                    "Hermes reported an error".to_string()
+                } else {
+                    message
+                };
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    self.clear_remote_status_for_session(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    tr.running = false;
+                    tr.failed = true;
+                    tr.status_text = None;
+                    tr.turn_started_at = None;
+                    tr.compressing = None;
+                    disarm_pending_requests(&mut tr.pending_requests, false);
+                    if let Some(last) = tr.messages.iter_mut().rev().find(|m| m.streaming) {
+                        last.streaming = false;
+                        last.error = Some(msg_text);
+                    } else {
+                        tr.messages
+                            .push(ChatMessage::system_note(format!("Error: {msg_text}")));
+                    }
+                } else {
+                    self.upsert_agent_notice(AgentNotice {
+                        key: format!("error:{msg_text}"),
+                        text: msg_text,
+                        detail: None,
+                        level: "error".to_string(),
+                        action_url: None,
+                        action_label: None,
+                    });
+                }
+            }
+            GatewayEvent::Notice { message } => {
+                let trimmed = message.trim();
+                if !trimmed.is_empty() {
+                    if let Some(sid) = env.session_id {
+                        let key = self.find_or_default_key(&sid);
+                        let tr = self.transcripts.entry(key).or_default();
+                        tr.messages
+                            .push(ChatMessage::system_note(trimmed.to_string()));
+                    } else {
+                        self.upsert_agent_notice(AgentNotice {
+                            key: format!("notice:{trimmed}"),
+                            text: trimmed.to_string(),
+                            detail: None,
+                            level: "info".to_string(),
+                            action_url: None,
+                            action_label: None,
+                        });
+                    }
+                }
+            }
+            GatewayEvent::NotificationShow {
+                key,
+                text,
+                detail,
+                level,
+                ..
+            } => {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    let nkey = key
+                        .filter(|k| !k.trim().is_empty())
+                        .unwrap_or_else(|| trimmed.to_string());
+                    self.upsert_agent_notice(AgentNotice {
+                        key: nkey,
+                        text: trimmed.to_string(),
+                        detail: detail.filter(|d| !d.trim().is_empty()),
+                        level,
+                        action_url: None,
+                        action_label: None,
+                    });
+                }
+            }
+            GatewayEvent::NotificationClear { key, .. } => {
+                if !key.trim().is_empty() {
+                    self.agent_notices.retain(|n| n.key != key);
+                }
+            }
+            GatewayEvent::BillingStepUp {
+                verification_url,
+                user_code,
+            } => {
+                self.upsert_agent_notice(AgentNotice {
+                    key: "billing.step_up".to_string(),
+                    text: format!("Verify billing in browser — code: {user_code}"),
+                    detail: None,
+                    level: "warn".to_string(),
+                    action_url: (!verification_url.trim().is_empty()).then_some(verification_url),
+                    action_label: Some("Open verification".to_string()),
+                });
+            }
+            GatewayEvent::SideAgentComplete {
+                kind,
+                task_id,
+                question,
+                text,
+            } => {
+                if let Some(sid) = env.session_id
+                    && !text.trim().is_empty()
+                {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    let stable_id = format!("{kind}-{}", task_id.as_deref().unwrap_or("done"));
+                    let already = tr
+                        .messages
+                        .iter()
+                        .any(|m| m.id == stable_id && m.text == text);
+                    if !already {
+                        let (title, expanded) = if kind == "btw.complete" {
+                            let q = question
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| format!(": {s}"))
+                                .unwrap_or_default();
+                            (format!("btw{q}"), true)
+                        } else {
+                            let tid = task_id
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| format!(" {s}"))
+                                .unwrap_or_default();
+                            (format!("Background task{tid}"), false)
+                        };
+                        let mut msg = ChatMessage::notice(title, text);
+                        msg.id = stable_id;
+                        msg.notice_expanded = expanded;
+                        tr.messages.push(msg);
+                    }
+                }
+            }
+            GatewayEvent::PluginCard {
+                plugin_id,
+                card_id,
+                text,
+            } => {
+                if let Some(sid) = env.session_id
+                    && !text.trim().is_empty()
+                {
+                    let key = self.find_or_default_key(&sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    let stable_id = format!("plugin-card-{plugin_id}-{card_id}");
+                    if !tr.messages.iter().any(|m| m.id == stable_id) {
+                        let title = if plugin_id.trim().is_empty() {
+                            "Plugin".to_string()
+                        } else {
+                            format!("Plugin · {plugin_id}")
+                        };
+                        let mut msg = ChatMessage::notice(title, text);
+                        msg.id = stable_id;
+                        msg.notice_expanded = true;
+                        tr.messages.push(msg);
+                    }
+                }
+            }
+            GatewayEvent::MessageReaction {
+                row_id,
+                reactions,
+                role,
+            } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    if let Some(tr) = self.transcripts.get_mut(&key) {
+                        if let Some(msg) = tr.messages.iter_mut().find(|m| m.row_id == Some(row_id))
+                        {
+                            msg.reactions = reactions;
+                        } else {
+                            let target_role = match role.as_deref() {
+                                Some("assistant") => Some(MessageRole::Assistant),
+                                Some("user") => Some(MessageRole::User),
+                                _ => None,
+                            };
+                            if let Some(tr_role) = target_role
+                                && let Some(msg) = tr
+                                    .messages
+                                    .iter_mut()
+                                    .rev()
+                                    .find(|m| m.role == tr_role && m.row_id.is_none())
+                            {
+                                msg.row_id = Some(row_id);
+                                msg.reactions = reactions;
+                            }
+                        }
+                    }
+                }
+            }
+            GatewayEvent::SessionUpdated { raw } => {
+                let op = raw.get("operation").and_then(Value::as_str).unwrap_or("");
+                let status = raw.get("status").and_then(Value::as_str).unwrap_or("");
+                if let Some(sid) = env
+                    .session_id
+                    .as_deref()
+                    .or_else(|| raw.get("session_id").and_then(Value::as_str))
+                {
+                    let key = self.find_or_default_key(sid);
+                    let is_active = self.active_key() == Some(&key);
+                    let tr = self.transcripts.entry(key).or_default();
+                    if let Some(rev) = raw.get("revision").and_then(Value::as_u64) {
+                        tr.revision = tr.revision.max(rev);
+                    }
+                    if op == "model" {
+                        if status == "refused" {
+                            let reason = raw
+                                .get("detail")
+                                .or_else(|| raw.get("reason"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("Model switch refused.");
+                            if let Some(m) = raw
+                                .get("model")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                tr.model = Some(m.to_string());
+                                if is_active {
+                                    self.active_model = m.to_string();
+                                }
+                            }
+                            self.upsert_agent_notice(AgentNotice {
+                                key: "session.model_refused".to_string(),
+                                text: format!("Model switch refused: {reason}"),
+                                detail: None,
+                                level: "warn".to_string(),
+                                action_url: None,
+                                action_label: None,
+                            });
+                        } else if status != "confirmation_required" {
+                            if let Some(m) = raw
+                                .get("model")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                tr.model = Some(m.to_string());
+                                if is_active {
+                                    self.active_model = m.to_string();
+                                }
+                            }
+                            if let Some(p) = raw
+                                .get("provider")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                tr.provider = Some(p.to_string());
+                                if is_active {
+                                    self.active_provider = p.to_string();
+                                }
+                            }
+                            if let Some(eff) = raw.get("effort").and_then(Value::as_str) {
+                                tr.reasoning_effort = Some(eff.to_string());
+                            }
+                        }
+                    } else if op == "reasoning" {
+                        if status == "refused" {
+                            let reason = raw
+                                .get("detail")
+                                .or_else(|| raw.get("reason"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("Reasoning change refused.");
+                            self.upsert_agent_notice(AgentNotice {
+                                key: "session.reasoning_refused".to_string(),
+                                text: format!("Reasoning update refused: {reason}"),
+                                detail: None,
+                                level: "warn".to_string(),
+                                action_url: None,
+                                action_label: None,
+                            });
+                        } else if let Some(eff) = raw.get("effort").and_then(Value::as_str) {
+                            tr.reasoning_effort = Some(eff.to_string());
+                        }
+                    }
+                }
+            }
+            GatewayEvent::SessionReclaimed { session_id, .. } => {
+                self.clear_remote_status_for_session(&session_id);
+                let key = self.find_or_default_key(&session_id);
+                if let Some(tr) = self.transcripts.get_mut(&key) {
+                    tr.running = false;
+                    tr.status_text = None;
+                    disarm_pending_requests(&mut tr.pending_requests, false);
+                }
+            }
+            GatewayEvent::BrowserProgress { message, .. } => {
+                if let Some(sid) = env.session_id
+                    && !message.trim().is_empty()
+                {
+                    let key = self.find_or_default_key(&sid);
+                    if let Some(tr) = self.transcripts.get_mut(&key) {
+                        tr.status_text = Some(message);
+                    }
                 }
             }
             GatewayEvent::Subagent { kind, raw } => {
@@ -4969,6 +5428,18 @@ impl AppState {
         }
     }
 
+    pub fn upsert_agent_notice(&mut self, notice: AgentNotice) {
+        if let Some(existing) = self.agent_notices.iter_mut().find(|n| n.key == notice.key) {
+            *existing = notice;
+        } else {
+            self.agent_notices.push(notice);
+            if self.agent_notices.len() > 5 {
+                let excess = self.agent_notices.len() - 5;
+                self.agent_notices.drain(0..excess);
+            }
+        }
+    }
+
     pub fn upsert_canonical_prompt(
         &mut self,
         profile: &str,
@@ -4978,6 +5449,9 @@ impl AppState {
         let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
         let tr = self.transcripts.entry(key).or_default();
         if let Some(existing) = tr.pending_requests.iter_mut().find(|r| r.id == prompt.id) {
+            if let Some(h) = &existing.handle {
+                h.disarm();
+            }
             *existing = prompt;
         } else {
             tr.pending_requests.push(prompt);
@@ -4993,7 +5467,13 @@ impl AppState {
                 continue;
             }
             let before = tr.pending_requests.len();
-            tr.pending_requests.retain(|r| r.id != prompt_id);
+            tr.pending_requests.retain(|r| {
+                let drop = r.id == prompt_id;
+                if drop && let Some(h) = &r.handle {
+                    h.disarm();
+                }
+                !drop
+            });
             if tr.pending_requests.len() < before && tr.pending_requests.is_empty() {
                 cleared_sids.push(key.session_id.clone());
             }
@@ -5045,6 +5525,36 @@ impl AppState {
             },
         };
         let tr = self.transcripts.entry(key).or_default();
+        if tr.pending_requests.iter().any(|r| r.id == req.id) {
+            req.handle.disarm();
+            return;
+        }
+        let (choices, why, job_indices) = match &req.kind {
+            ServerRequestKind::Approval(ap) => {
+                let choices = ap.choices.clone().unwrap_or_default();
+                let why = ap.why.clone();
+                let job_indices = ap
+                    .jobs
+                    .as_ref()
+                    .map(|jobs| {
+                        jobs.iter()
+                            .enumerate()
+                            .map(|(i, j)| {
+                                j.get("index")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or((i + 1) as u64)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (choices, why, job_indices)
+            }
+            _ => (Vec::new(), None, Vec::new()),
+        };
+        if let Some(ref s) = sid {
+            self.remote_session_status
+                .insert(s.clone(), "waiting".to_string());
+        }
         tr.pending_requests.push(PendingRequest {
             id: req.id,
             method: req.method,
@@ -5052,9 +5562,10 @@ impl AppState {
             kind: req.kind,
             handle: Some(req.handle),
             execution_generation: tr.execution_generation,
-            choices: Vec::new(),
-            why: None,
-            job_indices: Vec::new(),
+            choices,
+            why,
+            job_indices,
+            excluded_jobs: Vec::new(),
         });
     }
 
@@ -5322,7 +5833,7 @@ impl AppState {
         self.find_matches = matches;
     }
 
-    fn find_or_default_key(&self, session_id: &str) -> SessionKey {
+    pub(crate) fn find_or_default_key(&self, session_id: &str) -> SessionKey {
         if let Some(tab) = self.tabs.iter().find(|t| t.key.session_id == session_id) {
             return tab.key.clone();
         }

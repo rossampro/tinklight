@@ -16,8 +16,9 @@ pub use rpc::{
     is_undelivered_correction_refusal,
 };
 pub use server_requests::{
-    ApprovalChoice, ApprovalParams, ClarifyParams, ClarifyQuestion, SecretParams,
-    ServerRequestKind, SudoParams,
+    ApprovalChoice, ApprovalParams, ClarifyParams, ClarifyQuestion, DisplayInstallSudoParams,
+    SecretParams, ServerRequestKind, SudoParams, VaultCodeParams, VaultSaveLoginParams,
+    VaultUnlockParams,
 };
 pub use slash::{
     CommandCatalogMeta, CommandsCatalogResult, DesktopActionId, DesktopCommandSurface,

@@ -297,6 +297,11 @@ fn pending_request_summary(req: &PendingRequest) -> String {
                 sd.command.clone()
             }
         }
+        ServerRequestKind::DisplayInstallSudo(d) => d
+            .description
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Bot Screen install password".to_string()),
         ServerRequestKind::Secret(sc) => {
             if !sc.prompt.trim().is_empty() {
                 sc.prompt.clone()
@@ -306,6 +311,23 @@ fn pending_request_summary(req: &PendingRequest) -> String {
                 "Secret required".to_string()
             }
         }
+        ServerRequestKind::VaultUnlock(v) => {
+            let name = if v.display_name.trim().is_empty() {
+                v.backend.as_str()
+            } else {
+                v.display_name.as_str()
+            };
+            format!("Unlock vault: {name}")
+        }
+        ServerRequestKind::VaultSaveLogin(v) => format!("Save login: {}", v.site),
+        ServerRequestKind::VaultCode(v) => format!(
+            "2FA code{}",
+            v.site
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!(": {s}"))
+                .unwrap_or_default()
+        ),
         ServerRequestKind::Connection(_) => "Connection request".to_string(),
         ServerRequestKind::Other { method, .. } => format!("Request: {method}"),
     }

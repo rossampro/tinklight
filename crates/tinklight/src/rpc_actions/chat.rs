@@ -324,11 +324,13 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                         .call::<_, SessionResumeResult>("session.resume", &params)
                         .await
                     {
-                        Ok(result) => {
+                        Ok(mut result) => {
+                            let open_reqs = std::mem::take(&mut result.open_requests);
                             let _ = tx.send(GatewayUiUpdate::SessionResumed {
                                 profile: profile.clone(),
                                 result,
                             });
+                            replay_open_requests(&cl, &tx, open_reqs).await;
                             fetch_subagents(&cl, &profile, &session_id, &tx).await;
                             fetch_session_controls(&cl, &profile, &session_id, &tx).await;
                         }
@@ -903,14 +905,16 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                 session_id: session_id.clone(),
                                 profile: Some(profile.clone()),
                             };
-                            if let Ok(result) = cl
+                            if let Ok(mut result) = cl
                                 .call::<_, SessionResumeResult>("session.resume", &rp)
                                 .await
                             {
+                                let open_reqs = std::mem::take(&mut result.open_requests);
                                 let _ = tx.send(GatewayUiUpdate::SessionResumed {
                                     profile,
                                     result,
                                 });
+                                replay_open_requests(&cl, &tx, open_reqs).await;
                             }
                         }
                         Err(e) => {
@@ -1339,14 +1343,16 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                     session_id: child_id,
                                     profile: Some(profile.clone()),
                                 };
-                                if let Ok(res) = cl
+                                if let Ok(mut res) = cl
                                     .call::<_, SessionResumeResult>("session.resume", &rparams)
                                     .await
                                 {
+                                    let open_reqs = std::mem::take(&mut res.open_requests);
                                     let _ = tx.send(GatewayUiUpdate::SessionResumed {
                                         profile: profile.clone(),
                                         result: res,
                                     });
+                                    replay_open_requests(&cl, &tx, open_reqs).await;
                                 }
                                 fetch_sessions(&cl, &profile, &tx).await;
                             }
@@ -1868,11 +1874,13 @@ async fn open_canonical_bot_chat(
             .call::<_, SessionResumeResult>("session.resume", &rparams)
             .await
         {
-            Ok(res) => {
+            Ok(mut res) => {
+                let open_reqs = std::mem::take(&mut res.open_requests);
                 let _ = ui_tx.send(GatewayUiUpdate::SessionResumed {
                     profile: profile.to_string(),
                     result: res,
                 });
+                replay_open_requests(client, ui_tx, open_reqs).await;
                 fetch_subagents(client, profile, &sid, ui_tx).await;
                 return;
             }
@@ -2759,6 +2767,24 @@ pub(crate) fn format_compress_result(val: &Value) -> (bool, String) {
         .unwrap_or("Context compacted.")
         .to_string();
     (false, fallback)
+}
+
+async fn replay_open_requests(
+    client: &GatewayWsClient,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+    open_requests: Vec<hermes_protocol::OpenRequestEntry>,
+) {
+    for entry in open_requests {
+        if entry.id.trim().is_empty() || entry.method.trim().is_empty() {
+            continue;
+        }
+        if let Some(srq) = client
+            .make_replayed_server_request(entry.id, entry.method, entry.params)
+            .await
+        {
+            let _ = ui_tx.send(GatewayUiUpdate::ServerRequest(srq));
+        }
+    }
 }
 
 #[cfg(test)]

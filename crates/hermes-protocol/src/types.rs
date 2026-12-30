@@ -541,6 +541,16 @@ pub struct InflightTurnSnapshot {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct OpenRequestEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct SessionResumeResult {
     #[serde(default)]
     pub session_id: String,
@@ -576,6 +586,8 @@ pub struct SessionResumeResult {
     pub todo_state: Option<Value>,
     #[serde(default)]
     pub pending_connection: Option<Box<Value>>,
+    #[serde(default)]
+    pub open_requests: Vec<OpenRequestEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

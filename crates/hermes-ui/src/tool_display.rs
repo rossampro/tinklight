@@ -517,6 +517,7 @@ mod tests {
             error: false,
             expanded: false,
             created_at: None,
+            risk_warning: None,
         }
     }
 

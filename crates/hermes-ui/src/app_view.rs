@@ -170,7 +170,9 @@ pub struct HermesAppView {
     pub model_input: Entity<TextInput>,
     pub find_input: Entity<TextInput>,
     pub secret_input: Entity<TextInput>,
+    pub vault_identifier_input: Entity<TextInput>,
     pub clarify_input: Entity<TextInput>,
+    pub last_sessions_changed_refresh: Option<std::time::Instant>,
     pub connection_env_inputs: std::collections::HashMap<String, Entity<TextInput>>,
     pub commit_input: Entity<TextInput>,
     pub preview_url_input: Entity<TextInput>,
@@ -296,6 +298,8 @@ impl HermesAppView {
         });
         let find_input = cx.new(|cx| TextInput::new(cx, "Find in transcript…", false, false));
         let secret_input = cx.new(|cx| TextInput::new(cx, "Enter value…", false, true));
+        let vault_identifier_input =
+            cx.new(|cx| TextInput::new(cx, "Username or email…", false, false));
         let clarify_input = cx.new(|cx| TextInput::new(cx, "Type your answer…", false, false));
         let commit_input = cx.new(|cx| TextInput::new(cx, "Commit message…", false, false));
         let preview_url_input =
@@ -997,7 +1001,9 @@ impl HermesAppView {
             model_input,
             find_input,
             secret_input,
+            vault_identifier_input,
             clarify_input,
+            last_sessions_changed_refresh: None,
             connection_env_inputs: std::collections::HashMap::new(),
             commit_input,
             preview_url_input,
@@ -2158,6 +2164,159 @@ impl HermesAppView {
                             session_id: env.session_id.clone(),
                         });
                     }
+                    GatewayEvent::PaneReveal { pane } => {
+                        let is_for_active = env.session_id.is_none()
+                            || env.session_id.as_deref() == self.state.active_session_id();
+                        if is_for_active {
+                            let mapped = match pane.trim().to_ascii_lowercase().as_str() {
+                                "terminal" => Some(RightPaneTab::Terminal),
+                                "files" => Some(RightPaneTab::Files),
+                                "review" => Some(RightPaneTab::Review),
+                                "preview" | "browser" => Some(RightPaneTab::Preview),
+                                "overview" => Some(RightPaneTab::Overview),
+                                "screen" => Some(RightPaneTab::Screen),
+                                _ => None,
+                            };
+                            if let Some(tab) = mapped {
+                                self.state.right_tab = tab;
+                                self.state.right_open = true;
+                                self.state.remember_right_open_for_active();
+                            }
+                        }
+                    }
+                    GatewayEvent::SessionsChanged { raw } => {
+                        let now = std::time::Instant::now();
+                        let allow = self
+                            .last_sessions_changed_refresh
+                            .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(500));
+                        if allow {
+                            self.last_sessions_changed_refresh = Some(now);
+                            let mut targets: Vec<String> = raw
+                                .get("profiles")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|v| v.as_str())
+                                        .map(ToString::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if targets.is_empty() {
+                                targets.push(self.state.active_profile.clone());
+                            }
+                            for prof in targets {
+                                let _ = self.cmd_tx.send(AppCommand::RefreshSessions {
+                                    profile: prof,
+                                });
+                            }
+                        }
+                    }
+                    GatewayEvent::LiveSyncChanged { kind, .. } => {
+                        let prof = self.state.active_profile.clone();
+                        match kind.as_str() {
+                            "cron.changed" => {
+                                if self.state.active_page == ActivePage::Routines
+                                    || self.state.cron_data.is_some()
+                                {
+                                    let _ = self.cmd_tx.send(AppCommand::FetchCron);
+                                }
+                            }
+                            "groups.changed" => {
+                                if self.state.active_page == ActivePage::Groups
+                                    || !self.state.group_rooms.is_empty()
+                                {
+                                    let _ = self.cmd_tx.send(AppCommand::FetchGroups);
+                                    if let Some(rid) = self.state.active_group_id.clone() {
+                                        let _ = self
+                                            .cmd_tx
+                                            .send(AppCommand::OpenGroup { room_id: rid });
+                                    }
+                                }
+                            }
+                            "skills.changed" => {
+                                if self.state.skills_data.is_some() {
+                                    let _ = self
+                                        .cmd_tx
+                                        .send(AppCommand::FetchSkills { profile: prof });
+                                }
+                            }
+                            "platforms.changed" | "pairing.changed" => {
+                                if self.state.active_page == ActivePage::Messaging {
+                                    let _ = self
+                                        .cmd_tx
+                                        .send(AppCommand::FetchMessaging { profile: prof });
+                                }
+                            }
+                            "provider.auth.changed" => {
+                                if matches!(
+                                    self.state.active_page,
+                                    ActivePage::Connections | ActivePage::Settings
+                                ) {
+                                    let _ = self
+                                        .cmd_tx
+                                        .send(AppCommand::FetchOAuthProviders { profile: prof });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    GatewayEvent::SessionReclaimed { session_id, .. } => {
+                        let is_open = self.state.active_session_id() == Some(session_id.as_str())
+                            || self
+                                .state
+                                .split_session
+                                .as_ref()
+                                .is_some_and(|sk| sk.session_id == *session_id);
+                        if is_open {
+                            let prof = self.state.find_or_default_key(session_id).profile;
+                            let _ = self.cmd_tx.send(AppCommand::ResumeSession {
+                                profile: prof,
+                                session_id: session_id.clone(),
+                            });
+                        }
+                    }
+                    GatewayEvent::SessionReplayGap { session_id } => {
+                        let sid_opt = session_id.as_deref().or(env.session_id.as_deref());
+                        if let Some(sid) = sid_opt {
+                            let is_open = self.state.active_session_id() == Some(sid)
+                                || self
+                                    .state
+                                    .split_session
+                                    .as_ref()
+                                    .is_some_and(|sk| sk.session_id == sid);
+                            if is_open {
+                                let prof = self.state.find_or_default_key(sid).profile;
+                                let _ = self.cmd_tx.send(AppCommand::ResumeSession {
+                                    profile: prof,
+                                    session_id: sid.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    GatewayEvent::Error { message, .. }
+                        if self.state.prefs.notifications_enabled
+                            && env.session_id.as_deref() != self.state.active_session_id() =>
+                    {
+                        let thread_name =
+                            self.resolve_session_display_name(env.session_id.as_deref());
+                        let prof = env
+                            .session_id
+                            .as_deref()
+                            .and_then(|sid| {
+                                self.state
+                                    .tabs
+                                    .iter()
+                                    .find(|t| t.key.session_id == sid)
+                                    .map(|t| t.key.profile.clone())
+                            })
+                            .unwrap_or_else(|| self.state.active_profile.clone());
+                        let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
+                            title: format!("Error in {thread_name}").chars().take(60).collect(),
+                            body: message.chars().take(180).collect(),
+                            profile: Some(prof),
+                            session_id: env.session_id.clone(),
+                        });
+                    }
                     _ => {}
                 }
                 let needs_conn_sync = matches!(
@@ -2292,7 +2451,7 @@ impl HermesAppView {
             }
             GatewayUiUpdate::ServerRequest(req) => {
                 if let Some(interactive) = self.try_handle_desktop_bridge_request(req) {
-                    if self.state.prefs.notifications_enabled {
+                    if self.state.prefs.notifications_enabled && !interactive.replayed {
                         let req_sid = interactive.kind.session_id().map(ToString::to_string);
                         let thread_name =
                             self.resolve_session_display_name(req_sid.as_deref());
@@ -2306,10 +2465,50 @@ impl HermesAppView {
                                     .map(|t| t.key.profile.clone())
                             })
                             .unwrap_or_else(|| self.state.active_profile.clone());
+                        let body = match &interactive.kind {
+                            hermes_protocol::ServerRequestKind::Approval(ap) => ap
+                                .command
+                                .as_deref()
+                                .or(ap.path.as_deref())
+                                .or(ap.host.as_deref())
+                                .or(ap.description.as_deref())
+                                .unwrap_or("Approval requested")
+                                .to_string(),
+                            hermes_protocol::ServerRequestKind::Clarify(cl) => cl
+                                .questions
+                                .first()
+                                .map(|q| q.question.clone())
+                                .unwrap_or_else(|| "Clarification requested".to_string()),
+                            hermes_protocol::ServerRequestKind::Sudo(_) => {
+                                "Sudo password requested".to_string()
+                            }
+                            hermes_protocol::ServerRequestKind::DisplayInstallSudo(_) => {
+                                "Bot Screen install sudo password requested".to_string()
+                            }
+                            hermes_protocol::ServerRequestKind::Secret(s) => {
+                                format!("Secret requested: {}", s.env_var)
+                            }
+                            hermes_protocol::ServerRequestKind::VaultUnlock(v) => {
+                                format!("Unlock vault: {}", v.display_name)
+                            }
+                            hermes_protocol::ServerRequestKind::VaultSaveLogin(v) => {
+                                format!("Save login for {}", v.site)
+                            }
+                            hermes_protocol::ServerRequestKind::VaultCode(v) => {
+                                format!(
+                                    "Verification code needed{}",
+                                    v.site
+                                        .as_deref()
+                                        .map(|s| format!(": {s}"))
+                                        .unwrap_or_default()
+                                )
+                            }
+                            _ => format!("Action requested ({})", interactive.method),
+                        };
                         let title = format!("Input needed in {thread_name}");
                         let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
                             title: title.chars().take(60).collect(),
-                            body: format!("Action requested ({})", interactive.method),
+                            body: body.chars().take(180).collect(),
                             profile: Some(prof),
                             session_id: req_sid,
                         });
@@ -6294,9 +6493,34 @@ impl HermesAppView {
         }
     }
 
+    pub fn toggle_approval_job(
+        &mut self,
+        req_id: &str,
+        job_idx: u64,
+        cx: &mut Context<Self>,
+    ) {
+        for tr in self.state.transcripts.values_mut() {
+            if let Some(req) = tr.pending_requests.iter_mut().find(|r| r.id == req_id) {
+                if let Some(pos) = req.excluded_jobs.iter().position(|&x| x == job_idx) {
+                    req.excluded_jobs.remove(pos);
+                } else {
+                    req.excluded_jobs.push(job_idx);
+                }
+                cx.notify();
+                return;
+            }
+        }
+    }
+
     pub fn answer_approval(&mut self, req_id: &str, choice: &str, cx: &mut Context<Self>) {
         let found = self.state.transcripts.iter().find_map(|(key, tr)| {
             tr.pending_requests.iter().find(|r| r.id == req_id).map(|r| {
+                let included: Vec<u64> = r
+                    .job_indices
+                    .iter()
+                    .copied()
+                    .filter(|idx| !r.excluded_jobs.contains(idx))
+                    .collect();
                 (
                     key.profile.clone(),
                     r.session_id
@@ -6304,13 +6528,19 @@ impl HermesAppView {
                         .unwrap_or_else(|| key.session_id.clone()),
                     r.handle.clone(),
                     r.execution_generation,
-                    (!r.job_indices.is_empty()).then(|| r.job_indices.clone()),
+                    (!r.job_indices.is_empty()).then_some(included),
                 )
             })
         });
         if let Some((profile, session_id, handle, exec_gen, job_indices)) = found {
             if let Some(h) = handle {
-                h.respond(serde_json::json!({ "choice": choice }));
+                if let Some(inc) = job_indices
+                    && choice != "deny"
+                {
+                    h.respond(serde_json::json!({ "choice": choice, "include": inc }));
+                } else {
+                    h.respond(serde_json::json!({ "choice": choice }));
+                }
             } else {
                 let _ = self.cmd_tx.send(AppCommand::RespondApproval {
                     profile,

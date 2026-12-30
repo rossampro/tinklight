@@ -72,6 +72,10 @@ impl ServerRequestHandle {
         false
     }
 
+    pub fn disarm(&self) {
+        self.answered.store(true, Ordering::Release);
+    }
+
     pub fn fail(&self, code: i64, message: impl Into<String>) -> bool {
         if self.answered.swap(true, Ordering::AcqRel) {
             return false;
@@ -104,6 +108,7 @@ pub struct InboundServerRequest {
     pub method: String,
     pub kind: ServerRequestKind,
     pub handle: Arc<ServerRequestHandle>,
+    pub replayed: bool,
 }
 
 #[derive(Clone)]
@@ -155,6 +160,31 @@ impl GatewayWsClient {
     /// Without a receiver, requests immediately reply `-32601`.
     pub async fn set_server_request_sender(&self, tx: mpsc::UnboundedSender<InboundServerRequest>) {
         *self.inner.srq_tx.lock().await = Some(tx);
+    }
+
+    /// Construct a replayed `InboundServerRequest` from a `session.resume` `open_requests` entry
+    /// so unanswered server→client requests (`sudo`, `secret`, `vault.*`, `clarify`, `approval`)
+    /// reappear after reconnect or tab switch.
+    pub async fn make_replayed_server_request(
+        &self,
+        id: String,
+        method: String,
+        params: Value,
+    ) -> Option<InboundServerRequest> {
+        let out_tx = self.inner.out_tx.lock().await.clone()?;
+        let kind = ServerRequestKind::from_wire(&method, params);
+        let handle = Arc::new(ServerRequestHandle {
+            id: id.clone(),
+            out_tx,
+            answered: AtomicBool::new(false),
+        });
+        Some(InboundServerRequest {
+            id,
+            method,
+            kind,
+            handle,
+            replayed: true,
+        })
     }
 
     pub fn is_connected(&self) -> bool {
@@ -470,6 +500,7 @@ async fn handle_inbound_text(
                 method: method.clone(),
                 kind: ServerRequestKind::from_wire(&method, params),
                 handle,
+                replayed: false,
             };
             if tx.send(req).is_err() {
                 let reply = RpcReplyFrame::err(
