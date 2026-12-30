@@ -438,11 +438,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     if let Err(e) = cl
                         .call_raw(
                             "inbox.read",
-                            json!({
-                                "session_id": session_id,
-                                "unread": unread,
-                                "profile": profile,
-                            }),
+                            build_inbox_read_params(&profile, &session_id, unread),
                             10_000,
                         )
                         .await
@@ -1608,5 +1604,31 @@ async fn fetch_env_and_endpoints(
         endpoints,
         notice,
     });
+}
+
+fn build_inbox_read_params(profile: &str, session_id: &str, unread: bool) -> Value {
+    json!({
+        "session_id": session_id,
+        "read": !unread,
+        "profile": profile,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_inbox_read_params_uses_read_field_matching_canonical_contract() {
+        let mark_read = build_inbox_read_params("default", "s-1", false);
+        assert_eq!(mark_read["session_id"], "s-1");
+        assert_eq!(mark_read["profile"], "default");
+        assert_eq!(mark_read["read"], true);
+        assert!(mark_read.get("unread").is_none());
+
+        let mark_unread = build_inbox_read_params("default", "s-1", true);
+        assert_eq!(mark_unread["read"], false);
+        assert!(mark_unread.get("unread").is_none());
+    }
 }
 
