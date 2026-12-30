@@ -1314,38 +1314,37 @@ pub fn build_markdown_text_runs(
             let mut plain_start = 0usize;
             while i < line.len() {
                 let tail = &line[i..];
-                let matched = if tail.starts_with("`") {
-                    tail[1..].find('`').filter(|&n| n > 0).map(|n| {
+                let matched = if let Some(rest) = tail.strip_prefix('`') {
+                    rest.find('`').filter(|&n| n > 0).map(|n| {
                         let mut f = base_font.clone();
                         f.family = hermes_theme::FONT_MONO.into();
                         (1usize, n, f, accent_color, false)
                     })
-                } else if tail.starts_with("***") {
-                    tail[3..].find("***").filter(|&n| n > 0).map(|n| {
+                } else if let Some(rest) = tail.strip_prefix("***") {
+                    rest.find("***").filter(|&n| n > 0).map(|n| {
                         let mut f = base_font.clone();
                         f.weight = FontWeight::BOLD;
                         f.style = FontStyle::Italic;
                         (3usize, n, f, base_color, false)
                     })
-                } else if tail.starts_with("**") {
-                    tail[2..].find("**").filter(|&n| n > 0).map(|n| {
+                } else if let Some(rest) = tail.strip_prefix("**") {
+                    rest.find("**").filter(|&n| n > 0).map(|n| {
                         let mut f = base_font.clone();
                         f.weight = FontWeight::BOLD;
                         (2usize, n, f, base_color, false)
                     })
-                } else if tail.starts_with("~~") {
-                    tail[2..].find("~~").filter(|&n| n > 0).map(|n| {
+                } else if let Some(rest) = tail.strip_prefix("~~") {
+                    rest.find("~~").filter(|&n| n > 0).map(|n| {
                         (2usize, n, base_font.clone(), base_color, true)
                     })
-                } else if tail.starts_with('*') && !tail.starts_with("**") {
-                    tail[1..]
-                        .find('*')
-                        .filter(|&n| n > 0)
-                        .map(|n| {
-                            let mut f = base_font.clone();
-                            f.style = FontStyle::Italic;
-                            (1usize, n, f, base_color, false)
-                        })
+                } else if let Some(rest) = tail.strip_prefix('*')
+                    && !rest.starts_with('*')
+                {
+                    rest.find('*').filter(|&n| n > 0).map(|n| {
+                        let mut f = base_font.clone();
+                        f.style = FontStyle::Italic;
+                        (1usize, n, f, base_color, false)
+                    })
                 } else {
                     None
                 };
