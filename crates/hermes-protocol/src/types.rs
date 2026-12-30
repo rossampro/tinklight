@@ -128,6 +128,8 @@ pub struct SessionListRow {
     pub git_repo_root: Option<String>,
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub unread: Option<bool>,
 }
 
 fn parse_timestamp_secs(v: Option<&Value>) -> f64 {

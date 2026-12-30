@@ -1714,6 +1714,16 @@ pub enum KanbanDetailTab {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct SessionContextMenuState {
+    pub profile: String,
+    pub session_id: String,
+    pub title: String,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+    pub confirm_delete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct TabContextMenuState {
     pub tab_idx: usize,
     pub anchor_x: f32,
@@ -1928,7 +1938,7 @@ pub struct AppState {
     pub archived_sessions_by_profile: HashMap<String, Vec<SessionListRow>>,
     pub pinned_set: HashSet<String>,
     pub selecting_message_id: Option<String>,
-    pub context_menu_session: Option<(String, String)>,
+    pub context_menu_session: Option<SessionContextMenuState>,
     pub confirm_delete_session: Option<(String, String)>,
     pub renaming_session: Option<(String, String)>,
     pub tab_context_menu: Option<TabContextMenuState>,
@@ -3204,14 +3214,68 @@ impl AppState {
 
     pub fn is_session_unread(&self, profile: &str, session_id: &str) -> bool {
         let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
-        let tr_unread = self.transcripts.get(&key).is_some_and(|t| t.unread);
-        if tr_unread {
+        if self.transcripts.get(&key).is_some_and(|t| t.unread) {
+            return true;
+        }
+        if self
+            .sessions_by_profile
+            .get(profile)
+            .is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    (r.id == session_id || r.resolved_id.as_deref() == Some(session_id))
+                        && r.unread == Some(true)
+                })
+            })
+        {
             return true;
         }
         self.inbox_items.iter().any(|item| {
             item.get("session_id").and_then(|v| v.as_str()) == Some(session_id)
                 && item.get("unread").and_then(|v| v.as_bool()) == Some(true)
         })
+    }
+
+    pub fn set_session_unread_local(&mut self, profile: &str, session_id: &str, unread: bool) {
+        let mut target_ids = vec![session_id.to_string()];
+        if let Some(rows) = self.sessions_by_profile.get_mut(profile) {
+            for r in rows.iter_mut() {
+                if r.id == session_id || r.resolved_id.as_deref() == Some(session_id) {
+                    r.unread = Some(unread);
+                    if !target_ids.contains(&r.id) {
+                        target_ids.push(r.id.clone());
+                    }
+                    if let Some(rid) = r.resolved_id.as_ref()
+                        && !target_ids.contains(rid)
+                    {
+                        target_ids.push(rid.clone());
+                    }
+                }
+            }
+        }
+        for tid in &target_ids {
+            let key = SessionKey::new(self.connection_id.clone(), profile, tid);
+            if let Some(tr) = self.transcripts.get_mut(&key) {
+                tr.unread = unread;
+            }
+        }
+        let mut changed_inbox = false;
+        for item in &mut self.inbox_items {
+            let match_id = item
+                .get("session_id")
+                .and_then(Value::as_str)
+                .is_some_and(|sid| target_ids.iter().any(|t| t == sid));
+            if match_id && let Some(obj) = item.as_object_mut() {
+                obj.insert("unread".to_string(), Value::Bool(unread));
+                changed_inbox = true;
+            }
+        }
+        if changed_inbox {
+            self.inbox_unread_count = self
+                .inbox_items
+                .iter()
+                .filter(|item| item.get("unread").and_then(Value::as_bool) == Some(true))
+                .count() as u64;
+        }
     }
 
     pub fn session_cwd(&self, profile: &str, session_id: &str) -> Option<String> {
@@ -4725,6 +4789,9 @@ impl AppState {
             && rid != row.id
         {
             level = level.max(self.session_attention(profile, rid));
+        }
+        if row.unread == Some(true) {
+            level = level.max(AttentionLevel::Unread);
         }
         level
     }
@@ -6541,5 +6608,41 @@ mod tests {
         assert!(path.with_extension("json.corrupt.bak").is_file());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_unread_tracks_row_transcript_and_inbox_state() {
+        let mut st = AppState::default();
+        let row = SessionListRow {
+            id: "s-u1".into(),
+            unread: Some(true),
+            ..Default::default()
+        };
+        st.sessions_by_profile
+            .insert("default".into(), vec![row.clone()]);
+        st.inbox_items.push(serde_json::json!({
+            "session_id": "s-u1",
+            "unread": true,
+        }));
+        st.inbox_unread_count = 1;
+
+        assert!(st.is_session_unread("default", "s-u1"));
+        assert_eq!(
+            st.session_row_attention("default", &row),
+            AttentionLevel::Unread
+        );
+
+        st.set_session_unread_local("default", "s-u1", false);
+        assert!(!st.is_session_unread("default", "s-u1"));
+        assert_eq!(st.inbox_unread_count, 0);
+        let updated = &st.sessions_by_profile["default"][0];
+        assert_eq!(
+            st.session_row_attention("default", updated),
+            AttentionLevel::None
+        );
+
+        st.set_session_unread_local("default", "s-u1", true);
+        assert!(st.is_session_unread("default", "s-u1"));
+        assert_eq!(st.inbox_unread_count, 1);
     }
 }

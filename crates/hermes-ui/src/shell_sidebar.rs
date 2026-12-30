@@ -910,21 +910,10 @@ pub fn render_sidebar(
                         let sid_click = sid.clone();
                         let sid_del = sid.clone();
                         let sid_ctx = sid.clone();
-                        let sid_ren = sid.clone();
-                        let sid_pop = sid.clone();
-                        let sid_pin = sid.clone();
-                        let sid_proj = sid.clone();
-                        let sid_menu_arch = sid.clone();
-                        let sid_menu_del = sid.clone();
                         let is_pinned = view.state.pinned_set.contains(&sid);
                         let p_click = pname.clone();
                         let p_del = pname.clone();
                         let p_ctx = pname.clone();
-                        let p_ren = pname.clone();
-                        let p_pop = pname.clone();
-                        let p_proj = pname.clone();
-                    let p_menu_arch = pname.clone();
-                    let p_menu_del = pname.clone();
                     let is_active = active_sid.as_deref() == Some(sid.as_str());
                     let s_level = view.state.session_row_attention(&pname, &row);
                     let s_attn = attention_dot_color(s_level, p);
@@ -937,17 +926,12 @@ pub fn render_sidebar(
                     } else {
                         raw_title.clone()
                     };
-                    let title_ren = raw_title;
+                    let title_ctx = raw_title;
                     let is_renaming = view
                         .state
                         .renaming_session
                         .as_ref()
                         .is_some_and(|(rp, rs)| rp == &pname && rs == &sid);
-                    let menu_open = view
-                        .state
-                        .context_menu_session
-                        .as_ref()
-                        .is_some_and(|(mp, ms)| mp == &pname && ms == &sid);
 
                     if is_renaming {
                         let ren_focused =
@@ -1070,14 +1054,27 @@ pub fn render_sidebar(
                         .hover(move |s| s.bg(hover))
                         .on_mouse_down(
                             gpui::MouseButton::Right,
-                            cx.listener(move |this, _ev: &gpui::MouseDownEvent, _win, cx| {
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _win, cx| {
                                 cx.stop_propagation();
-                                let cur = (p_ctx.clone(), sid_ctx.clone());
-                                if this.state.context_menu_session.as_ref() == Some(&cur) {
+                                let same = this.state.context_menu_session.as_ref().is_some_and(
+                                    |m| m.profile == p_ctx && m.session_id == sid_ctx,
+                                );
+                                this.state.tab_context_menu = None;
+                                this.state.project_context_menu = None;
+                                this.state.renaming_session = None;
+                                if same {
                                     this.state.context_menu_session = None;
                                 } else {
-                                    this.state.renaming_session = None;
-                                    this.state.context_menu_session = Some(cur);
+                                    this.state.context_menu_session = Some(
+                                        crate::state::SessionContextMenuState {
+                                            profile: p_ctx.clone(),
+                                            session_id: sid_ctx.clone(),
+                                            title: title_ctx.clone(),
+                                            anchor_x: f32::from(ev.position.x),
+                                            anchor_y: f32::from(ev.position.y),
+                                            confirm_delete: false,
+                                        },
+                                    );
                                 }
                                 cx.notify();
                             }),
@@ -1237,178 +1234,6 @@ pub fn render_sidebar(
                             this.resume_session(&p_click, &sid_click, cx);
                         }));
                     group = group.child(srow);
-
-                    if menu_open {
-                        group = group.child(
-                            div()
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .flex()
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(4.0))
-                                .ml(px(TITLE_ALIGN_X))
-                                .mr(px(8.0))
-                                .mb(px(3.0))
-                                .px(px(6.0))
-                                .py(px(4.0))
-                                .rounded(px(6.0))
-                                .bg(to_hsla(p.floating))
-                                .border_1()
-                                .border_color(to_hsla(p.stroke_floating))
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("ctx-ren-{pname}-{sid}")))
-                                        .cursor_pointer()
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .text_size(hermes_theme::ui_px(11.0))
-                                        .text_color(to_hsla(p.text_primary))
-                                        .hover(move |s| s.bg(hover))
-                                        .on_click(cx.listener(move |this, _, win, cx| {
-                                            this.begin_rename_session(
-                                                p_ren.clone(),
-                                                sid_ren.clone(),
-                                                title_ren.clone(),
-                                                win,
-                                                cx,
-                                            );
-                                        }))
-                                        .child("Rename"),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("ctx-spl-{pname}-{sid}")))
-                                        .cursor_pointer()
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .text_size(hermes_theme::ui_px(11.0))
-                                        .text_color(to_hsla(p.text_secondary))
-                                        .hover(move |s| s.bg(hover))
-                                        .on_click(cx.listener({
-                                            let p_spl = p_pop.clone();
-                                            let sid_spl = sid_pop.clone();
-                                            move |this, _, _win, cx| {
-                                                this.state.context_menu_session = None;
-                                                this.open_in_split(&p_spl, &sid_spl, cx);
-                                            }
-                                        }))
-                                        .child("Split"),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("ctx-pop-{pname}-{sid}")))
-                                        .cursor_pointer()
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .text_size(hermes_theme::ui_px(11.0))
-                                        .text_color(to_hsla(p.text_secondary))
-                                        .hover(move |s| s.bg(hover))
-                                        .on_click(cx.listener(move |this, _, _win, cx| {
-                                            this.state.context_menu_session = None;
-                                            let _ = this.cmd_tx.send(
-                                                crate::bridge::AppCommand::PopOutSession {
-                                                    profile: p_pop.clone(),
-                                                    session_id: sid_pop.clone(),
-                                                },
-                                            );
-                                            cx.notify();
-                                        }))
-                                        .child("Pop out"),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("ctx-proj-{pname}-{sid}")))
-                                        .cursor_pointer()
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .text_size(hermes_theme::ui_px(11.0))
-                                        .text_color(to_hsla(p.text_secondary))
-                                        .hover(move |s| s.bg(hover))
-                                        .on_click(cx.listener(move |this, _, _win, cx| {
-                                            this.open_move_to_project_modal(
-                                                p_proj.clone(),
-                                                sid_proj.clone(),
-                                                cx,
-                                            );
-                                        }))
-                                        .child("Project…"),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("ctx-pin-{pname}-{sid}")))
-                                        .cursor_pointer()
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .text_size(hermes_theme::ui_px(11.0))
-                                        .text_color(to_hsla(if is_pinned {
-                                            p.text_brand
-                                        } else {
-                                            p.text_secondary
-                                        }))
-                                        .hover(move |s| s.bg(hover))
-                                        .on_click(cx.listener(move |this, _, _win, cx| {
-                                            this.state.context_menu_session = None;
-                                            this.state.toggle_pin_session(&sid_pin);
-                                            cx.notify();
-                                        }))
-                                        .child(if is_pinned { "Unpin" } else { "Pin" }),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("ctx-arc-{pname}-{sid}")))
-                                        .cursor_pointer()
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .text_size(hermes_theme::ui_px(11.0))
-                                        .text_color(to_hsla(p.text_secondary))
-                                        .hover(move |s| s.bg(hover))
-                                        .on_click(cx.listener(move |this, _, _win, cx| {
-                                            this.state.context_menu_session = None;
-                                            this.archive_session(&p_menu_arch, &sid_menu_arch, cx);
-                                        }))
-                                        .child("Archive"),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("ctx-del-{pname}-{sid}")))
-                                        .cursor_pointer()
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .text_size(hermes_theme::ui_px(11.0))
-                                        .text_color(to_hsla(p.text_danger))
-                                        .hover(move |s| s.bg(hover))
-                                        .on_click(cx.listener(move |this, _, _win, cx| {
-                                            this.state.context_menu_session = None;
-                                            this.delete_session(&p_menu_del, &sid_menu_del, cx);
-                                        }))
-                                        .child("Delete"),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("ctx-x-{pname}-{sid}")))
-                                        .cursor_pointer()
-                                        .px(px(4.0))
-                                        .py(px(2.0))
-                                        .text_size(hermes_theme::ui_px(11.0))
-                                        .text_color(to_hsla(p.text_quaternary))
-                                        .on_click(cx.listener(|this, _, _win, cx| {
-                                            this.state.context_menu_session = None;
-                                            cx.notify();
-                                        }))
-                                        .child("×"),
-                                ),
-                        );
-                    }
                     }
                     if show_load_more {
                         let remaining = total_loose.saturating_sub(vis_limit);
@@ -2486,6 +2311,423 @@ pub fn render_create_project_modal(
                 }),
             )
             .child(modal),
+    )
+}
+
+pub fn render_session_context_menu(
+    view: &HermesAppView,
+    window: &Window,
+    cx: &mut Context<HermesAppView>,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    use crate::shell_titlebar::{menu_divider, menu_item};
+    use gpui::MouseButton;
+
+    let menu = view.state.context_menu_session.clone()?;
+    let p = &view.state.palette;
+    let menu_w = 224.0_f32;
+    let est_menu_h = if menu.confirm_delete { 448.0_f32 } else { 420.0_f32 };
+    let vp = window.viewport_size();
+    let vp_w = f32::from(vp.width).max(menu_w + 16.0);
+    let vp_h = f32::from(vp.height).max(est_menu_h + 16.0);
+    let left_x = menu.anchor_x.clamp(8.0, (vp_w - menu_w - 8.0).max(8.0));
+    let top_y = menu.anchor_y.clamp(8.0, (vp_h - est_menu_h - 8.0).max(8.0));
+
+    let profile = menu.profile.clone();
+    let sid = menu.session_id.clone();
+    let title = menu.title.clone();
+    let key = crate::state::SessionKey::new(view.state.connection_id.clone(), &profile, &sid);
+    let is_local = view.state.connection_registry.active().kind
+        == hermes_gateway::ConnectionKind::Local;
+    let already_tabbed = view.state.tabs.iter().any(|t| t.key == key);
+    let already_split = view.state.split_session.as_ref() == Some(&key);
+    let is_pinned = view.state.pinned_set.contains(&sid);
+    let is_unread = view.state.is_session_unread(&profile, &sid);
+    let copied_id = view.state.copied_feedback.as_deref() == Some(&format!("sid-{sid}"));
+
+    let mut card = div()
+        .id("sess-ctx-card")
+        .absolute()
+        .left(px(left_x))
+        .top(px(top_y))
+        .w(px(menu_w))
+        .p(px(4.0))
+        .rounded(px(8.0))
+        .bg(to_hsla(p.floating))
+        .border_1()
+        .border_color(to_hsla(p.stroke_floating))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        // Header
+        .child({
+            let prof_row = view.state.profiles.iter().find(|pr| pr.name == profile);
+            let bot_label = prof_row
+                .map(hermes_protocol::ProfileRow::display_label)
+                .unwrap_or_else(|| profile.clone());
+            let bot_color = prof_row
+                .and_then(hermes_protocol::ProfileRow::bot_meta_color)
+                .and_then(parse_hex_color)
+                .unwrap_or_else(|| agent_tile_color(&profile));
+            let bot_avatar = view.state.profile_avatars.get(&profile);
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(5.0))
+                .child(render_bot_avatar(
+                    bot_avatar,
+                    &bot_label,
+                    bot_color,
+                    14.0,
+                    999.0,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(title.clone()),
+                )
+                .when(profile != "default", |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_size(hermes_theme::ui_px(10.0))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child(profile.clone()),
+                    )
+                })
+        })
+        .child(menu_divider(p.stroke_divider))
+        // Open
+        .child(menu_item(
+            "sctx-open-tab",
+            if already_tabbed {
+                "Switch to tab".to_string()
+            } else {
+                "Open in new tab".to_string()
+            },
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                let t = title.clone();
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    this.open_session_in_new_tab(&prof, &s, &t, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "sctx-split",
+            if already_split {
+                "Open in split (active)".to_string()
+            } else {
+                "Open in split".to_string()
+            },
+            already_split,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    this.open_in_split(&prof, &s, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "sctx-popout",
+            "Open in new window".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    let _ = this.cmd_tx.send(crate::bridge::AppCommand::PopOutSession {
+                        profile: prof.clone(),
+                        session_id: s.clone(),
+                    });
+                    cx.notify();
+                }
+            },
+            cx,
+        ))
+        .when(is_local, |d| {
+            let prof = profile.clone();
+            let s = sid.clone();
+            d.child(menu_item(
+                "sctx-terminal",
+                "Open in terminal".to_string(),
+                false,
+                false,
+                p,
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    this.open_session_in_terminal(&prof, &s, cx);
+                },
+                cx,
+            ))
+        })
+        .child(menu_divider(p.stroke_divider))
+        // Identity
+        .child(menu_item(
+            "sctx-rename",
+            "Rename…".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                let t = title.clone();
+                move |this, win, cx| {
+                    this.state.context_menu_session = None;
+                    this.begin_rename_session(prof.clone(), s.clone(), t.clone(), win, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "sctx-pin",
+            if is_pinned {
+                "Unpin chat".to_string()
+            } else {
+                "Pin chat".to_string()
+            },
+            false,
+            false,
+            p,
+            {
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    this.state.toggle_pin_session(&s);
+                    cx.notify();
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "sctx-unread",
+            if is_unread {
+                "Mark as read".to_string()
+            } else {
+                "Mark as unread".to_string()
+            },
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    this.toggle_session_unread(&prof, &s, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "sctx-copy-id",
+            if copied_id {
+                "Copied ID ✓".to_string()
+            } else {
+                "Copy session ID".to_string()
+            },
+            false,
+            false,
+            p,
+            {
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    this.copy_session_id(&s, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_divider(p.stroke_divider))
+        // Work
+        .child(menu_item(
+            "sctx-project",
+            "Move to project…".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    this.open_move_to_project_modal(prof.clone(), s.clone(), cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "sctx-branch",
+            "Branch chat".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    this.branch_session_for(&prof, &s, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "sctx-export",
+            "Export chat…".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    this.prompt_export_session(prof.clone(), s.clone(), cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_divider(p.stroke_divider))
+        // Danger
+        .child(menu_item(
+            "sctx-archive",
+            "Archive".to_string(),
+            false,
+            false,
+            p,
+            {
+                let prof = profile.clone();
+                let s = sid.clone();
+                move |this, _, cx| {
+                    this.state.context_menu_session = None;
+                    this.archive_session(&prof, &s, cx);
+                }
+            },
+            cx,
+        ));
+
+    if menu.confirm_delete {
+        let hover_cancel = to_hsla(p.surface_hover);
+        let hover_del = to_hsla(p.danger_tint);
+        let prof = profile.clone();
+        let s = sid.clone();
+        card = card.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(4.0))
+                .pt(px(2.0))
+                .child(
+                    div()
+                        .id("sctx-delete-confirm")
+                        .cursor_pointer()
+                        .flex_1()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.danger_tint))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_danger))
+                        .hover(move |st| st.bg(hover_del))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.context_menu_session = None;
+                            this.delete_session(&prof, &s, cx);
+                        }))
+                        .child("Confirm delete"),
+                )
+                .child(
+                    div()
+                        .id("sctx-delete-cancel")
+                        .cursor_pointer()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |st| st.bg(hover_cancel))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(m) = &mut this.state.context_menu_session {
+                                m.confirm_delete = false;
+                            }
+                            cx.notify();
+                        }))
+                        .child("Cancel"),
+                ),
+        );
+    } else {
+        card = card.child(menu_item(
+            "sctx-delete",
+            "Delete".to_string(),
+            false,
+            true,
+            p,
+            |this, _, cx| {
+                if let Some(m) = &mut this.state.context_menu_session {
+                    m.confirm_delete = true;
+                }
+                cx.notify();
+            },
+            cx,
+        ));
+    }
+
+    Some(
+        div()
+            .id("sess-ctx-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.state.context_menu_session = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.state.context_menu_session = None;
+                    cx.notify();
+                }),
+            )
+            .child(card),
     )
 }
 

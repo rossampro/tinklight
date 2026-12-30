@@ -4507,16 +4507,30 @@ impl HermesAppView {
 
     pub fn toggle_session_unread(&mut self, profile: &str, session_id: &str, cx: &mut Context<Self>) {
         let next_unread = !self.state.is_session_unread(profile, session_id);
-        let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
-        if let Some(tr) = self.state.transcripts.get_mut(&key) {
-            tr.unread = next_unread;
-        }
+        self.state
+            .set_session_unread_local(profile, session_id, next_unread);
         let _ = self.cmd_tx.send(AppCommand::MarkInboxRead {
             profile: profile.to_string(),
             session_id: session_id.to_string(),
             unread: next_unread,
         });
         cx.notify();
+    }
+
+    pub fn open_session_in_new_tab(
+        &mut self,
+        profile: &str,
+        session_id: &str,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.active_page = ActivePage::Chat;
+        self.state.active_profile = profile.to_string();
+        let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+        self.state.open_or_focus_tab(key, title.to_string());
+        self.load_active_draft(cx);
+        self.sync_transcript_list_len();
+        self.resume_session(profile, session_id, cx);
     }
 
     pub fn copy_session_id(&mut self, session_id: &str, cx: &mut Context<Self>) {
@@ -5430,6 +5444,15 @@ impl HermesAppView {
     }
 
     pub fn resume_session(&mut self, profile: &str, session_id: &str, cx: &mut Context<Self>) {
+        if self.state.is_session_unread(profile, session_id) {
+            self.state
+                .set_session_unread_local(profile, session_id, false);
+            let _ = self.cmd_tx.send(AppCommand::MarkInboxRead {
+                profile: profile.to_string(),
+                session_id: session_id.to_string(),
+                unread: false,
+            });
+        }
         let _ = self.cmd_tx.send(AppCommand::ResumeSession {
             profile: profile.to_string(),
             session_id: session_id.to_string(),
@@ -6658,6 +6681,7 @@ impl Render for HermesAppView {
             )
             .child(render_status_bar(self, window, cx))
             .children(crate::shell_titlebar::render_tab_context_menu(self, window, cx))
+            .children(crate::shell_sidebar::render_session_context_menu(self, window, cx))
             .children(crate::shell_titlebar::render_tab_rename_modal(self, cx))
             .children(crate::shell_sidebar::render_move_to_project_modal(self, cx))
             .children(crate::shell_sidebar::render_create_project_modal(

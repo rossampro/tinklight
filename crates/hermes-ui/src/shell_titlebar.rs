@@ -481,7 +481,7 @@ pub fn render_titlebar(
         )
 }
 
-fn menu_divider(color: gpui::Rgba) -> gpui::Div {
+pub(crate) fn menu_divider(color: gpui::Rgba) -> gpui::Div {
     div()
         .my(px(4.0))
         .mx(px(4.0))
@@ -489,7 +489,7 @@ fn menu_divider(color: gpui::Rgba) -> gpui::Div {
         .bg(to_hsla(color))
 }
 
-fn menu_item(
+pub(crate) fn menu_item(
     id: &'static str,
     label: String,
     disabled: bool,
