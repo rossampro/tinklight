@@ -5,7 +5,7 @@ use hermes_theme::{
 };
 
 use crate::app_view::HermesAppView;
-use crate::primitives::{PortalIcon, render_icon};
+use crate::primitives::{PortalIcon, make_tooltip, render_icon};
 use crate::state::{ActivePage, ConnectionBanner};
 
 const PRIMARY_PAGES: &[(ActivePage, PortalIcon)] = &[
@@ -30,6 +30,7 @@ fn nav_row(
     icon: PortalIcon,
     active: bool,
     collapsed: bool,
+    unread_badge: u64,
     p: &hermes_theme::PortalPalette,
     cx: &mut Context<HermesAppView>,
 ) -> gpui::Stateful<gpui::Div> {
@@ -39,9 +40,15 @@ fn nav_row(
     } else {
         p.text_tertiary
     };
+    let badge_text = if unread_badge > 99 {
+        "99+".to_string()
+    } else {
+        unread_badge.to_string()
+    };
     div()
         .id(SharedString::from(format!("gnav-{}", page.label())))
         .cursor_pointer()
+        .relative()
         .flex()
         .flex_row()
         .items_center()
@@ -50,7 +57,7 @@ fn nav_row(
         .w_full()
         .h(px(34.0))
         .px(px(if collapsed { 0.0 } else { 10.0 }))
-        .rounded(px(7.0))
+        .rounded(px(9.0))
         .bg(to_hsla(if active {
             p.surface_brand_selected
         } else {
@@ -63,9 +70,28 @@ fn nav_row(
             p.canvas
         }))
         .hover(move |s| s.bg(hover))
+        .when(collapsed, |d| {
+            let lines = if unread_badge > 0 {
+                vec![format!("{unread_badge} unread")]
+            } else {
+                vec![]
+            };
+            d.tooltip(make_tooltip(Some(page.label().to_string()), lines, *p))
+        })
         .on_click(cx.listener(move |this, _, win, cx| {
             this.open_page(page, win, cx);
         }))
+        .when(active, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(2.0))
+                    .w(px(3.0))
+                    .h(px(16.0))
+                    .rounded_full()
+                    .bg(to_hsla(p.text_brand)),
+            )
+        })
         .child(
             div()
                 .flex_shrink_0()
@@ -76,6 +102,18 @@ fn nav_row(
                 .h(px(18.0))
                 .child(render_icon(icon, 16.0, icon_color)),
         )
+        .when(collapsed && unread_badge > 0, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(6.0))
+                    .right(px(6.0))
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .bg(to_hsla(p.text_brand)),
+            )
+        })
         .when(!collapsed, |d| {
             d.child(
                 div()
@@ -95,6 +133,20 @@ fn nav_row(
                     }))
                     .child(page.label()),
             )
+            .when(unread_badge > 0, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded_full()
+                        .bg(to_hsla(p.surface_brand_selected))
+                        .text_size(hermes_theme::ui_px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_brand))
+                        .child(badge_text),
+                )
+            })
         })
 }
 
@@ -157,15 +209,49 @@ pub fn render_global_nav(
                         .flex_row()
                         .items_center()
                         .gap(px(7.0))
-                        .child(
-                            div()
-                                .font_family(FONT_DISPLAY)
-                                .text_size(hermes_theme::ui_px(TYPE_DISPLAY_SM))
-                                .text_color(to_hsla(p.text_primary))
-                                .child(if collapsed { "T" } else { "TINKLIGHT" }),
-                        )
+                        .when(collapsed, |d| {
+                            d.child(
+                                div()
+                                    .id("gnav-brand-badge")
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(30.0))
+                                    .h(px(30.0))
+                                    .rounded(px(9.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_hairline))
+                                    .tooltip(make_tooltip(Some("Tinklight".into()), vec![], *p))
+                                    .child(
+                                        div()
+                                            .font_family(FONT_DISPLAY)
+                                            .text_size(hermes_theme::ui_px(TYPE_DISPLAY_SM))
+                                            .text_color(to_hsla(p.text_primary))
+                                            .child("T"),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .bottom(px(-1.0))
+                                            .right(px(-1.0))
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(to_hsla(conn_color)),
+                                    ),
+                            )
+                        })
                         .when(!collapsed, |d| {
                             d.child(
+                                div()
+                                    .font_family(FONT_DISPLAY)
+                                    .text_size(hermes_theme::ui_px(TYPE_DISPLAY_SM))
+                                    .text_color(to_hsla(p.text_primary))
+                                    .child("TINKLIGHT"),
+                            )
+                            .child(
                                 div()
                                     .w(px(6.0))
                                     .h(px(6.0))
@@ -182,10 +268,11 @@ pub fn render_global_nav(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded(px(4.0))
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded(px(7.0))
                             .hover(move |s| s.bg(hover))
+                            .tooltip(make_tooltip(Some("Collapse navigation".into()), vec![], *p))
                             .on_click(cx.listener(|this, _, _win, cx| {
                                 this.state.prefs.nav_collapsed = !this.state.prefs.nav_collapsed;
                                 this.state.prefs.save();
@@ -204,10 +291,11 @@ pub fn render_global_nav(
                     .items_center()
                     .justify_center()
                     .w_full()
-                    .h(px(24.0))
+                    .h(px(26.0))
                     .mb(px(4.0))
-                    .rounded(px(5.0))
+                    .rounded(px(8.0))
                     .hover(move |s| s.bg(hover))
+                    .tooltip(make_tooltip(Some("Expand navigation".into()), vec![], *p))
                     .on_click(cx.listener(|this, _, _win, cx| {
                         this.state.prefs.nav_collapsed = false;
                         this.state.prefs.save();
@@ -217,11 +305,14 @@ pub fn render_global_nav(
             )
         })
         // Primary destinations
-        .children(
-            PRIMARY_PAGES
-                .iter()
-                .map(|&(pg, icon)| nav_row(pg, icon, view.state.active_page == pg, collapsed, p, cx)),
-        )
+        .children(PRIMARY_PAGES.iter().map(|&(pg, icon)| {
+            let unread = if pg == ActivePage::Inbox {
+                view.state.inbox_unread_count
+            } else {
+                0
+            };
+            nav_row(pg, icon, view.state.active_page == pg, collapsed, unread, p, cx)
+        }))
         .child(div().flex_1())
         .child(
             div()
@@ -234,7 +325,7 @@ pub fn render_global_nav(
         .children(
             FOOTER_PAGES
                 .iter()
-                .map(|&(pg, icon)| nav_row(pg, icon, view.state.active_page == pg, collapsed, p, cx)),
+                .map(|&(pg, icon)| nav_row(pg, icon, view.state.active_page == pg, collapsed, 0, p, cx)),
         )
         .child(
             div()
@@ -248,10 +339,17 @@ pub fn render_global_nav(
                 .w_full()
                 .h(px(30.0))
                 .px(px(if collapsed { 0.0 } else { 10.0 }))
-                .rounded(px(6.0))
+                .rounded(px(9.0))
                 .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .hover(move |s| s.bg(hover))
+                .when(collapsed, |d| {
+                    d.tooltip(make_tooltip(
+                        Some(format!("Switch to {mode_lbl} mode")),
+                        vec![],
+                        *p,
+                    ))
+                })
                 .on_click(cx.listener(move |this, _, _win, cx| {
                     this.state.set_theme_mode(next_mode);
                     cx.notify();

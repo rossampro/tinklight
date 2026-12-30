@@ -5,7 +5,9 @@ use gpui::{
     SharedString, Window, div, ease_out_quint, list, prelude::*, px,
 };
 use hermes_protocol::{ServerRequestKind, fuzzy_rank};
-use hermes_theme::{FONT_DISPLAY, FONT_MONO, TYPE_BODY, TYPE_DISPLAY_LG, TYPE_META, to_hsla};
+use hermes_theme::{
+    FONT_DISPLAY, FONT_MONO, TYPE_BODY, TYPE_DISPLAY_LG, TYPE_META, color_mix, to_hsla,
+};
 use serde_json::json;
 
 use crate::app_view::HermesAppView;
@@ -575,7 +577,7 @@ fn render_message_row(
                     .max_w(px(680.0))
                     .px(px(14.0))
                     .py(px(10.0))
-                    .rounded(px(10.0))
+                    .rounded(px(16.0))
                     .bg(to_hsla(p.user_bubble))
                     .border_1()
                     .border_color(to_hsla(p.stroke_hairline))
@@ -1102,7 +1104,7 @@ fn render_message_row(
                     .gap(px(6.0))
                     .px(px(10.0))
                     .py(px(6.0))
-                    .rounded(px(6.0))
+                    .rounded(px(10.0))
                     .bg(to_hsla(p.surface_machine))
                     .border_l_2()
                     .border_color(to_hsla(p.stroke_control))
@@ -1727,18 +1729,19 @@ fn render_message_actions(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(3.0))
         .when(!is_user && !msg.text.trim().is_empty(), |d| {
+            let primary = to_hsla(p.text_primary);
             d.child(
                 div()
                     .id(SharedString::from(format!("msg-speak-{mid}")))
                     .cursor_pointer()
-                    .px(px(5.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(7.0))
                     .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_tertiary))
-                    .hover(move |s| s.bg(hover))
+                    .hover(move |s| s.bg(hover).text_color(primary))
                     .on_click(move |_, _, cx| {
                         let txt = speak_text.clone();
                         ve_speak.update(cx, |v, cx| v.speak_message(txt, cx));
@@ -1746,42 +1749,46 @@ fn render_message_actions(
                     .child("Speak"),
             )
         })
-        .child(
+        .child({
+            let primary = to_hsla(p.text_primary);
             div()
                 .id(SharedString::from(format!("msg-copy-{mid}")))
                 .cursor_pointer()
-                .px(px(5.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
+                .px(px(7.0))
+                .py(px(3.0))
+                .rounded(px(7.0))
+                .when(is_copied, |d| d.bg(to_hsla(p.badge_green_fill)))
                 .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(if is_copied {
-                    p.status_online
+                    p.badge_green_ink
                 } else {
                     p.text_quaternary
                 }))
-                .hover(move |s| s.bg(hover))
+                .hover(move |s| s.bg(hover).text_color(primary))
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
                     let key = copy_key.clone();
                     ve_copy.update(cx, |v, cx| v.mark_copied(key, cx));
                 })
-                .child(if is_copied { "Copied ✓" } else { "Copy" }),
-        )
+                .child(if is_copied { "Copied ✓" } else { "Copy" })
+        })
         .when(!msg.text.is_empty(), |d| {
+            let primary = to_hsla(p.text_primary);
             d.child(
                 div()
                     .id(SharedString::from(format!("msg-select-{mid}")))
                     .cursor_pointer()
-                    .px(px(5.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
+                    .px(px(7.0))
+                    .py(px(3.0))
+                    .rounded(px(7.0))
+                    .when(is_selecting, |d| d.bg(to_hsla(p.surface_brand_selected)))
                     .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(if is_selecting {
                         p.text_brand
                     } else {
                         p.text_quaternary
                     }))
-                    .hover(move |s| s.bg(hover))
+                    .hover(move |s| s.bg(hover).text_color(primary))
                     .on_click(move |_, win, cx| {
                         let sid = select_id.clone();
                         let st = select_text.clone();
@@ -1790,51 +1797,54 @@ fn render_message_actions(
                     .child(if is_selecting { "Done" } else { "Select" }),
             )
         })
-        .child(
+        .child({
+            let primary = to_hsla(p.text_primary);
             div()
                 .id(SharedString::from(format!("msg-quote-{mid}")))
                 .cursor_pointer()
-                .px(px(5.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
+                .px(px(7.0))
+                .py(px(3.0))
+                .rounded(px(7.0))
                 .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_quaternary))
-                .hover(move |s| s.bg(hover))
+                .hover(move |s| s.bg(hover).text_color(primary))
                 .on_click(move |_, _, cx| {
                     let qid = quote_id.clone();
                     let qt = quote_text.clone();
                     ve_quote.update(cx, |v, cx| v.set_reply_quote(qid, &qt, cx));
                 })
-                .child("Quote"),
-        )
-        .child(
+                .child("Quote")
+        })
+        .child({
+            let primary = to_hsla(p.text_primary);
             div()
                 .id(SharedString::from(format!("msg-branch-{mid}")))
                 .cursor_pointer()
-                .px(px(5.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
+                .px(px(7.0))
+                .py(px(3.0))
+                .rounded(px(7.0))
                 .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_quaternary))
-                .hover(move |s| s.bg(hover))
+                .hover(move |s| s.bg(hover).text_color(primary))
                 .on_click(move |_, _, cx| {
                     ve_branch.update(cx, |v, cx| v.branch_message(row_id, cx));
                 })
-                .child("Branch"),
-        );
+                .child("Branch")
+        });
 
     if is_user && let Some(rid) = row_id {
         let rewind_text = msg.text.clone();
+        let primary = to_hsla(p.text_primary);
         bar = bar.child(
             div()
                 .id(SharedString::from(format!("msg-rewind-{mid}")))
                 .cursor_pointer()
-                .px(px(5.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
+                .px(px(7.0))
+                .py(px(3.0))
+                .rounded(px(7.0))
                 .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_quaternary))
-                .hover(move |s| s.bg(hover))
+                .hover(move |s| s.bg(hover).text_color(primary))
                 .on_click(move |_, _, cx| {
                     let rt = rewind_text.clone();
                     ve_rewind.update(cx, |v, cx| v.rewind_message(rid, rt, cx));
@@ -1848,9 +1858,9 @@ fn render_message_actions(
             div()
                 .id(SharedString::from(format!("msg-preview-html-{mid}")))
                 .cursor_pointer()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(7.0))
                 .bg(to_hsla(p.surface_brand_selected))
                 .text_size(hermes_theme::ui_px(11.0))
                 .text_color(to_hsla(p.text_brand))
@@ -4257,9 +4267,9 @@ pub fn render_composer(
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
-                    .px(px(8.0))
+                    .px(px(10.0))
                     .py(px(3.0))
-                    .rounded(px(4.0))
+                    .rounded_full()
                     .bg(to_hsla(p.surface_machine))
                     .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
@@ -4288,11 +4298,11 @@ pub fn render_composer(
             .flex_col()
             .w_full()
             .max_w(px(780.0))
-            .rounded(px(14.0))
+            .rounded(px(18.0))
             .bg(to_hsla(p.composer_fill))
             .border_1()
             .border_color(to_hsla(if comp_focused {
-                p.stroke_control
+                color_mix(p.stroke_brand, 0.45, p.stroke_control)
             } else {
                 p.stroke_hairline
             }))
@@ -4344,16 +4354,26 @@ pub fn render_composer(
                                 div()
                                     .id("composer-attach")
                                     .cursor_pointer()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .h(px(26.0))
                                     .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(5.0))
+                                    .rounded(px(8.0))
                                     .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.text_secondary))
                                     .hover(move |s| s.bg(hover))
+                                    .tooltip(make_tooltip(
+                                        Some("Attach files or images".into()),
+                                        vec![],
+                                        *p,
+                                    ))
                                     .on_click(cx.listener(|this, _, _win, cx| {
                                         this.prompt_attach_files(cx);
                                     }))
-                                    .child("+ Attach"),
+                                    .child(render_icon(PortalIcon::Plus, 11.0, p.text_secondary))
+                                    .child("Attach"),
                             )
                             .child({
                                 let primary = to_hsla(p.text_primary);
@@ -4361,18 +4381,32 @@ pub fn render_composer(
                                     .flex()
                                     .flex_row()
                                     .items_center()
+                                    .h(px(26.0))
+                                    .px(px(2.0))
                                     .gap(px(2.0))
+                                    .rounded(px(8.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_hairline))
                                     .child(
                                         div()
                                             .id("fmt-bold")
                                             .cursor_pointer()
-                                            .px(px(5.0))
-                                            .py(px(3.0))
-                                            .rounded(px(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .h(px(20.0))
+                                            .px(px(6.0))
+                                            .rounded(px(6.0))
                                             .text_size(hermes_theme::ui_px(TYPE_META))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(to_hsla(p.text_tertiary))
                                             .hover(move |s| s.bg(hover).text_color(primary))
+                                            .tooltip(make_tooltip(
+                                                Some("Bold (Ctrl+B)".into()),
+                                                vec![],
+                                                *p,
+                                            ))
                                             .on_click(cx.listener(|this, _, win, cx| {
                                                 this.composer_input.update(cx, |inp, cx| {
                                                     inp.wrap_selection("**", "**", cx);
@@ -4386,13 +4420,21 @@ pub fn render_composer(
                                         div()
                                             .id("fmt-italic")
                                             .cursor_pointer()
-                                            .px(px(5.0))
-                                            .py(px(3.0))
-                                            .rounded(px(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .h(px(20.0))
+                                            .px(px(6.0))
+                                            .rounded(px(6.0))
                                             .text_size(hermes_theme::ui_px(TYPE_META))
                                             .italic()
                                             .text_color(to_hsla(p.text_tertiary))
                                             .hover(move |s| s.bg(hover).text_color(primary))
+                                            .tooltip(make_tooltip(
+                                                Some("Italic (Ctrl+I)".into()),
+                                                vec![],
+                                                *p,
+                                            ))
                                             .on_click(cx.listener(|this, _, win, cx| {
                                                 this.composer_input.update(cx, |inp, cx| {
                                                     inp.wrap_selection("*", "*", cx);
@@ -4406,13 +4448,21 @@ pub fn render_composer(
                                         div()
                                             .id("fmt-strike")
                                             .cursor_pointer()
-                                            .px(px(5.0))
-                                            .py(px(3.0))
-                                            .rounded(px(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .h(px(20.0))
+                                            .px(px(6.0))
+                                            .rounded(px(6.0))
                                             .text_size(hermes_theme::ui_px(TYPE_META))
                                             .line_through()
                                             .text_color(to_hsla(p.text_tertiary))
                                             .hover(move |s| s.bg(hover).text_color(primary))
+                                            .tooltip(make_tooltip(
+                                                Some("Strikethrough (Ctrl+Shift+X)".into()),
+                                                vec![],
+                                                *p,
+                                            ))
                                             .on_click(cx.listener(|this, _, win, cx| {
                                                 this.composer_input.update(cx, |inp, cx| {
                                                     inp.wrap_selection("~~", "~~", cx);
@@ -4426,13 +4476,21 @@ pub fn render_composer(
                                         div()
                                             .id("fmt-code")
                                             .cursor_pointer()
-                                            .px(px(5.0))
-                                            .py(px(3.0))
-                                            .rounded(px(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .h(px(20.0))
+                                            .px(px(6.0))
+                                            .rounded(px(6.0))
                                             .font_family(FONT_MONO)
                                             .text_size(hermes_theme::ui_px(10.5))
                                             .text_color(to_hsla(p.text_tertiary))
                                             .hover(move |s| s.bg(hover).text_color(primary))
+                                            .tooltip(make_tooltip(
+                                                Some("Inline code (Ctrl+E)".into()),
+                                                vec![],
+                                                *p,
+                                            ))
                                             .on_click(cx.listener(|this, _, win, cx| {
                                                 this.composer_input.update(cx, |inp, cx| {
                                                     inp.wrap_selection("`", "`", cx);
@@ -4448,13 +4506,21 @@ pub fn render_composer(
                                 div()
                                     .id("composer-mic")
                                     .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .h(px(26.0))
                                     .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(5.0))
+                                    .rounded(px(8.0))
                                     .bg(to_hsla(if recording {
                                         p.danger_tint
                                     } else {
                                         p.surface_keycap
+                                    }))
+                                    .border_1()
+                                    .border_color(to_hsla(if recording {
+                                        p.text_danger
+                                    } else {
+                                        p.stroke_hairline
                                     }))
                                     .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(if recording {
@@ -4463,6 +4529,11 @@ pub fn render_composer(
                                         p.text_secondary
                                     }))
                                     .hover(move |s| s.bg(hover))
+                                    .tooltip(make_tooltip(
+                                        Some("Voice dictation".into()),
+                                        vec![],
+                                        *p,
+                                    ))
                                     .on_click(cx.listener(|this, _, _win, cx| {
                                         this.toggle_mic_recording(cx);
                                     }))
@@ -4470,15 +4541,30 @@ pub fn render_composer(
                             })
                             .child(
                                 div()
+                                    .w(px(1.0))
+                                    .h(px(14.0))
+                                    .bg(to_hsla(p.stroke_divider)),
+                            )
+                            .child(
+                                div()
                                     .id("composer-model")
                                     .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .h(px(26.0))
                                     .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(5.0))
+                                    .rounded(px(8.0))
                                     .bg(to_hsla(p.surface_keycap))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_hairline))
                                     .text_size(hermes_theme::ui_px(TYPE_META))
                                     .text_color(to_hsla(p.text_secondary))
                                     .hover(move |s| s.bg(hover))
+                                    .tooltip(make_tooltip(
+                                        Some("Switch model".into()),
+                                        vec![view.state.active_model.clone()],
+                                        *p,
+                                    ))
                                     .on_click(cx.listener(|this, _, win, cx| {
                                         this.open_overlay(
                                             crate::state::ActiveOverlay::ModelPicker,
@@ -4521,9 +4607,9 @@ pub fn render_composer(
                                             .flex_row()
                                             .items_center()
                                             .gap(px(5.0))
+                                            .h(px(26.0))
                                             .px(px(8.0))
-                                            .py(px(4.0))
-                                            .rounded(px(5.0))
+                                            .rounded(px(8.0))
                                             .bg(to_hsla(if menu_open {
                                                 p.surface_brand_selected
                                             } else {
@@ -4542,6 +4628,11 @@ pub fn render_composer(
                                                 p.text_tertiary
                                             }))
                                             .hover(move |s| s.bg(hover))
+                                            .tooltip(make_tooltip(
+                                                Some("Configure thinking effort".into()),
+                                                vec![],
+                                                *p,
+                                            ))
                                             .on_click(cx.listener(|this, _, _win, cx| {
                                                 cx.stop_propagation();
                                                 this.toggle_reasoning_menu(cx);
@@ -4562,17 +4653,25 @@ pub fn render_composer(
                                         .and_then(|s| s.to_str())
                                         .unwrap_or("Folder")
                                         .to_string();
+                                    let ws_full = view.state.workspace_root.display().to_string();
                                     div()
                                         .id("composer-ws")
                                         .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .h(px(26.0))
                                         .max_w(px(120.0))
                                         .truncate()
-                                        .px(px(7.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
+                                        .px(px(8.0))
+                                        .rounded(px(8.0))
                                         .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(p.text_tertiary))
                                         .hover(move |s| s.bg(hover))
+                                        .tooltip(make_tooltip(
+                                            Some("Workspace folder".into()),
+                                            vec![ws_full],
+                                            *p,
+                                        ))
                                         .on_click(cx.listener(|this, _, _win, cx| {
                                             this.prompt_workspace_folder(cx);
                                         }))
@@ -4586,9 +4685,11 @@ pub fn render_composer(
                                     div()
                                         .id("composer-yolo")
                                         .cursor_pointer()
-                                        .px(px(7.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .h(px(26.0))
+                                        .px(px(8.0))
+                                        .rounded(px(8.0))
                                         .bg(to_hsla(if yolo_on {
                                             p.badge_amber_fill
                                         } else {
@@ -4607,6 +4708,11 @@ pub fn render_composer(
                                             p.text_tertiary
                                         }))
                                         .hover(move |s| s.bg(hover))
+                                        .tooltip(make_tooltip(
+                                            Some("Toggle Safe / YOLO approvals".into()),
+                                            vec![],
+                                            *p,
+                                        ))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
                                             if let Some(key) = this.state.active_key().cloned() {
                                                 if let Some(tr) =
@@ -4637,15 +4743,22 @@ pub fn render_composer(
                                         div()
                                             .id("composer-busy-mode")
                                             .cursor_pointer()
-                                            .px(px(7.0))
-                                            .py(px(4.0))
-                                            .rounded(px(5.0))
+                                            .flex()
+                                            .items_center()
+                                            .h(px(26.0))
+                                            .px(px(8.0))
+                                            .rounded(px(8.0))
                                             .bg(to_hsla(p.surface_keycap))
                                             .border_1()
                                             .border_color(to_hsla(p.stroke_hairline))
                                             .text_size(hermes_theme::ui_px(TYPE_META))
                                             .text_color(to_hsla(p.text_secondary))
                                             .hover(move |s| s.bg(hover))
+                                            .tooltip(make_tooltip(
+                                                Some("Streaming queue behavior".into()),
+                                                vec![],
+                                                *p,
+                                            ))
                                             .on_click(cx.listener(move |this, _, _win, cx| {
                                                 if let Some(key) = this.state.active_key().cloned()
                                                 {
@@ -4671,12 +4784,19 @@ pub fn render_composer(
                                     div()
                                         .id("composer-compact")
                                         .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .h(px(26.0))
                                         .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
+                                        .rounded(px(8.0))
                                         .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(p.text_tertiary))
                                         .hover(move |s| s.bg(hover))
+                                        .tooltip(make_tooltip(
+                                            Some("Context breakdown & compress".into()),
+                                            vec![],
+                                            *p,
+                                        ))
                                         .on_click(cx.listener(|this, _, _win, cx| {
                                             this.state.context_popover_open =
                                                 !this.state.context_popover_open;

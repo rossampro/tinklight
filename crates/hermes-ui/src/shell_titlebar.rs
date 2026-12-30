@@ -137,7 +137,7 @@ pub fn render_titlebar(
                 .px(px(10.0))
                 .when(active, |d| {
                     d.h(px(35.0))
-                        .rounded_t(px(8.0))
+                        .rounded_t(px(10.0))
                         .bg(active_bg)
                         .border_t_1()
                         .border_l_1()
@@ -156,7 +156,7 @@ pub fn render_titlebar(
                 .when(!active, |d| {
                     d.h(px(32.0))
                         .mb(px(3.0))
-                        .rounded(px(7.0))
+                        .rounded(px(9.0))
                         .hover(move |s| s.bg(hover))
                 })
                 .tooltip(make_tooltip(
@@ -242,7 +242,7 @@ pub fn render_titlebar(
                         .justify_center()
                         .w(px(18.0))
                         .h(px(18.0))
-                        .rounded(px(4.0))
+                        .rounded(px(6.0))
                         .hover(move |s| s.bg(close_chip_hover))
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             cx.stop_propagation();
@@ -276,7 +276,7 @@ pub fn render_titlebar(
                 .h(px(26.0))
                 .mb(px(6.0))
                 .ml(px(4.0))
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .hover(move |s| s.bg(hover))
                 .tooltip(make_tooltip(
                     Some("New chat".into()),
@@ -364,7 +364,7 @@ pub fn render_titlebar(
                         .h(px(26.0))
                         .ml(px(8.0))
                         .px(px(8.0))
-                        .rounded(px(6.0))
+                        .rounded(px(8.0))
                         .bg(to_hsla(p.surface_keycap))
                         .border_1()
                         .border_color(to_hsla(p.stroke_hairline))
@@ -413,7 +413,7 @@ pub fn render_titlebar(
                         .gap(px(6.0))
                         .h(px(26.0))
                         .px(px(9.0))
-                        .rounded(px(6.0))
+                        .rounded(px(8.0))
                         .bg(to_hsla(p.surface_keycap))
                         .border_1()
                         .border_color(to_hsla(p.stroke_hairline))
@@ -474,7 +474,7 @@ pub fn render_titlebar(
                                 .justify_center()
                                 .w(px(28.0))
                                 .h(px(26.0))
-                                .rounded(px(6.0))
+                                .rounded(px(8.0))
                                 .when(split_on, |d| {
                                     d.bg(to_hsla(p.surface_brand_selected))
                                         .border_1()
@@ -504,7 +504,7 @@ pub fn render_titlebar(
                                 .justify_center()
                                 .w(px(28.0))
                                 .h(px(26.0))
-                                .rounded(px(6.0))
+                                .rounded(px(8.0))
                                 .hover(move |s| s.bg(hover))
                                 .tooltip(make_tooltip(
                                     Some("Pop out window".into()),
@@ -530,7 +530,7 @@ pub fn render_titlebar(
                             .gap(px(5.0))
                             .h(px(26.0))
                             .px(px(8.0))
-                            .rounded(px(6.0))
+                            .rounded(px(8.0))
                             .when(right_open, |d| {
                                 d.bg(to_hsla(p.surface_brand_selected))
                                     .border_1()
@@ -573,7 +573,7 @@ pub fn render_titlebar(
                         .gap(px(5.0))
                         .h(px(26.0))
                         .px(px(8.0))
-                        .rounded(px(6.0))
+                        .rounded(px(8.0))
                         .bg(to_hsla(p.surface_keycap))
                         .border_1()
                         .border_color(to_hsla(p.stroke_keycap))
@@ -716,7 +716,7 @@ pub(crate) fn menu_item(
         .items_center()
         .px(px(8.0))
         .py(px(5.0))
-        .rounded(px(5.0))
+        .rounded(px(7.0))
         .text_size(hermes_theme::ui_px(TYPE_META))
         .text_color(text_color)
         .when(!disabled, |d| {
@@ -759,8 +759,8 @@ pub fn render_tab_context_menu(
         .left(px(left_x))
         .top(px(TITLEBAR_HEIGHT + 2.0))
         .w(px(menu_w))
-        .p(px(4.0))
-        .rounded(px(8.0))
+        .p(px(6.0))
+        .rounded(px(12.0))
         .bg(to_hsla(p.floating))
         .border_1()
         .border_color(to_hsla(p.stroke_floating))

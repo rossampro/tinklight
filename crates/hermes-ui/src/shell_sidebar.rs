@@ -1,11 +1,11 @@
 use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
 use hermes_theme::{
     AGENT_COLLAPSE_GUTTER, AGENT_TILE_SIZE, INDENT_GUIDE_X, MACHINE_RADIUS, SIDEBAR_WIDTH,
-    TITLE_ALIGN_X, TYPE_BODY, TYPE_META, to_hsla,
+    TITLE_ALIGN_X, TYPE_BODY, TYPE_META, to_hsla, with_alpha,
 };
 
 use crate::app_view::HermesAppView;
-use crate::primitives::{PortalIcon, render_icon, render_smooth_spinner};
+use crate::primitives::{PortalIcon, make_tooltip, render_icon, render_smooth_spinner};
 use crate::state::{AttentionLevel, ConnectionBanner};
 
 #[derive(Clone)]
@@ -1033,8 +1033,10 @@ pub fn render_sidebar(
                         continue;
                     }
 
+                    let row_grp = SharedString::from(format!("srow-grp-{pname}-{sid}"));
                     let mut srow = div()
                         .id(SharedString::from(format!("sess-{pname}-{sid}")))
+                        .group(row_grp.clone())
                         .cursor_pointer()
                         .flex_shrink_0()
                         .relative()
@@ -1044,8 +1046,8 @@ pub fn render_sidebar(
                         .mx(px(4.0))
                         .my(px(2.0))
                         .min_h(px(density.session_row_height()))
-                        .pr(px(8.0))
-                        .rounded(px(6.0))
+                        .pr(px(6.0))
+                        .rounded(px(9.0))
                         .when(is_active, |d| {
                             d.bg(to_hsla(p.surface_brand_selected))
                                 .border_1()
@@ -1190,9 +1192,9 @@ pub fn render_sidebar(
                                 .id(SharedString::from(format!("sess-cdel-{pname}-{sid}")))
                                 .cursor_pointer()
                                 .flex_shrink_0()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
                                 .bg(to_hsla(p.danger_tint))
                                 .text_size(hermes_theme::ui_px(10.0))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1209,13 +1211,19 @@ pub fn render_sidebar(
                         } else {
                             let p_ask = p_del.clone();
                             let sid_ask = sid_del.clone();
+                            let del_hover = to_hsla(p.surface_selected);
+                            let del_reveal = to_hsla(p.text_tertiary);
                             div()
                                 .id(SharedString::from(format!("sess-del-{pname}-{sid}")))
                                 .cursor_pointer()
+                                .flex()
                                 .flex_shrink_0()
-                                .px(px(3.0))
-                                .text_size(hermes_theme::ui_px(10.0))
-                                .text_color(to_hsla(p.text_quaternary))
+                                .items_center()
+                                .justify_center()
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded(px(6.0))
+                                .hover(move |s| s.bg(del_hover))
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
@@ -1226,7 +1234,14 @@ pub fn render_sidebar(
                                         Some((p_ask.clone(), sid_ask.clone()));
                                     cx.notify();
                                 }))
-                                .child("×")
+                                .child(
+                                    render_icon(
+                                        PortalIcon::WindowClose,
+                                        8.5,
+                                        with_alpha(p.text_quaternary, 0.0),
+                                    )
+                                    .group_hover(row_grp, move |s| s.text_color(del_reveal)),
+                                )
                         })
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             this.state.context_menu_session = None;
@@ -1453,30 +1468,35 @@ pub fn render_sidebar(
             })
         })
         .child(
-            // Quick density cycler in footer.
+            // Footer: Archived toggle + segmented density control.
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .pt(px(4.0))
-                .child(
-                    div()
-                        .text_size(hermes_theme::ui_px(TYPE_META))
-                        .text_color(to_hsla(p.text_quaternary))
-                        .child("Density"),
-                )
+                .mt(px(4.0))
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(to_hsla(p.stroke_divider))
                 .child(
                     div()
                         .id("sidebar-archived-toggle")
                         .cursor_pointer()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(7.0))
                         .bg(to_hsla(if view.state.show_archived_sidebar {
                             p.surface_brand_selected
                         } else {
                             p.surface_keycap
+                        }))
+                        .border_1()
+                        .border_color(to_hsla(if view.state.show_archived_sidebar {
+                            p.stroke_brand
+                        } else {
+                            p.stroke_hairline
                         }))
                         .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(if view.state.show_archived_sidebar {
@@ -1484,6 +1504,12 @@ pub fn render_sidebar(
                         } else {
                             p.text_tertiary
                         }))
+                        .hover(move |s| s.bg(hover))
+                        .tooltip(make_tooltip(
+                            Some("Toggle archived chats".into()),
+                            vec![],
+                            *p,
+                        ))
                         .on_click(cx.listener(|this, _, _win, cx| {
                             this.state.show_archived_sidebar = !this.state.show_archived_sidebar;
                             if this.state.show_archived_sidebar {
@@ -1501,7 +1527,13 @@ pub fn render_sidebar(
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(4.0))
+                        .items_center()
+                        .gap(px(2.0))
+                        .p(px(2.0))
+                        .rounded(px(8.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
                         .children(hermes_theme::SidebarStyle::ALL.iter().map(|&st| {
                             let active = view.state.prefs.sidebar_style == st;
                             let lbl = match st {
@@ -1509,23 +1541,24 @@ pub fn render_sidebar(
                                 hermes_theme::SidebarStyle::Slim => "Slim",
                                 hermes_theme::SidebarStyle::Rows => "Rows",
                             };
+                            let seg_hover = to_hsla(p.surface_hover);
                             div()
                                 .id(SharedString::from(format!("density-{lbl}")))
                                 .cursor_pointer()
-                                .px(px(6.0))
+                                .px(px(7.0))
                                 .py(px(2.0))
-                                .rounded(px(4.0))
+                                .rounded(px(6.0))
                                 .text_size(hermes_theme::ui_px(11.0))
-                                .bg(to_hsla(if active {
-                                    p.surface_brand_selected
-                                } else {
-                                    p.surface_keycap
-                                }))
+                                .when(active, |d| {
+                                    d.bg(to_hsla(p.surface_brand_selected))
+                                        .font_weight(FontWeight::MEDIUM)
+                                })
                                 .text_color(to_hsla(if active {
                                     p.text_brand
                                 } else {
                                     p.text_tertiary
                                 }))
+                                .when(!active, |d| d.hover(move |s| s.bg(seg_hover)))
                                 .on_click(cx.listener(move |this, _, _win, cx| {
                                     this.state.set_sidebar_style(st);
                                     cx.notify();
@@ -1579,9 +1612,12 @@ pub fn render_sidebar(
                                     div()
                                         .id("sidebar-search-toggle")
                                         .cursor_pointer()
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(28.0))
+                                        .h(px(28.0))
+                                        .rounded(px(8.0))
                                         .bg(to_hsla(if show_search {
                                             p.surface_brand_selected
                                         } else {
@@ -1593,13 +1629,12 @@ pub fn render_sidebar(
                                         } else {
                                             p.stroke_hairline
                                         }))
-                                        .text_size(hermes_theme::ui_px(TYPE_META))
-                                        .text_color(to_hsla(if show_search {
-                                            p.text_brand
-                                        } else {
-                                            p.text_secondary
-                                        }))
                                         .hover(move |s| s.bg(hover))
+                                        .tooltip(make_tooltip(
+                                            Some("Filter chats".into()),
+                                            vec![],
+                                            *p,
+                                        ))
                                         .on_click(cx.listener(|this, _, win, cx| {
                                             this.state.sidebar_search_open =
                                                 !this.state.sidebar_search_open;
@@ -1613,7 +1648,15 @@ pub fn render_sidebar(
                                             }
                                             cx.notify();
                                         }))
-                                        .child("Search"),
+                                        .child(render_icon(
+                                            PortalIcon::Search,
+                                            13.0,
+                                            if show_search {
+                                                p.text_brand
+                                            } else {
+                                                p.text_secondary
+                                            },
+                                        )),
                                 )
                                 .child(
                                     div()
@@ -1622,10 +1665,15 @@ pub fn render_sidebar(
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .w(px(26.0))
-                                        .h(px(26.0))
-                                        .rounded(px(6.0))
+                                        .w(px(28.0))
+                                        .h(px(28.0))
+                                        .rounded(px(8.0))
                                         .hover(move |s| s.bg(hover))
+                                        .tooltip(make_tooltip(
+                                            Some("Hide Chats sidebar".into()),
+                                            vec!["Ctrl+B".into()],
+                                            *p,
+                                        ))
                                         .on_click(cx.listener(|this, _, _win, cx| {
                                             this.toggle_sidebar(cx);
                                         }))
@@ -1637,7 +1685,8 @@ pub fn render_sidebar(
                                 ),
                         ),
                 )
-                .child(
+                .child({
+                    let stroke_ctrl = to_hsla(p.stroke_control);
                     div()
                         .id("sidebar-new-chat")
                         .cursor_pointer()
@@ -1647,31 +1696,39 @@ pub fn render_sidebar(
                         .justify_between()
                         .h(px(36.0))
                         .px(px(12.0))
-                        .rounded(px(6.0))
+                        .rounded(px(10.0))
                         .bg(to_hsla(p.surface_keycap))
                         .border_1()
                         .border_color(to_hsla(p.stroke_hairline))
                         .text_color(to_hsla(p.text_primary))
                         .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
-                        .hover(move |s| s.bg(hover))
+                        .hover(move |s| s.bg(hover).border_color(stroke_ctrl))
                         .on_click(cx.listener(|this, _, _win, cx| {
                             let prof = this.state.active_profile.clone();
                             this.create_session(&prof, cx);
                         }))
-                        .child("+ New chat")
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(render_icon(PortalIcon::Plus, 13.0, p.text_brand))
+                                .child("New chat"),
+                        )
                         .child(
                             div()
                                 .px(px(6.0))
                                 .py(px(1.0))
-                                .rounded(px(4.0))
+                                .rounded(px(6.0))
                                 .bg(to_hsla(p.surface_machine))
                                 .font_family(hermes_theme::FONT_MONO)
                                 .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
                                 .child("Ctrl+N"),
-                        ),
-                )
+                        )
+                })
                 .when(show_search, |d| {
                     d.child(
                         div()
@@ -1778,7 +1835,7 @@ pub fn render_sidebar(
                         .gap(px(4.0))
                         .mt(px(10.0))
                         .p(px(8.0))
-                        .rounded(px(8.0))
+                        .rounded(px(11.0))
                         .bg(to_hsla(p.surface_machine))
                         .border_1()
                         .border_color(to_hsla(p.stroke_hairline))
@@ -2350,8 +2407,8 @@ pub fn render_session_context_menu(
         .left(px(left_x))
         .top(px(top_y))
         .w(px(menu_w))
-        .p(px(4.0))
-        .rounded(px(8.0))
+        .p(px(6.0))
+        .rounded(px(12.0))
         .bg(to_hsla(p.floating))
         .border_1()
         .border_color(to_hsla(p.stroke_floating))

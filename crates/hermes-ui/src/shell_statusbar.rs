@@ -1,11 +1,12 @@
 use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px};
-use hermes_theme::{FONT_MONO, to_hsla};
+use hermes_theme::{FONT_MONO, color_mix, to_hsla};
 
 use crate::app_view::HermesAppView;
 use crate::bridge::AppCommand;
+use crate::primitives::make_tooltip;
 use crate::state::{ActiveOverlay, ActivePage, ConnectionBanner, ProviderUsageCard, SettingsTab};
 
-pub const STATUSBAR_HEIGHT: f32 = 26.0;
+pub const STATUSBAR_HEIGHT: f32 = 28.0;
 
 pub fn format_statusbar_quota_chips(cards: &[ProviderUsageCard]) -> Vec<(String, f32)> {
     let mut out = Vec::new();
@@ -126,6 +127,12 @@ pub fn render_status_bar(
         !quota_chips.is_empty() || view.state.connection == ConnectionBanner::Connected;
     let sidebar_active = view.state.active_page == ActivePage::Chat && view.state.sidebar_open;
 
+    let workspace_path_str = view.state.workspace_root.display().to_string();
+    let bar_bg = color_mix(p.canvas, 0.72, p.sidebar);
+    let sb_stroke = to_hsla(p.stroke_hairline);
+    let sb_divider = to_hsla(p.stroke_divider);
+    let sb_sep = move || div().w(px(1.0)).h(px(12.0)).bg(sb_divider);
+
     div()
         .flex()
         .flex_row()
@@ -135,7 +142,7 @@ pub fn render_status_bar(
         .w_full()
         .h(px(STATUSBAR_HEIGHT))
         .px(px(10.0))
-        .bg(to_hsla(p.canvas))
+        .bg(to_hsla(bar_bg))
         .border_t_1()
         .border_color(to_hsla(p.stroke_divider))
         .font_family(FONT_MONO)
@@ -147,19 +154,19 @@ pub fn render_status_bar(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(8.0))
                 .min_w_0()
                 .child(
                     div()
                         .id("sb-toggle-chats")
                         .cursor_pointer()
-                        .px(px(6.0))
+                        .px(px(7.0))
                         .py(px(2.0))
-                        .rounded(px(4.0))
+                        .rounded(px(6.0))
                         .bg(to_hsla(if sidebar_active {
                             p.surface_brand_selected
                         } else {
-                            p.canvas
+                            bar_bg
                         }))
                         .text_color(to_hsla(if sidebar_active {
                             p.text_brand
@@ -167,21 +174,33 @@ pub fn render_status_bar(
                             p.text_secondary
                         }))
                         .hover(move |s| s.bg(hover))
+                        .tooltip(make_tooltip(
+                            Some("Toggle Chats sidebar".into()),
+                            vec!["Ctrl+B".into()],
+                            *p,
+                        ))
                         .on_click(cx.listener(|this, _, _win, cx| {
                             this.toggle_sidebar(cx);
                         }))
                         .child("Chats"),
                 )
+                .child(sb_sep())
                 .child(
                     div()
                         .id("sb-workspace")
                         .cursor_pointer()
                         .max_w(px(180.0))
                         .truncate()
-                        .px(px(4.0))
-                        .rounded(px(4.0))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(6.0))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
+                        .tooltip(make_tooltip(
+                            Some("Workspace folder".into()),
+                            vec![workspace_path_str],
+                            *p,
+                        ))
                         .on_click(cx.listener(|this, _, _win, cx| {
                             this.prompt_workspace_folder(cx);
                         }))
@@ -196,6 +215,7 @@ pub fn render_status_bar(
                             .child(format!("@{branch}")),
                     )
                 })
+                .child(sb_sep())
                 .child(
                     div()
                         .max_w(px(160.0))
@@ -211,7 +231,7 @@ pub fn render_status_bar(
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .flex()
@@ -234,9 +254,9 @@ pub fn render_status_bar(
                 .when(live_subagents > 0, |d| {
                     d.child(
                         div()
-                            .px(px(5.0))
+                            .px(px(6.0))
                             .py(px(1.0))
-                            .rounded(px(4.0))
+                            .rounded_full()
                             .bg(to_hsla(p.badge_amber_fill))
                             .text_color(to_hsla(p.badge_amber_ink))
                             .child(format!("⚡{live_subagents}")),
@@ -254,9 +274,9 @@ pub fn render_status_bar(
                             .unwrap_or(0);
                         d.child(
                             div()
-                                .px(px(5.0))
+                                .px(px(6.0))
                                 .py(px(1.0))
-                                .rounded(px(4.0))
+                                .rounded_full()
                                 .bg(to_hsla(p.surface_keycap))
                                 .text_color(to_hsla(p.text_secondary))
                                 .child(format!("{bg_n} bg")),
@@ -270,6 +290,7 @@ pub fn render_status_bar(
                             .child(format!("{} / {} tok", fmt_tokens(inp), fmt_tokens(out))),
                     )
                 })
+                .child(sb_sep())
                 .when(show_thinking_pill, |d| {
                     d.child(
                         div()
@@ -279,12 +300,19 @@ pub fn render_status_bar(
                             .flex_row()
                             .items_center()
                             .gap(px(4.0))
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
                             .bg(to_hsla(p.surface_keycap))
+                            .border_1()
+                            .border_color(sb_stroke)
                             .text_color(to_hsla(p.text_secondary))
                             .hover(move |s| s.bg(hover))
+                            .tooltip(make_tooltip(
+                                Some("Thinking effort".into()),
+                                vec!["Click to adjust reasoning level".into()],
+                                *p,
+                            ))
                             .on_click(cx.listener(|this, _, _win, cx| {
                                 cx.stop_propagation();
                                 this.state.active_page = ActivePage::Chat;
@@ -307,12 +335,19 @@ pub fn render_status_bar(
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
                             .bg(to_hsla(p.surface_keycap))
+                            .border_1()
+                            .border_color(sb_stroke)
                             .text_color(to_hsla(p.text_secondary))
                             .hover(move |s| s.bg(hover))
+                            .tooltip(make_tooltip(
+                                Some("Provider usage".into()),
+                                vec!["Click to open · Right-click to refresh".into()],
+                                *p,
+                            ))
                             .on_mouse_down(
                                 gpui::MouseButton::Right,
                                 cx.listener(|this, _, _win, cx| {
@@ -372,17 +407,25 @@ pub fn render_status_bar(
                         .cursor_pointer()
                         .max_w(px(180.0))
                         .truncate()
-                        .px(px(6.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(6.0))
                         .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(sb_stroke)
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
+                        .tooltip(make_tooltip(
+                            Some("Switch model".into()),
+                            vec![view.state.active_model.clone()],
+                            *p,
+                        ))
                         .on_click(cx.listener(|this, _, win, cx| {
                             this.open_overlay(ActiveOverlay::ModelPicker, win, cx);
                         }))
                         .child(model_label),
                 )
+                .child(sb_sep())
                 .child(
                     div()
                         .id(SharedString::from("sb-conn"))
@@ -392,9 +435,14 @@ pub fn render_status_bar(
                         .items_center()
                         .gap(px(5.0))
                         .hover(move |s| s.bg(hover))
-                        .px(px(4.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(6.0))
+                        .tooltip(make_tooltip(
+                            Some("Gateway connection".into()),
+                            vec!["Click to manage connections".into()],
+                            *p,
+                        ))
                         .on_click(cx.listener(|this, _, win, cx| {
                             this.open_page(ActivePage::Connections, win, cx);
                         }))
