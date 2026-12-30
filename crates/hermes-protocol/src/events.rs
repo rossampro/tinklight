@@ -183,6 +183,12 @@ pub enum GatewayEvent {
     ClarifySettled {
         prompt_id: String,
     },
+    ConnectionRequest {
+        raw: Value,
+    },
+    ConnectionUpdate {
+        raw: Value,
+    },
     Unknown {
         event_type: String,
         raw: Value,
@@ -346,6 +352,8 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
                 .or_else(|| opt_str(&p, "request_id"))
                 .unwrap_or_default(),
         },
+        "connection.request" => GatewayEvent::ConnectionRequest { raw: p },
+        "connection.update" => GatewayEvent::ConnectionUpdate { raw: p },
         t if t.starts_with("subagent.") => GatewayEvent::Subagent {
             kind: t.to_string(),
             raw: p,

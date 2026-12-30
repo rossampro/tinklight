@@ -265,9 +265,20 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
         .state
         .transcripts
         .iter()
-        .filter(|(_, tr)| !tr.pending_requests.is_empty())
+        .filter(|(_, tr)| {
+            !tr.pending_requests.is_empty()
+                || tr
+                    .pending_connection
+                    .as_ref()
+                    .is_some_and(|c| !c.settled)
+        })
         .map(|(k, tr)| {
-            let count = tr.pending_requests.len();
+            let conn_n = usize::from(
+                tr.pending_connection
+                    .as_ref()
+                    .is_some_and(|c| !c.settled),
+            );
+            let count = tr.pending_requests.len() + conn_n;
             let title = tr
                 .title
                 .clone()

@@ -1919,7 +1919,8 @@ pub fn render_server_requests(
     cx: &mut Context<HermesAppView>,
 ) -> Option<gpui::Div> {
     let tr = view.state.active_transcript()?;
-    if tr.pending_requests.is_empty() {
+    let active_conn = tr.pending_connection.as_ref().filter(|c| !c.settled);
+    if tr.pending_requests.is_empty() && active_conn.is_none() {
         return None;
     }
     let p = &view.state.palette;
@@ -1940,6 +1941,9 @@ pub fn render_server_requests(
     for (idx, req) in tr.pending_requests.iter().enumerate() {
         inner = inner.child(render_single_request(idx, req, view, p, window, cx));
     }
+    if let Some(conn_op) = active_conn {
+        inner = inner.child(render_connection_op_card(conn_op, view, p, window, cx));
+    }
     Some(
         div()
             .flex()
@@ -1949,6 +1953,515 @@ pub fn render_server_requests(
             .w_full()
             .child(inner),
     )
+}
+
+fn connection_op_title(op: &crate::state::PendingConnectionOp) -> &'static str {
+    let Some(first) = op.targets.first() else {
+        return "Connect apps";
+    };
+    match first.kind.as_str() {
+        "plugin" => "Install plugin",
+        "skill" => "Install skill",
+        "connector" => "Connect app",
+        _ => match (first.action.as_str(), first.update) {
+            ("install", true) => "Update MCP server",
+            ("install", false) => "Install MCP server",
+            ("authorize", _) => "Authorize MCP server",
+            ("enable", _) => "Enable MCP server",
+            ("disable", _) => "Disable MCP server",
+            ("remove", _) => "Remove MCP server",
+            _ => "Connect MCP server",
+        },
+    }
+}
+
+fn connection_action_label(target: &crate::state::PendingConnectionTarget) -> &'static str {
+    if target.kind == "plugin" || target.kind == "skill" {
+        return "Install";
+    }
+    match (target.action.as_str(), target.update) {
+        ("install", true) => "Update",
+        ("install", false) => "Install",
+        ("authorize", _) => "Authorize",
+        ("enable", _) => "Enable",
+        ("disable", _) => "Disable",
+        ("remove", _) => "Remove",
+        _ => "Connect",
+    }
+}
+
+fn render_connection_op_card(
+    op: &crate::state::PendingConnectionOp,
+    view: &HermesAppView,
+    p: &hermes_theme::PortalPalette,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Stateful<gpui::Div> {
+    let hover = to_hsla(p.surface_hover);
+    let any_resolved = op.targets.iter().any(|t| t.is_resolved());
+    let any_unresolved = op.targets.iter().any(|t| !t.is_resolved());
+
+    let mut card = div()
+        .id("connection-op-card")
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .w_full()
+        .min_w_0()
+        .p(px(12.0))
+        .rounded(px(12.0))
+        .bg(to_hsla(p.elevated))
+        .border_1()
+        .border_color(to_hsla(p.stroke_brand))
+        .shadow_sm()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_brand))
+                        .child(connection_op_title(op)),
+                ),
+        );
+
+    if op.targets.is_empty() && !op.display_suggested.is_empty() {
+        card = card.child(
+            div()
+                .text_size(hermes_theme::ui_px(TYPE_META))
+                .text_color(to_hsla(p.text_secondary))
+                .child(format!("Suggested: {}", op.display_suggested.join(", "))),
+        );
+    }
+
+    for (ti, target) in op.targets.iter().enumerate() {
+        let state_label = match target.state.as_str() {
+            "connected" => "Connected",
+            "initiated" => "Waiting…",
+            "skipped" => "Skipped",
+            "failed" => "Failed",
+            "expired" => "Expired",
+            "not_connected" => "Not connected",
+            _ => "Pending",
+        };
+        let state_color = match target.state.as_str() {
+            "connected" => p.status_online,
+            "failed" | "expired" => p.text_danger,
+            "initiated" => p.status_attention,
+            _ => p.text_tertiary,
+        };
+        let kind_label = match target.kind.as_str() {
+            "mcp" => "MCP",
+            "plugin" => "Plugin",
+            "skill" => "Skill",
+            _ => "Connector",
+        };
+
+        let mut row = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .p(px(10.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(p.surface_keycap))
+            .border_1()
+            .border_color(to_hsla(p.stroke_hairline))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(TYPE_BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(to_hsla(p.text_primary))
+                                    .truncate()
+                                    .child(target.display_name().to_string()),
+                            )
+                            .child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_brand_selected))
+                                    .text_size(hermes_theme::ui_px(10.0))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .child(kind_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(state_color))
+                            .child(if target.state == "connected" && target.tool_count > 0 {
+                                format!("{state_label} ({} tools)", target.tool_count)
+                            } else {
+                                state_label.to_string()
+                            }),
+                    ),
+            );
+
+        if let Some(desc) = target
+            .description
+            .as_deref()
+            .or(target.detail.as_deref())
+            .filter(|s| !s.trim().is_empty())
+        {
+            row = row.child(
+                div()
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_secondary))
+                    .child(desc.to_string()),
+            );
+        }
+        if let Some(instr) = target.instructions.as_deref().filter(|s| !s.trim().is_empty()) {
+            row = row.child(
+                div()
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .child(instr.to_string()),
+            );
+        }
+        if let Some(err) = target
+            .discovery_error
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            row = row.child(
+                div()
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_danger))
+                    .child(err.to_string()),
+            );
+        }
+
+        if let Some(launch_target) = target.launch_target.as_deref().filter(|s| !s.is_empty())
+            && !target.is_resolved()
+        {
+            let prefix = if target.launch_kind.as_deref() == Some("stdio") {
+                "Command"
+            } else {
+                "URL"
+            };
+            let mut lines = format!("{prefix}: {launch_target}");
+            if let Some(prev) = target.launch_previous_target.as_deref().filter(|s| !s.is_empty()) {
+                lines.push_str(&format!("\nPrevious: {prev}"));
+            }
+            if let Some(cwd) = target.launch_cwd.as_deref().filter(|s| !s.is_empty()) {
+                lines.push_str(&format!("\nCWD: {cwd}"));
+            }
+            if !target.launch_env.is_empty() {
+                lines.push_str(&format!("\nEnv: {}", target.launch_env.join(", ")));
+            }
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("conn-launch-{ti}")))
+                    .w_full()
+                    .min_w_0()
+                    .max_h(px(120.0))
+                    .overflow_y_scroll()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(p.code_bg))
+                    .font_family(FONT_MONO)
+                    .text_size(hermes_theme::ui_px(11.0))
+                    .text_color(to_hsla(p.text_primary))
+                    .child(lines),
+            );
+        }
+
+        let env_names: Vec<String> = target.required_env.iter().map(|f| f.name.clone()).collect();
+        if target.state == "pending" && !target.required_env.is_empty() {
+            for (fi, field) in target.required_env.iter().enumerate() {
+                let inp_key = format!("{}:{}:{}", op.op_id, target.name, field.name);
+                if let Some(ent) = view.connection_env_inputs.get(&inp_key) {
+                    let fh = ent.read(cx).focus_handle.clone();
+                    let focused = fh.is_focused(window);
+                    let ent_key = ent.clone();
+                    let ent_click = ent.clone();
+                    let label = if field.required {
+                        format!("{} *", field.name)
+                    } else {
+                        field.name.clone()
+                    };
+                    row = row.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(11.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .child(match field.prompt.as_deref().filter(|s| !s.is_empty()) {
+                                        Some(pr) => format!("{label} — {pr}"),
+                                        None => label,
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("conn-env-{ti}-{fi}")))
+                                    .w_full()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .bg(to_hsla(p.canvas))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_field))
+                                    .track_focus(&fh)
+                                    .on_key_down(move |ev, win, cx| {
+                                        ent_key.update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                                    })
+                                    .on_click(move |_, win, cx| {
+                                        let fh = ent_click.read(cx).focus_handle.clone();
+                                        win.focus(&fh, cx);
+                                    })
+                                    .child(crate::primitives::TextInput::interactive_box(
+                                        ent, p, focused, cx,
+                                    )),
+                            ),
+                    );
+                }
+            }
+        }
+
+        let is_oauth_pending =
+            target.action == "authorize" && target.required_env.is_empty() && target.state == "pending";
+        let mut actions = div().flex().flex_row().flex_wrap().items_center().gap(px(6.0));
+        match target.state.as_str() {
+            "pending" if !is_oauth_pending => {
+                let op_id_a = op.op_id.clone();
+                let name_a = target.name.clone();
+                let env_a = env_names.clone();
+                let op_id_s = op.op_id.clone();
+                let name_s = target.name.clone();
+                actions = actions
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("conn-act-{ti}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.respond_connection_target(
+                                    op_id_a.clone(),
+                                    name_a.clone(),
+                                    "approved",
+                                    env_a.clone(),
+                                    cx,
+                                );
+                            }))
+                            .child(connection_action_label(target)),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("conn-skip-{ti}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(p.canvas))
+                            .border_1()
+                            .border_color(to_hsla(p.stroke_hairline))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_secondary))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.respond_connection_target(
+                                    op_id_s.clone(),
+                                    name_s.clone(),
+                                    "skipped",
+                                    Vec::new(),
+                                    cx,
+                                );
+                            }))
+                            .child("Skip"),
+                    );
+            }
+            "initiated" => {
+                if let Some(url) = target.connect_url.clone() {
+                    let op_id_s = op.op_id.clone();
+                    let name_s = target.name.clone();
+                    actions = actions
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("conn-open-{ti}")))
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(to_hsla(p.surface_brand))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(to_hsla(p.text_on_brand))
+                                .on_click(move |_, _win, _cx| {
+                                    let _ = hermes_host::open_external_url(&url);
+                                })
+                                .child("Open in browser"),
+                        )
+                        .child(
+                            div()
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child("Waiting for sign-in…"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("conn-skip-init-{ti}")))
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_secondary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    this.respond_connection_target(
+                                        op_id_s.clone(),
+                                        name_s.clone(),
+                                        "skipped",
+                                        Vec::new(),
+                                        cx,
+                                    );
+                                }))
+                                .child("Skip"),
+                        );
+                } else {
+                    actions = actions.child(
+                        div()
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child("Working…"),
+                    );
+                }
+            }
+            "failed" | "expired" => {
+                let name_r = target.name.clone();
+                let op_id_s = op.op_id.clone();
+                let name_s = target.name.clone();
+                actions = actions
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("conn-retry-{ti}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.reissue_connection_target(name_r.clone(), cx);
+                            }))
+                            .child("Retry"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("conn-skip-fail-{ti}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(p.canvas))
+                            .border_1()
+                            .border_color(to_hsla(p.stroke_hairline))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_secondary))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.respond_connection_target(
+                                    op_id_s.clone(),
+                                    name_s.clone(),
+                                    "skipped",
+                                    Vec::new(),
+                                    cx,
+                                );
+                            }))
+                            .child("Skip"),
+                    );
+            }
+            _ => {}
+        }
+
+        if is_oauth_pending {
+            row = row.child(
+                div()
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .child("Preparing sign-in link…"),
+            );
+        } else {
+            row = row.child(actions);
+        }
+        card = card.child(row);
+    }
+
+    let mut footer = div().flex().flex_row().items_center().gap(px(8.0));
+    if any_unresolved {
+        let op_id_sk = op.op_id.clone();
+        let payload_sk = op.skip_remaining_payload();
+        footer = footer.child(
+            div()
+                .id("conn-skip-remaining")
+                .cursor_pointer()
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.surface_keycap))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .text_size(hermes_theme::ui_px(TYPE_META))
+                .text_color(to_hsla(p.text_secondary))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, _win, cx| {
+                    this.skip_remaining_connection_targets(op_id_sk.clone(), payload_sk.clone(), cx);
+                }))
+                .child(if any_resolved { "Skip remaining" } else { "Skip" }),
+        );
+    }
+    if any_resolved || op.targets.is_empty() {
+        let op_id_c = op.op_id.clone();
+        footer = footer.child(
+            div()
+                .id("conn-continue")
+                .cursor_pointer()
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.surface_brand))
+                .text_size(hermes_theme::ui_px(TYPE_META))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(to_hsla(p.text_on_brand))
+                .on_click(cx.listener(move |this, _, _win, cx| {
+                    this.continue_connection_op(op_id_c.clone(), cx);
+                }))
+                .child("Continue"),
+        );
+    }
+
+    card.child(footer)
 }
 
 fn render_single_request(

@@ -131,6 +131,17 @@ pub enum AppCommand {
         goal_resume: Option<String>,
         api_text: Option<String>,
     },
+    RespondConnectionRequest {
+        profile: String,
+        session_id: String,
+        op_id: String,
+        result: Value,
+    },
+    ReissueConnectionTarget {
+        profile: String,
+        session_id: String,
+        name: String,
+    },
     SteerQueued {
         profile: String,
         session_id: String,
@@ -1104,6 +1115,11 @@ pub enum GatewayUiUpdate {
         notice: Option<String>,
     },
     Event(GatewayEventEnvelope),
+    ConnectionOpSettled {
+        profile: String,
+        session_id: String,
+        op_id: String,
+    },
     ServerRequest(InboundServerRequest),
     CronData(Value),
     CronDeliveryTargets(Vec<Value>),

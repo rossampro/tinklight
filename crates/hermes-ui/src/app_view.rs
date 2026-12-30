@@ -171,6 +171,7 @@ pub struct HermesAppView {
     pub find_input: Entity<TextInput>,
     pub secret_input: Entity<TextInput>,
     pub clarify_input: Entity<TextInput>,
+    pub connection_env_inputs: std::collections::HashMap<String, Entity<TextInput>>,
     pub commit_input: Entity<TextInput>,
     pub preview_url_input: Entity<TextInput>,
     pub conn_label_input: Entity<TextInput>,
@@ -997,6 +998,7 @@ impl HermesAppView {
             find_input,
             secret_input,
             clarify_input,
+            connection_env_inputs: std::collections::HashMap::new(),
             commit_input,
             preview_url_input,
             conn_label_input,
@@ -1932,6 +1934,7 @@ impl HermesAppView {
                     }
                     self.sync_transcript_list_len();
                     self.sync_split_transcript_list_len();
+                    self.sync_connection_env_inputs(cx);
                 }
             }
             GatewayUiUpdate::SessionGone { session_id } => {
@@ -2103,7 +2106,9 @@ impl HermesAppView {
                             }
                         }
                     }
-                    GatewayEvent::ApprovalRequest { .. } | GatewayEvent::ClarifyRequest { .. }
+                    GatewayEvent::ApprovalRequest { .. }
+                    | GatewayEvent::ClarifyRequest { .. }
+                    | GatewayEvent::ConnectionRequest { .. }
                         if self.state.prefs.notifications_enabled =>
                     {
                         let prof = env
@@ -2118,16 +2123,47 @@ impl HermesAppView {
                             })
                             .unwrap_or_else(|| self.state.active_profile.clone());
                         let thread_name = self.resolve_session_display_name(env.session_id.as_deref());
-                        let title = format!("Input needed in {thread_name}");
+                        let (title, body) = match &env.event {
+                            GatewayEvent::ConnectionRequest { raw } => {
+                                let names = raw
+                                    .get("targets")
+                                    .and_then(serde_json::Value::as_array)
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|t| {
+                                                t.get("display")
+                                                    .or_else(|| t.get("name"))
+                                                    .and_then(serde_json::Value::as_str)
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    })
+                                    .unwrap_or_default();
+                                let b = if names.is_empty() {
+                                    "Connection requested.".to_string()
+                                } else {
+                                    format!("Connect requested: {names}")
+                                };
+                                (format!("Connection needed in {thread_name}"), b)
+                            }
+                            _ => (
+                                format!("Input needed in {thread_name}"),
+                                "Action or reply requested.".to_string(),
+                            ),
+                        };
                         let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
                             title: title.chars().take(60).collect(),
-                            body: "Action or reply requested.".to_string(),
+                            body: body.chars().take(180).collect(),
                             profile: Some(prof),
                             session_id: env.session_id.clone(),
                         });
                     }
                     _ => {}
                 }
+                let needs_conn_sync = matches!(
+                    env.event,
+                    GatewayEvent::ConnectionRequest { .. } | GatewayEvent::ConnectionUpdate { .. }
+                );
                 let completed = matches!(env.event, GatewayEvent::MessageComplete { .. });
                 let completed_text = match &env.event {
                     GatewayEvent::MessageComplete { text, .. } => text.clone(),
@@ -2241,6 +2277,18 @@ impl HermesAppView {
                     }
                     self.sync_transcript_list_len();
                 }
+                if needs_conn_sync {
+                    self.sync_connection_env_inputs(cx);
+                }
+            }
+            GatewayUiUpdate::ConnectionOpSettled {
+                profile,
+                session_id,
+                op_id,
+            } => {
+                self.state
+                    .settle_connection_op(&profile, &session_id, &op_id);
+                self.sync_connection_env_inputs(cx);
             }
             GatewayUiUpdate::ServerRequest(req) => {
                 if let Some(interactive) = self.try_handle_desktop_bridge_request(req) {
@@ -4711,7 +4759,119 @@ impl HermesAppView {
                 self.state.restore_right_open_for_active();
             }
             self.sync_transcript_list_len();
+            self.sync_connection_env_inputs(cx);
             self.maybe_reattach_running_visible_sessions();
+            cx.notify();
+        }
+    }
+
+    pub fn sync_connection_env_inputs(&mut self, cx: &mut Context<Self>) {
+        let mut needed: Vec<(String, String, bool)> = Vec::new();
+        if let Some(op) = self
+            .state
+            .active_transcript()
+            .and_then(|tr| tr.pending_connection.as_ref())
+            .filter(|c| !c.settled)
+        {
+            for t in &op.targets {
+                for f in &t.required_env {
+                    let key = format!("{}:{}:{}", op.op_id, t.name, f.name);
+                    needed.push((key, f.default.clone(), f.secret));
+                }
+            }
+        }
+        let keep: std::collections::HashSet<&str> =
+            needed.iter().map(|(k, _, _)| k.as_str()).collect();
+        self.connection_env_inputs
+            .retain(|k, _| keep.contains(k.as_str()));
+        for (key, default_val, secret) in needed {
+            self.connection_env_inputs.entry(key).or_insert_with(|| {
+                cx.new(|cx| {
+                    let mut inp = TextInput::new(cx, "Enter value…", false, secret);
+                    if !default_val.is_empty() {
+                        inp.set_text(default_val, cx);
+                    }
+                    inp
+                })
+            });
+        }
+    }
+
+    pub fn respond_connection_target(
+        &mut self,
+        op_id: String,
+        target_name: String,
+        status: &str,
+        env_field_names: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.state.active_key().cloned() else {
+            return;
+        };
+        let mut entry = serde_json::json!({
+            "name": target_name,
+            "status": status,
+        });
+        if !env_field_names.is_empty() {
+            let mut env_map = serde_json::Map::new();
+            for fname in env_field_names {
+                let inp_key = format!("{op_id}:{target_name}:{fname}");
+                if let Some(ent) = self.connection_env_inputs.get(&inp_key) {
+                    let val = ent.read(cx).text.clone();
+                    if !val.is_empty() {
+                        env_map.insert(fname, serde_json::Value::String(val));
+                    }
+                }
+            }
+            if !env_map.is_empty() {
+                entry["env"] = serde_json::Value::Object(env_map);
+            }
+        }
+        let _ = self.cmd_tx.send(AppCommand::RespondConnectionRequest {
+            profile: key.profile,
+            session_id: key.session_id,
+            op_id,
+            result: serde_json::json!({ "targets": [entry] }),
+        });
+        cx.notify();
+    }
+
+    pub fn skip_remaining_connection_targets(
+        &mut self,
+        op_id: String,
+        payload: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let _ = self.cmd_tx.send(AppCommand::RespondConnectionRequest {
+                profile: key.profile,
+                session_id: key.session_id,
+                op_id,
+                result: payload,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn continue_connection_op(&mut self, op_id: String, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let _ = self.cmd_tx.send(AppCommand::RespondConnectionRequest {
+                profile: key.profile,
+                session_id: key.session_id,
+                op_id,
+                result: serde_json::json!({ "settled_by": "continue" }),
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn reissue_connection_target(&mut self, name: String, cx: &mut Context<Self>) {
+        if let Some(key) = self.state.active_key().cloned() {
+            let _ = self.cmd_tx.send(AppCommand::ReissueConnectionTarget {
+                profile: key.profile,
+                session_id: key.session_id,
+                name,
+            });
             cx.notify();
         }
     }

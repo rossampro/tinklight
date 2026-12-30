@@ -466,4 +466,49 @@ mod tests {
         assert_eq!(prefill.message.as_deref(), Some("draft text"));
         assert_eq!(prefill.notice.as_deref(), Some("Ready to edit"));
     }
+
+    #[test]
+    fn connection_request_and_update_events_parse() {
+        let req = GatewayEventEnvelope::from_value(json!({
+            "type": "connection.request",
+            "session_id": "s-1",
+            "payload": {
+                "op_id": "op-1",
+                "seq": 1,
+                "deadline_at": 1700000000.0,
+                "targets": [{
+                    "name": "github-mcp",
+                    "kind": "mcp",
+                    "action": "install",
+                    "state": "pending"
+                }]
+            }
+        }));
+        match req.event {
+            GatewayEvent::ConnectionRequest { raw } => {
+                assert_eq!(raw["op_id"], "op-1");
+                assert_eq!(raw["targets"][0]["name"], "github-mcp");
+            }
+            other => panic!("expected ConnectionRequest, got {other:?}"),
+        }
+
+        let upd = GatewayEventEnvelope::from_value(json!({
+            "type": "connection.update",
+            "session_id": "s-1",
+            "payload": {
+                "op_id": "op-1",
+                "seq": 2,
+                "settled": true,
+                "owner": { "type": "session", "session_id": "s-1" },
+                "targets": []
+            }
+        }));
+        match upd.event {
+            GatewayEvent::ConnectionUpdate { raw } => {
+                assert_eq!(raw["op_id"], "op-1");
+                assert_eq!(raw["settled"], true);
+            }
+            other => panic!("expected ConnectionUpdate, got {other:?}"),
+        }
+    }
 }

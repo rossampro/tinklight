@@ -1499,6 +1499,255 @@ fn clean_compaction_status_text(raw: &str) -> String {
     .to_string()
 }
 
+#[derive(Debug, Clone)]
+pub struct ConnectionEnvField {
+    pub name: String,
+    pub required: bool,
+    pub secret: bool,
+    pub default: String,
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingConnectionTarget {
+    pub name: String,
+    pub display: Option<String>,
+    pub description: Option<String>,
+    pub kind: String,
+    pub action: String,
+    pub state: String,
+    pub resolved: bool,
+    pub detail: Option<String>,
+    pub instructions: Option<String>,
+    pub discovery_error: Option<String>,
+    pub connect_url: Option<String>,
+    pub launch_kind: Option<String>,
+    pub launch_target: Option<String>,
+    pub launch_cwd: Option<String>,
+    pub launch_env: Vec<String>,
+    pub launch_previous_target: Option<String>,
+    pub required_env: Vec<ConnectionEnvField>,
+    pub update: bool,
+    pub tool_count: usize,
+}
+
+impl PendingConnectionTarget {
+    pub fn display_name(&self) -> &str {
+        self.display
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.name)
+    }
+
+    pub fn is_resolved(&self) -> bool {
+        self.resolved
+            || matches!(
+                self.state.as_str(),
+                "connected" | "skipped" | "not_connected"
+            )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingConnectionOp {
+    pub op_id: String,
+    pub seq: u64,
+    pub deadline_at: f64,
+    pub settled: bool,
+    pub settled_by: Option<String>,
+    pub targets: Vec<PendingConnectionTarget>,
+    pub display_suggested: Vec<String>,
+}
+
+impl PendingConnectionOp {
+    pub fn from_raw(raw: &Value) -> Option<Self> {
+        let op_id = raw.get("op_id").and_then(Value::as_str)?.trim().to_string();
+        if op_id.is_empty() {
+            return None;
+        }
+        let seq = raw.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        let deadline_at = raw
+            .get("deadline_at")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let settled = raw.get("settled").and_then(Value::as_bool).unwrap_or(false);
+        let settled_by = raw
+            .get("settled_by")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let display_suggested = raw
+            .get("display")
+            .and_then(|d| d.get("suggested"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let targets = raw
+            .get("targets")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| {
+                        let name = t.get("name")?.as_str()?.to_string();
+                        let kind = t
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or("mcp")
+                            .to_string();
+                        let action = t
+                            .get("action")
+                            .and_then(Value::as_str)
+                            .unwrap_or("connect")
+                            .to_string();
+                        let state = t
+                            .get("state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("pending")
+                            .to_string();
+                        let resolved = t
+                            .get("resolved")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let launch = t.get("launch");
+                        let launch_env = launch
+                            .and_then(|l| l.get("env"))
+                            .and_then(Value::as_array)
+                            .map(|ea| {
+                                ea.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let required_env = t
+                            .get("required_env")
+                            .and_then(Value::as_array)
+                            .map(|fa| {
+                                fa.iter()
+                                    .filter_map(|f| {
+                                        let fname = f.get("name")?.as_str()?.to_string();
+                                        Some(ConnectionEnvField {
+                                            name: fname,
+                                            required: f
+                                                .get("required")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false),
+                                            secret: f
+                                                .get("secret")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false),
+                                            default: f
+                                                .get("default")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("")
+                                                .to_string(),
+                                            prompt: f
+                                                .get("prompt")
+                                                .and_then(Value::as_str)
+                                                .map(ToString::to_string),
+                                        })
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let tool_count = t
+                            .get("tool_count")
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize)
+                            .or_else(|| {
+                                t.get("tools")
+                                    .and_then(Value::as_array)
+                                    .map(Vec::len)
+                            })
+                            .unwrap_or(0);
+                        Some(PendingConnectionTarget {
+                            name,
+                            display: t.get("display").and_then(Value::as_str).map(ToString::to_string),
+                            description: t
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            kind,
+                            action,
+                            state,
+                            resolved,
+                            detail: t.get("detail").and_then(Value::as_str).map(ToString::to_string),
+                            instructions: t
+                                .get("instructions")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            discovery_error: t
+                                .get("discovery_error")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            connect_url: t
+                                .get("connect_url")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.trim().is_empty())
+                                .map(ToString::to_string),
+                            launch_kind: launch
+                                .and_then(|l| l.get("kind"))
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            launch_target: launch
+                                .and_then(|l| l.get("target"))
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            launch_cwd: launch
+                                .and_then(|l| l.get("cwd"))
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            launch_env,
+                            launch_previous_target: launch
+                                .and_then(|l| l.get("previous_target"))
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string),
+                            required_env,
+                            update: t.get("update").and_then(Value::as_bool).unwrap_or(false),
+                            tool_count,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            op_id,
+            seq,
+            deadline_at,
+            settled,
+            settled_by,
+            targets,
+            display_suggested,
+        })
+    }
+
+    pub fn skip_remaining_payload(&self) -> Value {
+        let skipped: Vec<Value> = self
+            .targets
+            .iter()
+            .filter(|t| {
+                if matches!(t.kind.as_str(), "plugin" | "skill") {
+                    t.state == "pending"
+                } else if t.state == "initiated" {
+                    t.kind == "connector" || t.connect_url.is_some()
+                } else {
+                    matches!(t.state.as_str(), "pending" | "failed" | "expired")
+                }
+            })
+            .map(|t| serde_json::json!({ "name": t.name, "status": "skipped" }))
+            .collect();
+        if skipped.is_empty() {
+            serde_json::json!({ "settled_by": "continue" })
+        } else {
+            serde_json::json!({ "targets": skipped })
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct TranscriptState {
     pub messages: Vec<ChatMessage>,
@@ -1521,6 +1770,7 @@ pub struct TranscriptState {
     pub total_tokens: Option<(u64, u64)>,
     pub title: Option<String>,
     pub pending_requests: Vec<PendingRequest>,
+    pub pending_connection: Option<PendingConnectionOp>,
     pub todos: Vec<TodoItem>,
     pub control: SessionControlState,
     pub prompt_suggestion: Option<String>,
@@ -1566,7 +1816,11 @@ impl TranscriptState {
             .pending_requests
             .iter()
             .any(|r| matches!(r.kind, ServerRequestKind::Approval(_)));
-        let has_input = !self.pending_requests.is_empty();
+        let has_input = !self.pending_requests.is_empty()
+            || self
+                .pending_connection
+                .as_ref()
+                .is_some_and(|c| !c.settled);
         let running = self.running
             || self.compressing.is_some()
             || self.subagents.iter().any(SubagentItem::is_live);
@@ -3623,7 +3877,12 @@ impl AppState {
             }
         }
         tr.pending_requests.retain(|r| r.handle.is_some());
-        let mut has_prompts = false;
+        tr.pending_connection = res
+            .pending_connection
+            .as_deref()
+            .and_then(PendingConnectionOp::from_raw)
+            .filter(|op| !op.settled);
+        let mut has_prompts = tr.pending_connection.is_some();
         for raw_prompt in &res.prompts {
             if let Some(pr) =
                 pending_request_from_prompt(&res.session_id, res.execution_generation, raw_prompt)
@@ -4331,6 +4590,67 @@ impl AppState {
                     self.settle_canonical_prompt(env.session_id.as_deref(), &prompt_id);
                 }
             }
+            GatewayEvent::ConnectionRequest { raw } => {
+                if let Some(sid) = env
+                    .session_id
+                    .as_deref()
+                    .or_else(|| raw.get("session_id").and_then(Value::as_str))
+                    .or_else(|| raw.pointer("/owner/session_id").and_then(Value::as_str))
+                    && let Some(op) = PendingConnectionOp::from_raw(&raw)
+                {
+                    let key = self.find_or_default_key(sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    let should_replace = tr
+                        .pending_connection
+                        .as_ref()
+                        .is_none_or(|cur| cur.op_id != op.op_id || op.seq >= cur.seq);
+                    if should_replace {
+                        let is_settled = op.settled;
+                        tr.pending_connection = (!is_settled).then_some(op);
+                        if !is_settled {
+                            self.remote_session_status
+                                .insert(sid.to_string(), "waiting".to_string());
+                        }
+                    }
+                }
+            }
+            GatewayEvent::ConnectionUpdate { raw } => {
+                if raw.pointer("/owner/type").and_then(Value::as_str) == Some("account") {
+                    return;
+                }
+                if let Some(sid) = env
+                    .session_id
+                    .as_deref()
+                    .or_else(|| raw.pointer("/owner/session_id").and_then(Value::as_str))
+                    .or_else(|| raw.get("session_id").and_then(Value::as_str))
+                    && let Some(op) = PendingConnectionOp::from_raw(&raw)
+                {
+                    let key = self.find_or_default_key(sid);
+                    let tr = self.transcripts.entry(key).or_default();
+                    let applies = match tr.pending_connection.as_ref() {
+                        Some(cur) if cur.op_id == op.op_id => op.seq >= cur.seq,
+                        None => !op.settled,
+                        Some(_) => false,
+                    };
+                    if applies {
+                        if op.settled {
+                            tr.pending_connection = None;
+                            if tr.pending_requests.is_empty()
+                                && self
+                                    .remote_session_status
+                                    .get(sid)
+                                    .is_some_and(|s| s == "waiting")
+                            {
+                                self.clear_remote_status_for_session(sid);
+                            }
+                        } else {
+                            tr.pending_connection = Some(op);
+                            self.remote_session_status
+                                .insert(sid.to_string(), "waiting".to_string());
+                        }
+                    }
+                }
+            }
             GatewayEvent::RequestCancel { id, .. } => {
                 for tr in self.transcripts.values_mut() {
                     tr.pending_requests.retain(|r| r.id != id);
@@ -4686,6 +5006,28 @@ impl AppState {
             {
                 self.clear_remote_status_for_session(&sid);
             }
+        }
+    }
+
+    pub fn settle_connection_op(&mut self, profile: &str, session_id: &str, op_id: &str) {
+        let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
+        let mut clear_waiting = false;
+        if let Some(tr) = self.transcripts.get_mut(&key)
+            && tr
+                .pending_connection
+                .as_ref()
+                .is_some_and(|c| c.op_id == op_id)
+        {
+            tr.pending_connection = None;
+            clear_waiting = tr.pending_requests.is_empty();
+        }
+        if clear_waiting
+            && self
+                .remote_session_status
+                .get(session_id)
+                .is_some_and(|s| s == "waiting")
+        {
+            self.clear_remote_status_for_session(session_id);
         }
     }
 
@@ -6786,5 +7128,120 @@ mod tests {
         assert_eq!(tr_empty.messages[0].text, "Check logs");
         assert_eq!(tr_empty.messages[1].role, MessageRole::Assistant);
         assert!(tr_empty.messages[1].streaming);
+    }
+
+    #[test]
+    fn connection_request_update_resume_and_skip_payload() {
+        let mut st = AppState::default();
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "connection.request".into(),
+            session_id: Some("s-conn".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ConnectionRequest {
+                raw: serde_json::json!({
+                    "op_id": "op-42",
+                    "seq": 1,
+                    "deadline_at": 1700000300.0,
+                    "targets": [{
+                        "name": "linear",
+                        "kind": "mcp",
+                        "action": "install",
+                        "state": "pending",
+                        "launch": { "kind": "remote", "target": "https://mcp.linear.app" },
+                        "required_env": [{ "name": "LINEAR_KEY", "required": true, "secret": true, "default": "" }]
+                    }]
+                }),
+            },
+        });
+        let key = SessionKey::new("local", "default", "s-conn");
+        assert_eq!(st.session_attention("default", "s-conn"), AttentionLevel::Input);
+        let op = st.transcripts[&key].pending_connection.as_ref().unwrap();
+        assert_eq!(op.targets.len(), 1);
+        assert_eq!(op.targets[0].required_env.len(), 1);
+        assert_eq!(
+            op.skip_remaining_payload(),
+            serde_json::json!({ "targets": [{ "name": "linear", "status": "skipped" }] })
+        );
+
+        // Update moves to initiated with connect_url
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "connection.update".into(),
+            session_id: Some("s-conn".into()),
+            seq: Some(2),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ConnectionUpdate {
+                raw: serde_json::json!({
+                    "op_id": "op-42",
+                    "seq": 2,
+                    "settled": false,
+                    "owner": { "type": "session", "session_id": "s-conn" },
+                    "targets": [{
+                        "name": "linear",
+                        "kind": "mcp",
+                        "action": "authorize",
+                        "state": "initiated",
+                        "connect_url": "https://linear.app/oauth"
+                    }]
+                }),
+            },
+        });
+        assert_eq!(
+            st.transcripts[&key].pending_connection.as_ref().unwrap().targets[0]
+                .connect_url
+                .as_deref(),
+            Some("https://linear.app/oauth")
+        );
+
+        // Settlement clears the card and waiting attention
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "connection.update".into(),
+            session_id: Some("s-conn".into()),
+            seq: Some(3),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ConnectionUpdate {
+                raw: serde_json::json!({
+                    "op_id": "op-42",
+                    "seq": 3,
+                    "settled": true,
+                    "owner": { "type": "session", "session_id": "s-conn" },
+                    "targets": [{
+                        "name": "linear",
+                        "kind": "mcp",
+                        "action": "authorize",
+                        "state": "connected"
+                    }]
+                }),
+            },
+        });
+        assert!(st.transcripts[&key].pending_connection.is_none());
+        assert_eq!(st.session_attention("default", "s-conn"), AttentionLevel::None);
+
+        // Resume restores open pending_connection
+        st.apply_session_resumed(
+            "default",
+            SessionResumeResult {
+                session_id: "s-conn".into(),
+                pending_connection: Some(Box::new(serde_json::json!({
+                    "op_id": "op-99",
+                    "seq": 1,
+                    "targets": [{
+                        "name": "notion",
+                        "kind": "mcp",
+                        "action": "connect",
+                        "state": "pending"
+                    }]
+                }))),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            st.transcripts[&key].pending_connection.as_ref().unwrap().op_id,
+            "op-99"
+        );
+        assert_eq!(st.session_attention("default", "s-conn"), AttentionLevel::Input);
     }
 }

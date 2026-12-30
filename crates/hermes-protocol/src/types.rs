@@ -574,6 +574,8 @@ pub struct SessionResumeResult {
     pub pending: Vec<Value>,
     #[serde(default)]
     pub todo_state: Option<Value>,
+    #[serde(default)]
+    pub pending_connection: Option<Box<Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

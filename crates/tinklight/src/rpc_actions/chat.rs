@@ -499,6 +499,84 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     .await;
                 });
             }
+            AppCommand::RespondConnectionRequest {
+                profile,
+                session_id,
+                op_id,
+                result,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = json!({
+                        "profile": profile,
+                        "owner": { "type": "session", "session_id": session_id },
+                        "op_id": op_id,
+                        "result": result,
+                    });
+                    match cl.call_raw("connection.respond", params, 30_000).await {
+                        Ok(val) => {
+                            if val.get("settled").and_then(Value::as_bool) == Some(true) {
+                                let _ = tx.send(GatewayUiUpdate::ConnectionOpSettled {
+                                    profile,
+                                    session_id,
+                                    op_id,
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            log_line("WARN", &format!("connection.respond failed op={op_id}: {e}"));
+                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                session_id: Some(session_id),
+                                message: format!("Connection request failed: {e}"),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::ReissueConnectionTarget {
+                profile,
+                session_id,
+                name,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = json!({
+                        "profile": profile,
+                        "connectors": [name],
+                        "owner": { "type": "session", "session_id": session_id },
+                        "reconnect": true,
+                    });
+                    match cl.call_raw("connectors.connect", params, 45_000).await {
+                        Ok(val) => {
+                            if let Some(url) = val
+                                .get("targets")
+                                .and_then(Value::as_array)
+                                .and_then(|arr| {
+                                    arr.iter()
+                                        .find(|t| t.get("name").and_then(Value::as_str) == Some(name.as_str()))
+                                })
+                                .and_then(|t| t.get("connect_url"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.trim().is_empty())
+                            {
+                                let _ = hermes_host::open_external_url(url);
+                            }
+                        }
+                        Err(e) => {
+                            log_line(
+                                "WARN",
+                                &format!("connectors.connect reissue failed name={name}: {e}"),
+                            );
+                            let _ = tx.send(GatewayUiUpdate::ErrorNotice {
+                                session_id: Some(session_id),
+                                message: format!("Retry connection failed: {e}"),
+                            });
+                        }
+                    }
+                });
+            }
             AppCommand::SteerQueued {
                 profile,
                 session_id,
