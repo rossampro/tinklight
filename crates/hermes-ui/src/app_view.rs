@@ -565,6 +565,9 @@ impl HermesAppView {
                     } else if this.state.reasoning_menu_open {
                         this.state.reasoning_menu_open = false;
                         cx.notify();
+                    } else if this.state.voice_engine_menu_open {
+                        this.state.voice_engine_menu_open = false;
+                        cx.notify();
                     } else if this.state.kanban_selected_task_id.is_some() {
                         this.state.kanban_selected_task_id = None;
                         this.state.kanban_confirm_delete_task = None;
@@ -1366,6 +1369,11 @@ impl HermesAppView {
                             days: self.state.provider_usage_days,
                         });
                     }
+                    if self.state.voice_live_status.is_none() {
+                        let _ = self.cmd_tx.send(AppCommand::FetchVoiceStatus {
+                            profile: self.state.active_profile.clone(),
+                        });
+                    }
                     if let Some(key) = self.state.active_key().cloned() {
                         let (last_seq, replay_epoch) = self
                             .state
@@ -2138,6 +2146,11 @@ impl HermesAppView {
                             days: self.state.provider_usage_days,
                         });
                     }
+                    if self.state.voice_live_status.is_none() {
+                        let _ = self.cmd_tx.send(AppCommand::FetchVoiceStatus {
+                            profile: self.state.active_profile.clone(),
+                        });
+                    }
                     Some(prof)
                 } else {
                     None
@@ -2186,7 +2199,15 @@ impl HermesAppView {
                     {
                         let txt = last.text.clone();
                         self.queue_remote_images_for_text(&txt);
-                        if (self.state.voice_auto_speak || self.state.voice_hands_free)
+                        if self.state.voice_call_active {
+                            if !txt.trim().is_empty() {
+                                self.state.voice_call_phase =
+                                    crate::state::VoiceCallPhase::Speaking;
+                                self.speak_message(txt, cx);
+                            } else if !self.state.voice_call_muted {
+                                self.begin_voice_call_listening(cx);
+                            }
+                        } else if (self.state.voice_auto_speak || self.state.voice_hands_free)
                             && !txt.trim().is_empty()
                         {
                             self.speak_message(txt, cx);
@@ -2511,7 +2532,16 @@ impl HermesAppView {
                 auto_send,
             } => {
                 let clean = text.trim().to_string();
-                if clean.is_empty() {
+                if self.state.voice_call_active {
+                    if clean.is_empty() {
+                        if !self.state.voice_call_muted {
+                            self.begin_voice_call_listening(cx);
+                        }
+                    } else {
+                        self.state.voice_call_phase = crate::state::VoiceCallPhase::Thinking;
+                        self.submit_text(clean, cx);
+                    }
+                } else if clean.is_empty() {
                     self.state.voice_notice = Some("No speech detected.".to_string());
                 } else if auto_send {
                     self.submit_text(clean, cx);
@@ -2534,6 +2564,13 @@ impl HermesAppView {
             }
             GatewayUiUpdate::VoiceSpeaking(speaking) => {
                 self.state.voice_speaking = speaking;
+                if !speaking
+                    && self.state.voice_call_active
+                    && self.state.voice_call_phase == crate::state::VoiceCallPhase::Speaking
+                    && !self.state.voice_call_muted
+                {
+                    self.begin_voice_call_listening(cx);
+                }
             }
             GatewayUiUpdate::ScreenStatusData {
                 profile,
@@ -4433,6 +4470,7 @@ impl HermesAppView {
         self.state.overlay = overlay;
         self.state.overlay_selected = 0;
         self.state.reasoning_menu_open = false;
+        self.state.voice_engine_menu_open = false;
         self.state.model_picker_for_bot = false;
         let fh = match overlay {
             ActiveOverlay::CommandPalette => {
@@ -5050,6 +5088,206 @@ impl HermesAppView {
             profile: self.state.active_profile.clone(),
             active: next,
         });
+        cx.notify();
+    }
+
+    pub fn toggle_voice_engine_menu(&mut self, cx: &mut Context<Self>) {
+        self.state.voice_engine_menu_open = !self.state.voice_engine_menu_open;
+        if self.state.voice_engine_menu_open {
+            self.state.reasoning_menu_open = false;
+            self.state.context_popover_open = false;
+            let _ = self.cmd_tx.send(AppCommand::FetchVoiceStatus {
+                profile: self.state.active_profile.clone(),
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn select_voice_engine_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        self.state.voice_engine_menu_open = false;
+        self.state.voice_call_engine = mode.to_string();
+        let _ = self.cmd_tx.send(AppCommand::SetVoiceChatMode {
+            profile: self.state.active_profile.clone(),
+            mode: mode.to_string(),
+        });
+        cx.notify();
+    }
+
+    pub fn start_voice_call(&mut self, cx: &mut Context<Self>) {
+        if self.audio_recorder.is_some() {
+            self.audio_recorder.take();
+            self.state.voice_recording = false;
+        }
+        let (_, resolved, _) =
+            crate::voice_page::resolve_voice_chat_summary(self.state.voice_live_status.as_ref());
+        self.state.voice_call_active = true;
+        self.state.live_voice_active = true;
+        self.state.voice_call_muted = false;
+        self.state.voice_call_engine = resolved.clone();
+        self.state.voice_engine_menu_open = false;
+        self.state.voice_notice = Some(if resolved != "chained" && resolved != "auto" {
+            let label = crate::voice_page::voice_mode_display_label(&resolved);
+            format!(
+                "Voice Chat active (running Chained STT→TTS while pure-Rust {label} WebRTC is in progress)"
+            )
+        } else {
+            "Voice Chat active — speak naturally.".to_string()
+        });
+        let profile = self.state.active_profile.clone();
+        let _ = self.cmd_tx.send(AppCommand::SetVoiceSttLease {
+            profile: profile.clone(),
+            active: true,
+        });
+        let _ = self.cmd_tx.send(AppCommand::SetVoiceTtsLease {
+            profile,
+            active: true,
+        });
+        self.begin_voice_call_listening(cx);
+    }
+
+    pub fn begin_voice_call_listening(&mut self, cx: &mut Context<Self>) {
+        if !self.state.voice_call_active
+            || self.state.voice_call_muted
+            || self.state.voice_speaking
+        {
+            return;
+        }
+        if self.audio_recorder.is_some() {
+            self.audio_recorder.take();
+        }
+        match hermes_host::NativeAudioRecorder::start_with_vad() {
+            Ok(rec) => {
+                self.audio_recorder = Some(rec);
+                self.state.voice_recording = true;
+                self.state.voice_call_phase = crate::state::VoiceCallPhase::Listening;
+                self.state.voice_call_level = 0.0;
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
+                        let keep_going = this
+                            .update(cx, |view, cx| {
+                                if !view.state.voice_call_active
+                                    || view.state.voice_call_phase
+                                        != crate::state::VoiceCallPhase::Listening
+                                {
+                                    return false;
+                                }
+                                let Some(rec) = view.audio_recorder.as_ref() else {
+                                    return false;
+                                };
+                                view.state.voice_call_level = rec.current_level();
+                                let fired = rec.vad_triggered();
+                                if fired {
+                                    view.finish_voice_call_utterance(cx);
+                                    return false;
+                                }
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false);
+                        if !keep_going {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(e) => {
+                self.state.voice_notice = Some(format!("Mic unavailable: {e}"));
+                self.stop_voice_call(cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn finish_voice_call_utterance(&mut self, cx: &mut Context<Self>) {
+        let Some(rec) = self.audio_recorder.take() else {
+            return;
+        };
+        self.state.voice_recording = false;
+        self.state.voice_call_level = 0.0;
+        self.state.voice_call_phase = crate::state::VoiceCallPhase::Transcribing;
+        let profile = self.state.active_profile.clone();
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let res = bg.spawn(async move { rec.stop_and_encode_wav() }).await;
+            let _ = this.update(cx, |view, cx| {
+                if !view.state.voice_call_active {
+                    return;
+                }
+                match res {
+                    Ok(wav_bytes) => {
+                        let _ = view.cmd_tx.send(AppCommand::TranscribeAudioWav {
+                            profile,
+                            wav_bytes,
+                            auto_send: true,
+                        });
+                    }
+                    Err(e) => {
+                        view.state.voice_notice = Some(format!("Mic error: {e}"));
+                        if !view.state.voice_call_muted {
+                            view.begin_voice_call_listening(cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn toggle_voice_call_mute(&mut self, cx: &mut Context<Self>) {
+        if !self.state.voice_call_active {
+            return;
+        }
+        let next_muted = !self.state.voice_call_muted;
+        self.state.voice_call_muted = next_muted;
+        if next_muted {
+            self.audio_recorder.take();
+            self.state.voice_recording = false;
+            self.state.voice_call_level = 0.0;
+            self.state.voice_call_phase = crate::state::VoiceCallPhase::Muted;
+        } else if matches!(
+            self.state.voice_call_phase,
+            crate::state::VoiceCallPhase::Muted | crate::state::VoiceCallPhase::Idle
+        ) {
+            self.begin_voice_call_listening(cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    pub fn skip_voice_call_speech(&mut self, cx: &mut Context<Self>) {
+        self.stop_speaking(cx);
+        if self.state.voice_call_active && !self.state.voice_call_muted {
+            self.begin_voice_call_listening(cx);
+        }
+    }
+
+    pub fn stop_voice_call(&mut self, cx: &mut Context<Self>) {
+        self.audio_recorder.take();
+        let profile = self.state.active_profile.clone();
+        let _ = self.cmd_tx.send(AppCommand::StopAudioPlayback);
+        let _ = self.cmd_tx.send(AppCommand::SetVoiceSttLease {
+            profile: profile.clone(),
+            active: false,
+        });
+        let _ = self.cmd_tx.send(AppCommand::SetVoiceTtsLease {
+            profile,
+            active: false,
+        });
+        self.state.voice_recording = false;
+        self.state.voice_speaking = false;
+        self.state.voice_call_active = false;
+        self.state.live_voice_active = false;
+        self.state.voice_call_muted = false;
+        self.state.voice_call_phase = crate::state::VoiceCallPhase::Idle;
+        self.state.voice_call_level = 0.0;
+        self.state.voice_notice = Some("Voice Chat ended.".to_string());
         cx.notify();
     }
 
@@ -6287,6 +6525,9 @@ impl HermesAppView {
             } else if self.state.reasoning_menu_open {
                 self.state.reasoning_menu_open = false;
                 cx.notify();
+            } else if self.state.voice_engine_menu_open {
+                self.state.voice_engine_menu_open = false;
+                cx.notify();
             } else if self.state.context_popover_open {
                 self.state.context_popover_open = false;
                 cx.notify();
@@ -6474,6 +6715,10 @@ impl Render for HermesAppView {
             .state
             .reasoning_menu_open
             .then(|| crate::chat_views::render_reasoning_menu(self, cx));
+        let voice_engine_menu = self
+            .state
+            .voice_engine_menu_open
+            .then(|| crate::chat_views::render_voice_engine_menu(self, cx));
         let has_chat_sel = self.chat_selection.borrow().has_selection();
         let sel_copied = self.state.copied_feedback.as_deref() == Some("chat-selection");
         let sel_bar = has_chat_sel.then(|| {
@@ -6595,7 +6840,8 @@ impl Render for HermesAppView {
             .children(server_reqs)
             .children(sel_bar)
             .child(render_composer(self, window, cx))
-            .children(reasoning_menu);
+            .children(reasoning_menu)
+            .children(voice_engine_menu);
 
         let center = if self.state.active_page == ActivePage::Chat {
             if self.state.split_session.is_some() {

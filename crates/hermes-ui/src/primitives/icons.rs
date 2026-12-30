@@ -34,6 +34,9 @@ pub enum PortalIcon {
     PopOut,
     PanelRight,
     Search,
+    AudioLines,
+    Mic,
+    MicOff,
 }
 
 impl PortalIcon {
@@ -65,6 +68,9 @@ impl PortalIcon {
         Self::PopOut,
         Self::PanelRight,
         Self::Search,
+        Self::AudioLines,
+        Self::Mic,
+        Self::MicOff,
     ];
 
     pub fn svg_bytes(self) -> &'static [u8] {
@@ -123,6 +129,12 @@ impl PortalIcon {
             Self::PanelRight => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="2" fill="#ffffff"/><rect x="2" y="18" width="20" height="2" fill="#ffffff"/><rect x="2" y="6" width="2" height="12" fill="#ffffff"/><rect x="20" y="6" width="2" height="12" fill="#ffffff"/><rect x="14" y="6" width="2" height="12" fill="#ffffff"/><rect x="17" y="8" width="2" height="2" fill="#ffffff"/><rect x="17" y="12" width="2" height="2" fill="#ffffff"/></svg>"##,
             // Search magnifying glass.
             Self::Search => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="7" y="3" width="6" height="2" fill="#ffffff"/><rect x="7" y="15" width="6" height="2" fill="#ffffff"/><rect x="3" y="7" width="2" height="6" fill="#ffffff"/><rect x="15" y="7" width="2" height="6" fill="#ffffff"/><rect x="5" y="5" width="2" height="2" fill="#ffffff"/><rect x="13" y="5" width="2" height="2" fill="#ffffff"/><rect x="5" y="13" width="2" height="2" fill="#ffffff"/><rect x="13" y="13" width="2" height="2" fill="#ffffff"/><rect x="15" y="15" width="2" height="2" fill="#ffffff"/><rect x="17" y="17" width="2" height="2" fill="#ffffff"/><rect x="19" y="19" width="2" height="2" fill="#ffffff"/></svg>"##,
+            // Soundwave bars for Voice Chat / Live Voice.
+            Self::AudioLines => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="10" width="2" height="4" fill="#ffffff"/><rect x="7" y="6" width="2" height="12" fill="#ffffff"/><rect x="11" y="3" width="2" height="18" fill="#ffffff"/><rect x="15" y="7" width="2" height="10" fill="#ffffff"/><rect x="19" y="10" width="2" height="4" fill="#ffffff"/></svg>"##,
+            // Microphone silhouette.
+            Self::Mic => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="2" fill="#ffffff"/><rect x="8" y="5" width="8" height="7" fill="#ffffff"/><rect x="9" y="12" width="6" height="2" fill="#ffffff"/><rect x="6" y="11" width="2" height="3" fill="#ffffff"/><rect x="16" y="11" width="2" height="3" fill="#ffffff"/><rect x="7" y="14" width="10" height="2" fill="#ffffff"/><rect x="11" y="16" width="2" height="3" fill="#ffffff"/><rect x="8" y="19" width="8" height="2" fill="#ffffff"/></svg>"##,
+            // Muted microphone silhouette with diagonal slash.
+            Self::MicOff => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="2" fill="#ffffff"/><rect x="8" y="5" width="8" height="7" fill="#ffffff"/><rect x="9" y="12" width="6" height="2" fill="#ffffff"/><rect x="6" y="11" width="2" height="3" fill="#ffffff"/><rect x="16" y="11" width="2" height="3" fill="#ffffff"/><rect x="7" y="14" width="10" height="2" fill="#ffffff"/><rect x="11" y="16" width="2" height="3" fill="#ffffff"/><rect x="8" y="19" width="8" height="2" fill="#ffffff"/><rect x="4" y="4" width="2" height="2" fill="#ffffff"/><rect x="6" y="6" width="2" height="2" fill="#ffffff"/><rect x="8" y="8" width="2" height="2" fill="#ffffff"/><rect x="10" y="10" width="2" height="2" fill="#ffffff"/><rect x="12" y="12" width="2" height="2" fill="#ffffff"/><rect x="14" y="14" width="2" height="2" fill="#ffffff"/><rect x="16" y="16" width="2" height="2" fill="#ffffff"/><rect x="18" y="18" width="2" height="2" fill="#ffffff"/></svg>"##,
         }
     }
 }

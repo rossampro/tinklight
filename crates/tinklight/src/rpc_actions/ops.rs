@@ -1377,49 +1377,23 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                         });
                         return;
                     };
-                    match http
-                        .post_json(
-                            &ep,
-                            Some(&profile),
-                            "/api/audio/voice-live/start",
-                            json!({ "profile": profile }),
-                        )
+                    let live_status = http
+                        .get_json(&ep, Some(&profile), "/api/audio/voice-live/status")
                         .await
-                    {
-                        Ok(_) => {
-                            let _ = tx.send(GatewayUiUpdate::LiveVoiceSessionState {
-                                active: true,
-                                notice: Some("Live Voice session active.".to_string()),
-                            });
-                        }
-                        Err(e) => {
-                            let _ = tx.send(GatewayUiUpdate::LiveVoiceSessionState {
-                                active: false,
-                                notice: Some(format!("Could not start Live Voice: {e}")),
-                            });
-                        }
-                    }
+                        .ok();
+                    let _ = tx.send(GatewayUiUpdate::VoiceStatusData {
+                        voice_config: None,
+                        live_status,
+                        elevenlabs_voices: Vec::new(),
+                        gemini_models: Vec::new(),
+                    });
                 });
             }
-            AppCommand::StopLiveVoice { profile } => {
-                let http = http_client.clone();
-                let ep_slot = active_endpoint.clone();
-                let tx = ui_tx.clone();
-                tokio::spawn(async move {
-                    if let Some(ep) = ep_slot.lock().await.clone() {
-                        let _ = http
-                            .post_json(
-                                &ep,
-                                Some(&profile),
-                                "/api/audio/voice-live/stop",
-                                json!({ "profile": profile }),
-                            )
-                            .await;
-                    }
-                    let _ = tx.send(GatewayUiUpdate::LiveVoiceSessionState {
-                        active: false,
-                        notice: Some("Live Voice stopped.".to_string()),
-                    });
+            AppCommand::StopLiveVoice { profile: _ } => {
+                hermes_host::stop_audio_playback();
+                let _ = ui_tx.send(GatewayUiUpdate::LiveVoiceSessionState {
+                    active: false,
+                    notice: None,
                 });
             }
         other => return Some(other),

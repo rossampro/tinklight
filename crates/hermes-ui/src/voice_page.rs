@@ -5,6 +5,39 @@ use serde_json::Value;
 use crate::app_view::HermesAppView;
 use crate::bridge::AppCommand;
 
+pub const VOICE_CHAT_MODES: &[(&str, &str)] = &[
+    ("auto", "Auto"),
+    ("chained", "Voice Chat (Chained)"),
+    ("gpt-live", "GPT-Live"),
+    ("grok-live", "Grok Voice"),
+    ("gemini-live", "Gemini Live"),
+    ("elevenlabs-live", "ElevenLabs"),
+];
+
+pub fn voice_mode_display_label(mode: &str) -> &'static str {
+    let norm = mode.trim().to_ascii_lowercase().replace('_', "-");
+    match norm.as_str() {
+        "auto" => "Auto",
+        "chained" | "classic" => "Voice Chat",
+        "gpt-live" | "gptlive" | "live" | "openai" => "GPT-Live",
+        "grok-live" | "groklive" | "grok-voice" | "grok" | "xai" => "Grok Voice",
+        "gemini-live" | "geminilive" | "gemini" => "Gemini Live",
+        "elevenlabs-live" | "elevenlabs" | "elevenlabslive" => "ElevenLabs",
+        _ => "Voice Chat",
+    }
+}
+
+pub fn resolve_voice_chat_summary(status: Option<&Value>) -> (String, String, Vec<LiveEngineRow>) {
+    let (selected, rows) = parse_live_voice_engines(status);
+    let resolved = status
+        .and_then(|v| v.get("mode"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| selected.clone());
+    (selected, resolved, rows)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveEngineRow {
     pub id: String,
@@ -455,9 +488,9 @@ pub fn render_voice_tab(
                                 .child("Live Voice engine mode"),
                         )
                         .child({
-                            let prof_lv = profile.clone();
                             let prof_wk = profile.clone();
-                            let lv_active = view.state.live_voice_active;
+                            let lv_active =
+                                view.state.voice_call_active || view.state.live_voice_active;
                             let wake_on = view
                                 .state
                                 .config_data
@@ -523,22 +556,17 @@ pub fn render_voice_tab(
                                         } else {
                                             p.text_on_brand
                                         }))
-                                        .on_click(cx.listener(move |this, _, _win, _cx| {
-                                            let cmd = if lv_active {
-                                                AppCommand::StopLiveVoice {
-                                                    profile: prof_lv.clone(),
-                                                }
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            if lv_active {
+                                                this.stop_voice_call(cx);
                                             } else {
-                                                AppCommand::StartLiveVoice {
-                                                    profile: prof_lv.clone(),
-                                                }
-                                            };
-                                            let _ = this.cmd_tx.send(cmd);
+                                                this.start_voice_call(cx);
+                                            }
                                         }))
                                         .child(if lv_active {
-                                            "Stop Live Voice"
+                                            "Stop Voice Chat"
                                         } else {
-                                            "Start Live Voice"
+                                            "Start Voice Chat"
                                         }),
                                 )
                         }),
@@ -550,16 +578,10 @@ pub fn render_voice_tab(
                         .flex_wrap()
                         .gap(px(6.0))
                         .children(
-                            [
-                                "auto",
-                                "classic",
-                                "gpt_live",
-                                "gemini_live",
-                                "grok_voice",
-                                "elevenlabs",
-                            ]
-                            .into_iter()
-                            .map(|mode| {
+                            VOICE_CHAT_MODES
+                            .iter()
+                            .copied()
+                            .map(|(mode, _label)| {
                                 let active = selected_mode == mode;
                                 let prof = profile.clone();
                                 div()
@@ -716,5 +738,25 @@ mod tests {
         assert_eq!(sel2, "classic");
         assert_eq!(rows2.len(), 1);
         assert!(rows2[0].ready);
+    }
+
+    #[test]
+    fn resolve_voice_chat_summary_handles_hermes_auto_payload() {
+        let val = json!({
+            "selected": "auto",
+            "mode": "gpt-live",
+            "engines": {
+                "gpt-live": { "available": true, "reason": null },
+                "gemini-live": { "available": false, "reason": "no key" }
+            }
+        });
+        let (selected, resolved, rows) = resolve_voice_chat_summary(Some(&val));
+        assert_eq!(selected, "auto");
+        assert_eq!(resolved, "gpt-live");
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r.id == "gpt-live" && r.ready));
+        assert!(rows.iter().any(|r| r.id == "gemini-live" && !r.ready));
+        assert_eq!(voice_mode_display_label("gpt-live"), "GPT-Live");
+        assert_eq!(voice_mode_display_label("chained"), "Voice Chat");
     }
 }

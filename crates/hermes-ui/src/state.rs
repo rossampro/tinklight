@@ -1894,6 +1894,30 @@ pub struct ResolvedSessionRef {
     pub title: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VoiceCallPhase {
+    #[default]
+    Idle,
+    Listening,
+    Transcribing,
+    Thinking,
+    Speaking,
+    Muted,
+}
+
+impl VoiceCallPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "Idle",
+            Self::Listening => "Listening…",
+            Self::Transcribing => "Transcribing…",
+            Self::Thinking => "Thinking…",
+            Self::Speaking => "Speaking…",
+            Self::Muted => "Muted",
+        }
+    }
+}
+
 pub struct AppState {
     pub prefs: UiPreferences,
     pub palette: PortalPalette,
@@ -2182,6 +2206,12 @@ pub struct AppState {
     pub webapp_access: Option<Value>,
     pub webapp_notice: Option<String>,
     pub live_voice_active: bool,
+    pub voice_call_active: bool,
+    pub voice_call_phase: VoiceCallPhase,
+    pub voice_call_muted: bool,
+    pub voice_call_engine: String,
+    pub voice_call_level: f32,
+    pub voice_engine_menu_open: bool,
     pub image_lightbox: Option<ImageLightboxState>,
     pub video_player: Option<VideoPlayerState>,
 }
@@ -2486,6 +2516,12 @@ impl AppState {
             webapp_access: None,
             webapp_notice: None,
             live_voice_active: false,
+            voice_call_active: false,
+            voice_call_phase: VoiceCallPhase::Idle,
+            voice_call_muted: false,
+            voice_call_engine: "auto".to_string(),
+            voice_call_level: 0.0,
+            voice_engine_menu_open: false,
             image_lightbox: None,
             video_player: None,
         };

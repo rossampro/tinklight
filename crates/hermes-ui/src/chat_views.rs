@@ -4248,6 +4248,200 @@ pub fn render_composer(
         );
     }
 
+    // Active hands-free Voice Chat call bar.
+    if view.state.voice_call_active {
+        let phase = view.state.voice_call_phase;
+        let muted = view.state.voice_call_muted;
+        let level = view.state.voice_call_level;
+        let engine_label = crate::voice_page::voice_mode_display_label(&view.state.voice_call_engine);
+        let level_norm = (level * 12.0).clamp(0.0, 1.0);
+        let bar_weights: [f32; 5] = [0.45, 0.85, 1.0, 0.72, 0.40];
+        let bar_color = to_hsla(if muted {
+            p.text_quaternary
+        } else {
+            p.text_brand
+        });
+        let bars = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.5))
+            .h(px(16.0))
+            .children(bar_weights.into_iter().map(|w| {
+                let h_px = match phase {
+                    crate::state::VoiceCallPhase::Listening => 4.0 + level_norm * 12.0 * w,
+                    crate::state::VoiceCallPhase::Speaking
+                    | crate::state::VoiceCallPhase::Thinking => 6.0 + 7.0 * w,
+                    crate::state::VoiceCallPhase::Transcribing => 5.0 + 4.0 * w,
+                    crate::state::VoiceCallPhase::Muted | crate::state::VoiceCallPhase::Idle => 3.5,
+                };
+                div()
+                    .w(px(3.0))
+                    .h(px(h_px))
+                    .rounded_full()
+                    .bg(bar_color)
+            }));
+        let mute_icon = if muted {
+            PortalIcon::MicOff
+        } else {
+            PortalIcon::Mic
+        };
+        let end_hover = to_hsla(p.danger_tint);
+        let call_bar = div()
+            .id("composer-voice-call-bar")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .w_full()
+            .max_w(px(780.0))
+            .mb(px(8.0))
+            .px(px(14.0))
+            .py(px(9.0))
+            .rounded(px(14.0))
+            .bg(to_hsla(p.elevated))
+            .border_1()
+            .border_color(to_hsla(p.stroke_brand))
+            .shadow_sm()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(9.0))
+                    .child(bars)
+                    .child(
+                        div()
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(to_hsla(p.text_primary))
+                            .child(phase.label()),
+                    )
+                    .child(
+                        div()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded_full()
+                            .bg(to_hsla(p.surface_brand_selected))
+                            .text_size(hermes_theme::ui_px(10.5))
+                            .text_color(to_hsla(p.text_brand))
+                            .child(engine_label),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when(phase == crate::state::VoiceCallPhase::Listening, |d| {
+                        d.child(
+                            div()
+                                .id("composer-voice-send-now")
+                                .cursor_pointer()
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .flex()
+                                .items_center()
+                                .rounded(px(8.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .border_1()
+                                .border_color(to_hsla(p.stroke_hairline))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.finish_voice_call_utterance(cx);
+                                }))
+                                .child("Send now"),
+                        )
+                    })
+                    .when(phase == crate::state::VoiceCallPhase::Speaking, |d| {
+                        d.child(
+                            div()
+                                .id("composer-voice-skip")
+                                .cursor_pointer()
+                                .h(px(26.0))
+                                .px(px(9.0))
+                                .flex()
+                                .items_center()
+                                .rounded(px(8.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .border_1()
+                                .border_color(to_hsla(p.stroke_hairline))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.skip_voice_call_speech(cx);
+                                }))
+                                .child("Skip"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("composer-voice-mute")
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(28.0))
+                            .h(px(26.0))
+                            .rounded(px(8.0))
+                            .bg(to_hsla(if muted {
+                                p.surface_brand_selected
+                            } else {
+                                p.surface_keycap
+                            }))
+                            .border_1()
+                            .border_color(to_hsla(if muted {
+                                p.stroke_brand
+                            } else {
+                                p.stroke_hairline
+                            }))
+                            .hover(move |s| s.bg(hover))
+                            .tooltip(make_tooltip(
+                                Some(if muted { "Unmute mic".into() } else { "Mute mic".into() }),
+                                vec![],
+                                *p,
+                            ))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                this.toggle_voice_call_mute(cx);
+                            }))
+                            .child(render_icon(
+                                mute_icon,
+                                13.0,
+                                if muted {
+                                    p.text_brand
+                                } else {
+                                    p.text_secondary
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("composer-voice-end")
+                            .cursor_pointer()
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.0))
+                            .bg(to_hsla(p.danger_tint))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(to_hsla(p.text_danger))
+                            .hover(move |s| s.bg(end_hover))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                this.stop_voice_call(cx);
+                            }))
+                            .child("End"),
+                    ),
+            );
+        wrapper = wrapper.child(call_bar);
+    }
+
     // Attached files / pasted images strip.
     if !view.state.attached_files.is_empty() {
         let mut strip = div()
@@ -4502,42 +4696,167 @@ pub fn render_composer(
                                     )
                             })
                             .child({
-                                let recording = view.state.voice_recording;
+                                let recording = view.state.voice_recording && !view.state.voice_call_active;
+                                let call_active = view.state.voice_call_active;
+                                let (_, resolved_mode, _) =
+                                    crate::voice_page::resolve_voice_chat_summary(
+                                        view.state.voice_live_status.as_ref(),
+                                    );
+                                let resolved_label =
+                                    crate::voice_page::voice_mode_display_label(&resolved_mode);
+                                let voice_tip_title = if call_active {
+                                    "End Voice Chat".to_string()
+                                } else {
+                                    "Start Voice Chat".to_string()
+                                };
                                 div()
-                                    .id("composer-mic")
-                                    .cursor_pointer()
                                     .flex()
+                                    .flex_row()
                                     .items_center()
-                                    .h(px(26.0))
-                                    .px(px(8.0))
-                                    .rounded(px(8.0))
-                                    .bg(to_hsla(if recording {
-                                        p.danger_tint
-                                    } else {
-                                        p.surface_keycap
-                                    }))
-                                    .border_1()
-                                    .border_color(to_hsla(if recording {
-                                        p.text_danger
-                                    } else {
-                                        p.stroke_hairline
-                                    }))
-                                    .text_size(hermes_theme::ui_px(TYPE_META))
-                                    .text_color(to_hsla(if recording {
-                                        p.text_danger
-                                    } else {
-                                        p.text_secondary
-                                    }))
-                                    .hover(move |s| s.bg(hover))
-                                    .tooltip(make_tooltip(
-                                        Some("Voice dictation".into()),
-                                        vec![],
-                                        *p,
-                                    ))
-                                    .on_click(cx.listener(|this, _, _win, cx| {
-                                        this.toggle_mic_recording(cx);
-                                    }))
-                                    .child(if recording { "● Stop" } else { "Mic" })
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .id("composer-mic")
+                                            .cursor_pointer()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .h(px(26.0))
+                                            .px(px(8.0))
+                                            .rounded(px(8.0))
+                                            .bg(to_hsla(if recording {
+                                                p.danger_tint
+                                            } else {
+                                                p.surface_keycap
+                                            }))
+                                            .border_1()
+                                            .border_color(to_hsla(if recording {
+                                                p.text_danger
+                                            } else {
+                                                p.stroke_hairline
+                                            }))
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
+                                            .text_color(to_hsla(if recording {
+                                                p.text_danger
+                                            } else {
+                                                p.text_secondary
+                                            }))
+                                            .hover(move |s| s.bg(hover))
+                                            .tooltip(make_tooltip(
+                                                Some("Voice dictation".into()),
+                                                vec![],
+                                                *p,
+                                            ))
+                                            .on_click(cx.listener(|this, _, _win, cx| {
+                                                this.toggle_mic_recording(cx);
+                                            }))
+                                            .when(!recording, |d| {
+                                                d.child(render_icon(
+                                                    PortalIcon::Mic,
+                                                    12.0,
+                                                    p.text_secondary,
+                                                ))
+                                            })
+                                            .child(if recording { "● Stop" } else { "Mic" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .id("composer-voice-call")
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(5.0))
+                                                    .h(px(26.0))
+                                                    .px(px(8.0))
+                                                    .rounded_l(px(8.0))
+                                                    .bg(to_hsla(if call_active {
+                                                        p.surface_brand_selected
+                                                    } else {
+                                                        p.surface_keycap
+                                                    }))
+                                                    .border_1()
+                                                    .border_color(to_hsla(if call_active {
+                                                        p.stroke_brand
+                                                    } else {
+                                                        p.stroke_hairline
+                                                    }))
+                                                    .text_size(hermes_theme::ui_px(TYPE_META))
+                                                    .text_color(to_hsla(if call_active {
+                                                        p.text_brand
+                                                    } else {
+                                                        p.text_secondary
+                                                    }))
+                                                    .hover(move |s| s.bg(hover))
+                                                    .tooltip(make_tooltip(
+                                                        Some(voice_tip_title),
+                                                        vec![format!("Mode: {resolved_label}")],
+                                                        *p,
+                                                    ))
+                                                    .on_click(cx.listener(move |this, _, _win, cx| {
+                                                        if call_active {
+                                                            this.stop_voice_call(cx);
+                                                        } else {
+                                                            this.start_voice_call(cx);
+                                                        }
+                                                    }))
+                                                    .child(render_icon(
+                                                        PortalIcon::AudioLines,
+                                                        13.0,
+                                                        if call_active {
+                                                            p.text_brand
+                                                        } else {
+                                                            p.text_secondary
+                                                        },
+                                                    ))
+                                                    .child("Voice"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("composer-voice-engine")
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .h(px(26.0))
+                                                    .px(px(5.0))
+                                                    .rounded_r(px(8.0))
+                                                    .bg(to_hsla(if view.state.voice_engine_menu_open {
+                                                        p.surface_brand_selected
+                                                    } else {
+                                                        p.surface_keycap
+                                                    }))
+                                                    .border_t_1()
+                                                    .border_b_1()
+                                                    .border_r_1()
+                                                    .border_color(to_hsla(if call_active {
+                                                        p.stroke_brand
+                                                    } else {
+                                                        p.stroke_hairline
+                                                    }))
+                                                    .hover(move |s| s.bg(hover))
+                                                    .tooltip(make_tooltip(
+                                                        Some("Voice engine & options".into()),
+                                                        vec![],
+                                                        *p,
+                                                    ))
+                                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                                        cx.stop_propagation();
+                                                        this.toggle_voice_engine_menu(cx);
+                                                    }))
+                                                    .child(render_icon(
+                                                        PortalIcon::ChevronDown,
+                                                        10.0,
+                                                        p.text_tertiary,
+                                                    )),
+                                            ),
+                                    )
                             })
                             .child(
                                 div()
@@ -4883,6 +5202,187 @@ pub fn render_composer(
                     }),
             ),
     )
+}
+
+/// Floating popover for selecting Voice Chat / Live Voice mode and quick options.
+pub fn render_voice_engine_menu(
+    view: &HermesAppView,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Stateful<gpui::Div> {
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let (selected, _resolved, engines) =
+        crate::voice_page::resolve_voice_chat_summary(view.state.voice_live_status.as_ref());
+    let auto_speak = view.state.voice_auto_speak;
+
+    let mut card = div()
+        .id("voice-engine-menu")
+        .absolute()
+        .bottom(px(88.0))
+        .left(px(140.0))
+        .w(px(264.0))
+        .p(px(6.0))
+        .rounded(px(12.0))
+        .bg(to_hsla(p.floating))
+        .border_1()
+        .border_color(to_hsla(p.stroke_floating))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .px(px(8.0))
+                .py(px(4.0))
+                .text_size(hermes_theme::ui_px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(to_hsla(p.text_tertiary))
+                .child("Voice Mode"),
+        );
+
+    for &(mode_id, mode_label) in crate::voice_page::VOICE_CHAT_MODES {
+        let active = selected == mode_id;
+        let eng_status = engines.iter().find(|e| e.id == mode_id);
+        let status_badge = match mode_id {
+            "auto" | "chained" => None,
+            _ => Some(if eng_status.is_some_and(|e| e.ready) {
+                ("Ready", p.status_online)
+            } else {
+                ("Key needed", p.text_quaternary)
+            }),
+        };
+        card = card.child(
+            div()
+                .id(SharedString::from(format!("voice-menu-{mode_id}")))
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .when(active, |d| d.bg(to_hsla(p.surface_brand_selected)))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, _win, cx| {
+                    this.select_voice_engine_mode(mode_id, cx);
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .w(px(12.0))
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .child(if active { "✓" } else { "" }),
+                        )
+                        .child(
+                            div()
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(to_hsla(if active {
+                                    p.text_primary
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .child(mode_label),
+                        ),
+                )
+                .when_some(status_badge, |d, (badge_txt, badge_col)| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .w(px(5.0))
+                                    .h(px(5.0))
+                                    .rounded_full()
+                                    .bg(to_hsla(badge_col)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(10.0))
+                                    .text_color(to_hsla(badge_col))
+                                    .child(badge_txt),
+                            ),
+                    )
+                }),
+        );
+    }
+
+    card = card
+        .child(
+            div()
+                .my(px(4.0))
+                .mx(px(4.0))
+                .h(px(1.0))
+                .bg(to_hsla(p.stroke_divider)),
+        )
+        .child(
+            div()
+                .id("voice-menu-autospeak")
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(|this, _, _win, cx| {
+                    this.toggle_auto_speak(cx);
+                }))
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child("Auto-speak replies"),
+                )
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(to_hsla(if auto_speak {
+                            p.text_brand
+                        } else {
+                            p.text_quaternary
+                        }))
+                        .child(if auto_speak { "On" } else { "Off" }),
+                ),
+        )
+        .child(
+            div()
+                .id("voice-menu-settings")
+                .cursor_pointer()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .text_size(hermes_theme::ui_px(TYPE_META))
+                .text_color(to_hsla(p.text_tertiary))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(|this, _, win, cx| {
+                    this.state.voice_engine_menu_open = false;
+                    this.state.settings_tab = crate::state::SettingsTab::Voice;
+                    this.open_page(crate::state::ActivePage::Settings, win, cx);
+                }))
+                .child("Voice settings…"),
+        );
+
+    card
 }
 
 /// Floating popover for configuring Thinking mode (on/off, show in chat) and reasoning effort.

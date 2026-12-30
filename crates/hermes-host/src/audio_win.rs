@@ -1,5 +1,76 @@
 use std::path::PathBuf;
 
+/// Compute normalized RMS level (`0.0..=1.0`) for a slice of 16-bit signed PCM samples.
+pub fn compute_pcm16_rms(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples
+        .iter()
+        .map(|&s| {
+            let norm = (s as f64) / 32_768.0;
+            norm * norm
+        })
+        .sum();
+    ((sum_sq / (samples.len() as f64)).sqrt() as f32).clamp(0.0, 1.0)
+}
+
+/// Simple energy-based silence VAD operating on 100ms RMS chunks.
+#[derive(Debug, Clone)]
+pub struct SimpleVad {
+    total_chunks: usize,
+    speech_chunks: usize,
+    silence_chunks: usize,
+    heard_speech: bool,
+    triggered: bool,
+}
+
+impl Default for SimpleVad {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SimpleVad {
+    pub const SPEECH_RMS_THRESHOLD: f32 = 0.018;
+    pub const MIN_SPEECH_CHUNKS: usize = 3; // 300ms
+    pub const SILENCE_TAIL_CHUNKS: usize = 12; // 1.2s
+    pub const MAX_UTTERANCE_CHUNKS: usize = 450; // 45s
+
+    pub fn new() -> Self {
+        Self {
+            total_chunks: 0,
+            speech_chunks: 0,
+            silence_chunks: 0,
+            heard_speech: false,
+            triggered: false,
+        }
+    }
+
+    /// Push one ~100ms chunk RMS level. Returns `true` once when end-of-utterance is detected.
+    pub fn push_chunk(&mut self, rms: f32) -> bool {
+        if self.triggered {
+            return true;
+        }
+        self.total_chunks += 1;
+        if rms >= Self::SPEECH_RMS_THRESHOLD {
+            self.speech_chunks += 1;
+            self.silence_chunks = 0;
+            if self.speech_chunks >= Self::MIN_SPEECH_CHUNKS {
+                self.heard_speech = true;
+            }
+        } else {
+            self.silence_chunks += 1;
+        }
+        if (self.heard_speech && self.silence_chunks >= Self::SILENCE_TAIL_CHUNKS)
+            || self.total_chunks >= Self::MAX_UTTERANCE_CHUNKS
+        {
+            self.triggered = true;
+        }
+        self.triggered
+    }
+}
+
 /// Encode 16-bit signed mono PCM samples into a standard RIFF/WAVE byte buffer.
 pub fn encode_wav_pcm16_mono(samples: &[i16], sample_rate: u32) -> Vec<u8> {
     let data_bytes = (samples.len() as u32).saturating_mul(2);
@@ -41,12 +112,12 @@ fn tts_temp_path(ext: &str) -> PathBuf {
 mod win_impl {
     use std::ffi::c_void;
     use std::fs;
-    use std::sync::atomic::{AtomicBool, Ordering, fence};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
     use std::sync::{Arc, OnceLock, mpsc};
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
 
-    use super::{encode_wav_pcm16_mono, tts_temp_path};
+    use super::{SimpleVad, compute_pcm16_rms, encode_wav_pcm16_mono, tts_temp_path};
 
     const SAMPLE_RATE: u32 = 16_000;
     const CHUNK_SAMPLES: usize = 1_600; // 100ms at 16kHz mono
@@ -239,6 +310,8 @@ mod win_impl {
 
     pub struct NativeAudioRecorder {
         stop_flag: Arc<AtomicBool>,
+        level_bits: Arc<AtomicU32>,
+        vad_triggered: Arc<AtomicBool>,
         worker: Option<JoinHandle<Result<Vec<i16>, String>>>,
     }
 
@@ -253,8 +326,28 @@ mod win_impl {
 
     impl NativeAudioRecorder {
         pub fn start() -> Result<Self, String> {
+            Self::start_inner(false)
+        }
+
+        pub fn start_with_vad() -> Result<Self, String> {
+            Self::start_inner(true)
+        }
+
+        pub fn current_level(&self) -> f32 {
+            f32::from_bits(self.level_bits.load(Ordering::Relaxed))
+        }
+
+        pub fn vad_triggered(&self) -> bool {
+            self.vad_triggered.load(Ordering::Acquire)
+        }
+
+        fn start_inner(vad_enabled: bool) -> Result<Self, String> {
             let stop_flag = Arc::new(AtomicBool::new(false));
             let stop_bg = stop_flag.clone();
+            let level_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+            let level_bg = level_bits.clone();
+            let vad_triggered = Arc::new(AtomicBool::new(false));
+            let vad_bg = vad_triggered.clone();
             let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
 
             let worker = thread::spawn(move || {
@@ -319,7 +412,9 @@ mod win_impl {
                 let _ = ready_tx.send(Ok(()));
 
                 let mut captured: Vec<i16> = Vec::with_capacity(SAMPLE_RATE as usize * 10);
+                let mut vad = SimpleVad::new();
                 while !stop_bg.load(Ordering::Acquire) && captured.len() < MAX_RECORD_SAMPLES {
+                    let mut should_stop = false;
                     for (idx, hdr) in headers.iter_mut().enumerate() {
                         // SAFETY: WinMM driver thread mutates dw_flags and dw_bytes_recorded.
                         let flags = unsafe { std::ptr::read_volatile(&hdr.dw_flags) };
@@ -328,18 +423,33 @@ mod win_impl {
                                 unsafe { std::ptr::read_volatile(&hdr.dw_bytes_recorded) } as usize;
                             fence(Ordering::Acquire);
                             let n_bytes = recorded.min(backing[idx].len());
+                            let start_len = captured.len();
                             for pair in backing[idx][..n_bytes].as_chunks::<2>().0 {
                                 if captured.len() >= MAX_RECORD_SAMPLES {
                                     break;
                                 }
                                 captured.push(i16::from_le_bytes(*pair));
                             }
+                            if captured.len() > start_len {
+                                let rms = compute_pcm16_rms(&captured[start_len..]);
+                                level_bg.store(rms.to_bits(), Ordering::Relaxed);
+                                if vad_enabled && vad.push_chunk(rms) {
+                                    vad_bg.store(true, Ordering::Release);
+                                    should_stop = true;
+                                }
+                            }
                             unsafe {
                                 std::ptr::write_volatile(&mut hdr.dw_bytes_recorded, 0);
                                 std::ptr::write_volatile(&mut hdr.dw_flags, flags & !WHDR_DONE);
                                 waveInAddBuffer(hwi, hdr, hdr_size);
                             }
+                            if should_stop {
+                                break;
+                            }
                         }
+                    }
+                    if should_stop {
+                        break;
                     }
                     thread::sleep(Duration::from_millis(20));
                 }
@@ -369,6 +479,8 @@ mod win_impl {
             match ready_rx.recv() {
                 Ok(Ok(())) => Ok(Self {
                     stop_flag,
+                    level_bits,
+                    vad_triggered,
                     worker: Some(worker),
                 }),
                 Ok(Err(e)) => {
@@ -470,6 +582,18 @@ mod win_impl {
                 }
             }
             Err("No POSIX audio recorder found (install parecord or arecord)".to_string())
+        }
+
+        pub fn start_with_vad() -> Result<Self, String> {
+            Self::start()
+        }
+
+        pub fn current_level(&self) -> f32 {
+            0.0
+        }
+
+        pub fn vad_triggered(&self) -> bool {
+            false
         }
 
         pub fn stop_and_encode_wav(mut self) -> Result<Vec<u8>, String> {
@@ -603,5 +727,44 @@ mod tests {
         );
         #[cfg(windows)]
         assert_eq!(win_impl::TEST_MAX_RECORD_SAMPLES, 16_000 * 600);
+    }
+
+    #[test]
+    fn compute_pcm16_rms_handles_silence_and_full_scale() {
+        assert_eq!(compute_pcm16_rms(&[]), 0.0);
+        assert_eq!(compute_pcm16_rms(&[0, 0, 0, 0]), 0.0);
+        let full = compute_pcm16_rms(&[i16::MIN, i16::MIN]);
+        assert!((full - 1.0).abs() < 1e-4, "expected ~1.0, got {full}");
+        let mid = compute_pcm16_rms(&[16_384, -16_384]);
+        assert!((mid - 0.5).abs() < 1e-3, "expected ~0.5, got {mid}");
+    }
+
+    #[test]
+    fn simple_vad_ignores_silence_triggers_after_speech_and_caps_duration() {
+        let mut vad = SimpleVad::new();
+        for _ in 0..30 {
+            assert!(!vad.push_chunk(0.002));
+        }
+        // Short blip below MIN_SPEECH_CHUNKS should not arm VAD.
+        assert!(!vad.push_chunk(0.08));
+        assert!(!vad.push_chunk(0.08));
+        for _ in 0..20 {
+            assert!(!vad.push_chunk(0.002));
+        }
+        // Sustained speech arms VAD, then SILENCE_TAIL_CHUNKS triggers end-of-utterance.
+        for _ in 0..SimpleVad::MIN_SPEECH_CHUNKS {
+            assert!(!vad.push_chunk(0.08));
+        }
+        for _ in 0..(SimpleVad::SILENCE_TAIL_CHUNKS - 1) {
+            assert!(!vad.push_chunk(0.001));
+        }
+        assert!(vad.push_chunk(0.001));
+
+        // Max utterance cap triggers even during continuous speech.
+        let mut cap_vad = SimpleVad::new();
+        for _ in 0..(SimpleVad::MAX_UTTERANCE_CHUNKS - 1) {
+            assert!(!cap_vad.push_chunk(0.05));
+        }
+        assert!(cap_vad.push_chunk(0.05));
     }
 }
