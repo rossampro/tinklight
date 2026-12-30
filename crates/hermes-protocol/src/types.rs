@@ -595,6 +595,8 @@ pub struct PromptSubmitParams {
     pub reply_to: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_resume: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -835,6 +837,10 @@ impl ProfileSessionSummary {
 pub struct ProfileRow {
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub handle: Option<String>,
+    #[serde(default)]
+    pub previous_names: Vec<String>,
     #[serde(default)]
     pub path: String,
     #[serde(default)]

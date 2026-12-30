@@ -232,6 +232,7 @@ mod tests {
                 }]),
                 reply_to: Some(json!({ "message_id": "m1", "preview": "hello" })),
                 goal_resume: Some("goal-1".into()),
+                api_text: None,
             })
             .unwrap(),
         );

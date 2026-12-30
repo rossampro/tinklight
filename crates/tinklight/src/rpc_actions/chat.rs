@@ -261,6 +261,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                     false,
                                     reply_to,
                                     None,
+                                    None,
                                 )
                                 .await;
                             }
@@ -424,6 +425,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                 queued,
                 reply_to,
                 goal_resume,
+                api_text,
             } => {
                 let cl = client.clone();
                 let tx = ui_tx.clone();
@@ -438,6 +440,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                         queued,
                         reply_to,
                         goal_resume,
+                        api_text,
                     )
                     .await;
                 });
@@ -631,6 +634,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                     true,
                                     None,
                                     None,
+                                    None,
                                 )
                                 .await;
                             }
@@ -645,6 +649,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                 text,
                                 Vec::new(),
                                 true,
+                                None,
                                 None,
                                 None,
                             )
@@ -1991,6 +1996,7 @@ async fn submit_prompt(
     queued: bool,
     reply_to: Option<Value>,
     goal_resume: Option<String>,
+    mut api_text: Option<String>,
 ) {
     let staged_refs = if attachments.is_empty() {
         Vec::new()
@@ -1999,10 +2005,13 @@ async fn submit_prompt(
         if !fallback_notes.is_empty() {
             let joined = fallback_notes.join("\n");
             text = if text.is_empty() {
-                joined
+                joined.clone()
             } else {
                 format!("{text}\n\n{joined}")
             };
+            if let Some(ref mut api) = api_text {
+                api.push_str(&format!("\n\n{joined}"));
+            }
         }
         refs
     };
@@ -2025,7 +2034,7 @@ async fn submit_prompt(
         !has_attachments && !has_reply_to && !trimmed_queued.is_empty() && !trimmed_queued.starts_with('/');
     let can_replace = !has_attachments && !trimmed_queued.is_empty();
     let history_text = trimmed_queued.to_string();
-    let params = PromptSubmitParams {
+    let mut params = PromptSubmitParams {
         session_id: session_id.to_string(),
         text,
         profile: Some(profile.to_string()),
@@ -2034,8 +2043,19 @@ async fn submit_prompt(
         attachments: has_attachments.then_some(staged_refs),
         reply_to,
         goal_resume,
+        api_text,
     };
-    match client.call_typed_raw("prompt.submit", &params, 120_000).await {
+    let mut resp = client.call_typed_raw("prompt.submit", &params, 120_000).await;
+    if let Err(ref e) = resp
+        && params.api_text.is_some()
+        && e.to_string()
+            .contains("invalid params for prompt.submit: api_text:")
+        && let Some(inlined) = params.api_text.take()
+    {
+        params.text = inlined;
+        resp = client.call_typed_raw("prompt.submit", &params, 120_000).await;
+    }
+    match resp {
         Ok(val) => {
             if !history_text.is_empty() {
                 let cl_hist = client.clone();

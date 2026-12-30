@@ -403,7 +403,11 @@ pub fn describe_tool(tool: &ToolCallItem) -> ToolDisplayInfo {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let has_details = formatted_args.is_some() || result.is_some();
+    let has_image = tool
+        .image_path
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_details = formatted_args.is_some() || result.is_some() || has_image;
     let copy_text = result
         .map(ToString::to_string)
         .or_else(|| formatted_args.clone());
@@ -603,5 +607,14 @@ mod tests {
         assert_eq!(format_duration(Some(0.42)), Some("0.4s".into()));
         assert_eq!(format_duration(Some(72.0)), Some("1m 12s".into()));
         assert_eq!(format_duration(None), None);
+    }
+
+    #[test]
+    fn describe_tool_marks_image_only_row_as_expandable() {
+        let mut t = make_tool("browser_screenshot", None, true, Some(0.3));
+        t.result_text = None;
+        t.image_path = Some("C:/tmp/shot.png".into());
+        let info = describe_tool(&t);
+        assert!(info.has_details);
     }
 }

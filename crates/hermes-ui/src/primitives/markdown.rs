@@ -823,6 +823,7 @@ fn render_rich_text(
     line_height: f32,
     default_color: Hsla,
     selection: Option<(&SharedChatSelection, &SelectFocusCallback)>,
+    on_session: Option<&SessionOpenCallback>,
 ) -> AnyElement {
     let highlights: Vec<(Range<usize>, HighlightStyle)> = rt
         .spans
@@ -853,10 +854,18 @@ fn render_rich_text(
         return styled.into_any_element();
     }
     let (ranges, urls): (Vec<Range<usize>>, Vec<String>) = rt.links.into_iter().unzip();
+    let on_session_cb = on_session.cloned();
     InteractiveText::new(SharedString::from(id), styled)
-        .on_click(ranges, move |idx, _, _| {
+        .on_click(ranges, move |idx, win, cx| {
             if let Some(url) = urls.get(idx) {
-                let _ = hermes_host::open_external_url(url);
+                if let Some(raw) = url.strip_prefix("#session/") {
+                    if let Some(cb) = &on_session_cb {
+                        let decoded = crate::session_refs::decode_session_href_value(raw);
+                        cb(decoded, win, cx);
+                    }
+                } else {
+                    let _ = hermes_host::open_external_url(url);
+                }
             }
         })
         .into_any_element()
@@ -957,6 +966,9 @@ pub type ImageClickCallback = std::rc::Rc<
 >;
 pub type VideoClickCallback =
     std::rc::Rc<dyn Fn(String, Option<PathBuf>, Option<String>, &mut Window, &mut App)>;
+pub type SessionOpenCallback = std::rc::Rc<dyn Fn(String, &mut Window, &mut App)>;
+pub type ImageToggleCallback = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+pub type ImageKeyToggleCallback = std::rc::Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// Render an inline image attachment card: clicking the image zooms in-app; footer has secondary `Open`.
 pub fn render_image_card(
@@ -968,7 +980,120 @@ pub fn render_image_card(
     id: String,
     on_open: Option<ImageClickCallback>,
 ) -> AnyElement {
+    render_collapsible_image_card(
+        source, label, local_path, remote_url, palette, id, on_open, false, None,
+    )
+}
+
+/// Render an inline image card with an optional `Hide` / `Show image` collapse toggle.
+#[allow(clippy::too_many_arguments)]
+pub fn render_collapsible_image_card(
+    source: ImageSource,
+    label: String,
+    local_path: Option<PathBuf>,
+    remote_url: Option<String>,
+    palette: &PortalPalette,
+    id: String,
+    on_open: Option<ImageClickCallback>,
+    collapsed: bool,
+    on_toggle: Option<ImageToggleCallback>,
+) -> AnyElement {
     let hover = to_hsla(palette.surface_hover);
+    let has_external = local_path.is_some() || remote_url.is_some();
+
+    if collapsed {
+        let on_expand = on_toggle.clone();
+        return div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .w_full()
+            .max_w(px(520.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(to_hsla(palette.stroke_hairline))
+            .bg(to_hsla(palette.code_bg))
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-expand")))
+                    .cursor_pointer()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .rounded(px(4.0))
+                    .hover(move |s| s.bg(hover))
+                    .when_some(on_expand, |d, cb| {
+                        d.on_click(move |_, win, cx| cb(win, cx))
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(palette.text_quaternary))
+                            .child("▸"),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(palette.surface_keycap))
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.0))
+                            .text_color(to_hsla(palette.text_tertiary))
+                            .child("Image"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(FONT_MONO)
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(palette.text_secondary))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(TYPE_META))
+                            .text_color(to_hsla(palette.text_brand))
+                            .child("Show image"),
+                    ),
+            )
+            .when(has_external, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(id))
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .text_size(px(TYPE_META))
+                        .text_color(to_hsla(palette.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(move |_, _, _| {
+                            if let Some(ref path) = local_path {
+                                let _ = hermes_host::open_local_file(path);
+                            } else if let Some(ref url) = remote_url {
+                                let _ = hermes_host::open_external_url(url);
+                            }
+                        })
+                        .child("Open"),
+                )
+            })
+            .into_any_element();
+    }
+
     let img_click_src = source.clone();
     let img_click_lbl = label.clone();
     let img_click_local = local_path.clone();
@@ -999,7 +1124,7 @@ pub fn render_image_card(
                 .object_fit(ObjectFit::Contain),
         );
 
-    let has_external = local_path.is_some() || remote_url.is_some();
+    let toggle_id = SharedString::from(format!("{id}-hide"));
     div()
         .flex()
         .flex_col()
@@ -1030,28 +1155,50 @@ pub fn render_image_card(
                         .truncate()
                         .child(label),
                 )
-                .when(has_external, |d| {
-                    d.child(
-                        div()
-                            .id(SharedString::from(id))
-                            .cursor_pointer()
-                            .flex_shrink_0()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .text_size(px(TYPE_META))
-                            .text_color(to_hsla(palette.text_secondary))
-                            .hover(move |s| s.bg(hover))
-                            .on_click(move |_, _, _| {
-                                if let Some(ref path) = local_path {
-                                    let _ = hermes_host::open_local_file(path);
-                                } else if let Some(ref url) = remote_url {
-                                    let _ = hermes_host::open_external_url(url);
-                                }
-                            })
-                            .child("Open"),
-                    )
-                }),
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .flex_shrink_0()
+                        .when_some(on_toggle, |d, cb| {
+                            d.child(
+                                div()
+                                    .id(toggle_id)
+                                    .cursor_pointer()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(palette.text_tertiary))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(move |_, win, cx| cb(win, cx))
+                                    .child("Hide"),
+                            )
+                        })
+                        .when(has_external, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(id))
+                                    .cursor_pointer()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .text_size(px(TYPE_META))
+                                    .text_color(to_hsla(palette.text_secondary))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(move |_, _, _| {
+                                        if let Some(ref path) = local_path {
+                                            let _ = hermes_host::open_local_file(path);
+                                        } else if let Some(ref url) = remote_url {
+                                            let _ = hermes_host::open_external_url(url);
+                                        }
+                                    })
+                                    .child("Open"),
+                            )
+                        }),
+                ),
         )
         .into_any_element()
 }
@@ -1408,6 +1555,41 @@ pub fn render_markdown_with_file_cb(
     on_file: Option<FileOpenCallback>,
     selection: Option<(&SharedChatSelection, &SelectFocusCallback)>,
 ) -> AnyElement {
+    render_markdown_with_callbacks(
+        text,
+        palette,
+        body_size,
+        msg_id,
+        remote_images,
+        copied_feedback,
+        on_copy,
+        on_image,
+        on_video,
+        on_file,
+        None,
+        selection,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_markdown_with_callbacks(
+    text: &str,
+    palette: &PortalPalette,
+    body_size: f32,
+    msg_id: &str,
+    remote_images: &HashMap<String, ImageSource>,
+    copied_feedback: Option<&str>,
+    on_copy: Option<CopyCallback>,
+    on_image: Option<ImageClickCallback>,
+    on_video: Option<VideoClickCallback>,
+    on_file: Option<FileOpenCallback>,
+    on_session: Option<SessionOpenCallback>,
+    selection: Option<(&SharedChatSelection, &SelectFocusCallback)>,
+    collapsed_images: Option<&std::collections::HashSet<String>>,
+    on_toggle_image: Option<ImageKeyToggleCallback>,
+) -> AnyElement {
     let blocks = parse_blocks(text);
     let line_h = (body_size * 1.5).round();
     let table_size = (body_size - 2.0).max(10.0);
@@ -1437,6 +1619,7 @@ pub fn render_markdown_with_file_cb(
                         (size * 1.35).round(),
                         to_hsla(palette.text_primary),
                         selection,
+                        on_session.as_ref(),
                     ))
                     .into_any_element()
             }
@@ -1459,6 +1642,7 @@ pub fn render_markdown_with_file_cb(
                         line_h,
                         to_hsla(palette.text_primary),
                         selection,
+                        on_session.as_ref(),
                     ));
                 if let Some(url) = single_video_url {
                     let lbl = url
@@ -1508,6 +1692,7 @@ pub fn render_markdown_with_file_cb(
                     line_h,
                     to_hsla(palette.text_primary),
                     selection,
+                    on_session.as_ref(),
                 )))
                 .into_any_element(),
             Block::Quote(content) => {
@@ -1535,6 +1720,7 @@ pub fn render_markdown_with_file_cb(
                         line_h,
                         to_hsla(palette.text_secondary),
                         selection,
+                        on_session.as_ref(),
                     )))
                     .child(
                         div()
@@ -1600,6 +1786,7 @@ pub fn render_markdown_with_file_cb(
                                     table_lh,
                                     to_hsla(palette.text_primary),
                                     selection,
+                                    on_session.as_ref(),
                                 )),
                         );
                     }
@@ -1634,6 +1821,7 @@ pub fn render_markdown_with_file_cb(
                                     table_lh,
                                     to_hsla(palette.text_secondary),
                                     selection,
+                                    on_session.as_ref(),
                                 )),
                         );
                     }
@@ -1671,7 +1859,17 @@ pub fn render_markdown_with_file_cb(
                     } else {
                         alt
                     };
-                    render_image_card(
+                    let collapse_key = format!("md-img-{msg_id}-{idx}");
+                    let is_collapsed =
+                        collapsed_images.is_some_and(|s| s.contains(&collapse_key));
+                    let on_toggle_cb = on_toggle_image.as_ref().map(|cb| {
+                        let cb = std::rc::Rc::clone(cb);
+                        let ck = collapse_key.clone();
+                        std::rc::Rc::new(move |win: &mut Window, cx: &mut App| {
+                            cb(ck.clone(), win, cx);
+                        }) as std::rc::Rc<dyn Fn(&mut Window, &mut App)>
+                    });
+                    render_collapsible_image_card(
                         source,
                         lbl,
                         local_path,
@@ -1679,6 +1877,8 @@ pub fn render_markdown_with_file_cb(
                         palette,
                         format!("md-img-open-{msg_id}-{idx}"),
                         on_image.clone(),
+                        is_collapsed,
+                        on_toggle_cb,
                     )
                 } else if let Some(remote_src) = remote_images.get(dest.trim()).cloned() {
                     let lbl = if alt.trim().is_empty() {
@@ -1686,7 +1886,17 @@ pub fn render_markdown_with_file_cb(
                     } else {
                         alt
                     };
-                    render_image_card(
+                    let collapse_key = format!("md-rimg-{msg_id}-{idx}");
+                    let is_collapsed =
+                        collapsed_images.is_some_and(|s| s.contains(&collapse_key));
+                    let on_toggle_cb = on_toggle_image.as_ref().map(|cb| {
+                        let cb = std::rc::Rc::clone(cb);
+                        let ck = collapse_key.clone();
+                        std::rc::Rc::new(move |win: &mut Window, cx: &mut App| {
+                            cb(ck.clone(), win, cx);
+                        }) as std::rc::Rc<dyn Fn(&mut Window, &mut App)>
+                    });
+                    render_collapsible_image_card(
                         remote_src,
                         lbl,
                         None,
@@ -1694,6 +1904,8 @@ pub fn render_markdown_with_file_cb(
                         palette,
                         format!("md-rimg-{msg_id}-{idx}"),
                         on_image.clone(),
+                        is_collapsed,
+                        on_toggle_cb,
                     )
                 } else {
                     div()

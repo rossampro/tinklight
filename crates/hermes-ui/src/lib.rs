@@ -1,4 +1,5 @@
 pub mod app_view;
+pub mod bot_mentions;
 pub mod bot_pages;
 pub mod bridge;
 pub mod capabilities_page;
@@ -12,6 +13,7 @@ pub mod overview_pane;
 pub mod pages;
 pub mod primitives;
 pub mod right_sidebar;
+pub mod session_refs;
 pub mod settings_extra;
 pub mod shell_nav;
 pub mod shell_sidebar;

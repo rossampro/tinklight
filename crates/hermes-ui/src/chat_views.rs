@@ -10,11 +10,12 @@ use serde_json::json;
 
 use crate::app_view::HermesAppView;
 use crate::primitives::{
-    ImageClickCallback, PortalIcon, SelectFocusCallback, StreamRevealState, VideoClickCallback,
-    render_animated_chevron, render_icon, render_image_card, render_markdown,
-    render_markdown_with_file_cb, FileOpenCallback,
-    render_selectable_text, render_smooth_spinner, render_streaming_pulse, render_thinking_wave,
-    render_video_card, resolve_image_source, wrap_smooth_scroll,
+    FileOpenCallback, ImageClickCallback, PortalIcon, SelectFocusCallback, SessionOpenCallback,
+    StreamRevealState, VideoClickCallback, make_tooltip, render_animated_chevron,
+    render_collapsible_image_card, render_icon, render_image_card, render_markdown,
+    render_markdown_with_callbacks, render_selectable_text, render_smooth_spinner,
+    render_streaming_pulse, render_thinking_wave, render_video_card, resolve_image_source,
+    wrap_smooth_scroll,
 };
 use crate::state::{ChatMessage, MessageRole, PendingRequest, extract_html_code_block};
 
@@ -491,7 +492,19 @@ fn render_message_row(
                     ));
                 } else if let Some((src, local_path, label)) = resolve_image_source(raw_media) {
                     has_media = true;
-                    extra_media = extra_media.child(render_image_card(
+                    let ck = format!("user-img-{}-{mi}", msg.id);
+                    let is_collapsed = view_entity
+                        .read(cx)
+                        .state
+                        .collapsed_images
+                        .contains(&ck);
+                    let ve_tgl = view_entity.clone();
+                    let mid_tgl = msg.id.clone();
+                    let ck_tgl = ck.clone();
+                    let on_tgl = std::rc::Rc::new(move |_win: &mut Window, cx: &mut gpui::App| {
+                        ve_tgl.update(cx, |v, cx| v.toggle_image_collapsed(&mid_tgl, &ck_tgl, cx));
+                    });
+                    extra_media = extra_media.child(render_collapsible_image_card(
                         src,
                         label,
                         local_path,
@@ -499,11 +512,13 @@ fn render_message_row(
                         p,
                         format!("user-img-open-{}-{mi}", msg.id),
                         Some(on_img_u.clone()),
+                        is_collapsed,
+                        Some(on_tgl),
                     ));
                 }
             }
             let bubble = if is_selecting {
-                render_select_box(msg.id.clone(), select_input, view_entity, p, window, cx)
+                render_select_box(msg.id.clone(), select_input, view_entity.clone(), p, window, cx)
             } else {
                 div()
                     .max_w(px(680.0))
@@ -531,6 +546,13 @@ fn render_message_row(
                     ))
                     .into_any_element()
             };
+            let user_session_pills = render_session_ref_pills(
+                &msg.text,
+                &format!("u-{}", msg.id),
+                p,
+                &view_entity,
+                cx,
+            );
             outer.child(
                 div()
                     .flex()
@@ -539,6 +561,7 @@ fn render_message_row(
                     .w_full()
                     .gap(px(3.0))
                     .when(!msg.text.is_empty(), |d| d.child(bubble))
+                    .when_some(user_session_pills, |d, pills| d.child(pills))
                     .when(has_media, |d| d.child(extra_media))
                     .child(
                         div()
@@ -1099,6 +1122,23 @@ fn render_message_row(
                 body = body.child(think_card);
             }
 
+            let on_img_a: ImageClickCallback = {
+                let ve = view_entity.clone();
+                std::rc::Rc::new(move |source, label, local_path, remote_url, win, cx| {
+                    ve.update(cx, |this, cx| {
+                        this.open_image_lightbox(source, label, local_path, remote_url, win, cx);
+                    });
+                })
+            };
+            let on_vid_a: VideoClickCallback = {
+                let ve = view_entity.clone();
+                std::rc::Rc::new(move |label, local_path, remote_url, win, cx| {
+                    ve.update(cx, |this, cx| {
+                        this.open_video_player(label, local_path, remote_url, win, cx);
+                    });
+                })
+            };
+
             if msg.tools.len() == 1 {
                 body = body.child(render_tool_row(
                     &msg.tools[0],
@@ -1108,6 +1148,8 @@ fn render_message_row(
                     chat_font_size,
                     copied_feedback,
                     &on_copy,
+                    &on_img_a,
+                    remote_images,
                     &view_entity,
                 ));
             } else if msg.tools.len() >= 2 {
@@ -1236,6 +1278,8 @@ fn render_message_row(
                             chat_font_size,
                             copied_feedback,
                             &on_copy,
+                            &on_img_a,
+                            remote_images,
                             &view_entity,
                         ));
                     }
@@ -1249,22 +1293,6 @@ fn render_message_row(
                 body = body.child(grp_col);
             }
 
-            let on_img_a: ImageClickCallback = {
-                let ve = view_entity.clone();
-                std::rc::Rc::new(move |source, label, local_path, remote_url, win, cx| {
-                    ve.update(cx, |this, cx| {
-                        this.open_image_lightbox(source, label, local_path, remote_url, win, cx);
-                    });
-                })
-            };
-            let on_vid_a: VideoClickCallback = {
-                let ve = view_entity.clone();
-                std::rc::Rc::new(move |label, local_path, remote_url, win, cx| {
-                    ve.update(cx, |this, cx| {
-                        this.open_video_player(label, local_path, remote_url, win, cx);
-                    });
-                })
-            };
             let shown_text = if msg.streaming {
                 if let Some(vlen) = visible_text_len {
                     let safe_len = StreamRevealState::snap_to_char_boundary(
@@ -1295,8 +1323,30 @@ fn render_message_row(
                         ve_f.update(cx, |v, cx| v.open_remote_file(path, label, cx));
                     }) as FileOpenCallback
                 });
-                body = body.child(render_markdown_with_file_cb(
-                    shown_text,
+                let on_session: Option<SessionOpenCallback> = Some({
+                    let ve_s = view_entity.clone();
+                    std::rc::Rc::new(move |raw: String, _win: &mut Window, cx: &mut gpui::App| {
+                        ve_s.update(cx, |v, cx| v.open_session_ref(&raw, cx));
+                    })
+                });
+                let linkified_text = if shown_text.contains("@session:") {
+                    let ve_ref = view_entity.read(cx);
+                    crate::session_refs::linkify_session_refs_with_titles(shown_text, &|sref| {
+                        ve_ref.state.resolve_session_ref(sref).title
+                    })
+                } else {
+                    shown_text.to_string()
+                };
+                let collapsed_snapshot = view_entity.read(cx).state.collapsed_images.clone();
+                let on_toggle_img = {
+                    let ve_ti = view_entity.clone();
+                    let mid_ti = msg.id.clone();
+                    std::rc::Rc::new(move |ck: String, _win: &mut Window, cx: &mut gpui::App| {
+                        ve_ti.update(cx, |v, cx| v.toggle_image_collapsed(&mid_ti, &ck, cx));
+                    })
+                };
+                body = body.child(render_markdown_with_callbacks(
+                    &linkified_text,
                     p,
                     chat_font_size,
                     &msg.id,
@@ -1306,7 +1356,10 @@ fn render_message_row(
                     Some(on_img_a.clone()),
                     Some(on_vid_a.clone()),
                     on_file,
+                    on_session,
                     Some((&chat_selection, &on_sel_focus)),
+                    Some(&collapsed_snapshot),
+                    Some(on_toggle_img),
                 ));
                 if msg.streaming {
                     let st_trimmed = status_text.map(str::trim).filter(|s| !s.is_empty());
@@ -1361,7 +1414,7 @@ fn render_message_row(
             }
 
             for (mi, raw_media) in msg.media_paths.iter().enumerate() {
-                if !msg.text.contains(raw_media.as_str()) {
+                if !text_mentions_media_path(&msg.text, raw_media) {
                     if hermes_host::is_video_ext(raw_media) {
                         let pth = std::path::PathBuf::from(raw_media);
                         let (local_path, remote_url, label) = if pth.is_file() {
@@ -1395,7 +1448,23 @@ fn render_message_row(
                             Some(on_vid_a.clone()),
                         ));
                     } else if let Some((src, local_path, label)) = resolve_image_source(raw_media) {
-                        body = body.child(render_image_card(
+                        let ck = format!("asst-img-{}-{mi}", msg.id);
+                        let is_collapsed = view_entity
+                            .read(cx)
+                            .state
+                            .collapsed_images
+                            .contains(&ck);
+                        let ve_tgl = view_entity.clone();
+                        let mid_tgl = msg.id.clone();
+                        let ck_tgl = ck.clone();
+                        let on_tgl = std::rc::Rc::new(
+                            move |_win: &mut Window, cx: &mut gpui::App| {
+                                ve_tgl.update(cx, |v, cx| {
+                                    v.toggle_image_collapsed(&mid_tgl, &ck_tgl, cx)
+                                });
+                            },
+                        );
+                        body = body.child(render_collapsible_image_card(
                             src,
                             label,
                             local_path,
@@ -1403,9 +1472,21 @@ fn render_message_row(
                             p,
                             format!("asst-img-open-{}-{mi}", msg.id),
                             Some(on_img_a.clone()),
+                            is_collapsed,
+                            Some(on_tgl),
                         ));
                     }
                 }
+            }
+
+            if let Some(pills) = render_session_ref_pills(
+                shown_text,
+                &format!("a-{}", msg.id),
+                p,
+                &view_entity,
+                cx,
+            ) {
+                body = body.child(pills);
             }
 
             if let Some(err) = &msg.error {
@@ -2406,35 +2487,22 @@ pub fn render_composer(
         Vec::new()
     };
 
-    let at_matches: Vec<(String, String)> = if slash_matches.is_empty()
+    let at_matches: Vec<(String, crate::bot_mentions::AtCompletionItem)> = if slash_matches.is_empty()
         && let Some((at_pos, q)) = active_at_token(&comp_text)
     {
-        let mut cands: Vec<(String, String)> = view
-            .state
-            .fs_entries
-            .iter()
-            .take(120)
-            .map(|e| {
-                let rel = e
-                    .path
-                    .strip_prefix(&view.state.workspace_root)
-                    .unwrap_or(&e.path)
-                    .display()
-                    .to_string()
-                    .replace('\\', "/");
-                let prefix = if e.is_dir { "@folder:" } else { "@file:" };
-                (format!("{prefix}{rel}"), if e.is_dir { "folder" } else { "file" }.to_string())
-            })
-            .collect();
-        cands.push(("@url:https://".to_string(), "url".to_string()));
-        fuzzy_rank(q, &cands, |(label, _)| label.as_str())
-            .into_iter()
-            .map(|(i, _)| {
-                let (tok, kind) = &cands[i];
-                let replaced = format!("{}{tok} ", &comp_text[..at_pos]);
-                (replaced, format!("{tok} · {kind}"))
-            })
-            .collect()
+        crate::bot_mentions::build_at_completion_candidates(
+            q,
+            &view.state.profiles,
+            &view.state.active_profile,
+            &view.state.fs_entries,
+            &view.state.workspace_root,
+        )
+        .into_iter()
+        .map(|item| {
+            let replaced = format!("{}{} ", &comp_text[..at_pos], item.insert_token);
+            (replaced, item)
+        })
+        .collect()
     } else {
         Vec::new()
     };
@@ -2564,9 +2632,33 @@ pub fn render_composer(
             .max_h(px(240.0))
             .overflow_y_scroll()
             .track_scroll(&view.at_ref_scroll);
-        for (i, (replacement, label)) in at_matches.iter().enumerate() {
+        for (i, (replacement, item)) in at_matches.iter().enumerate() {
             let chosen = replacement.clone();
             let is_sel = i == sel;
+            let bot_info = match &item.kind {
+                crate::bot_mentions::AtCompletionKind::Bot {
+                    profile_name,
+                    display_name,
+                } => Some((profile_name.clone(), display_name.clone())),
+                _ => None,
+            };
+            let is_bot = bot_info.is_some();
+            let bot_avatar_el = bot_info.map(|(pname, dname)| {
+                let avatar = view.state.profile_avatars.get(&pname);
+                let color = view
+                    .state
+                    .profiles
+                    .iter()
+                    .find(|pr| pr.name == pname)
+                    .and_then(|pr| pr.bot_meta_color())
+                    .and_then(|hex| {
+                        u32::from_str_radix(hex.trim().trim_start_matches('#'), 16)
+                            .ok()
+                            .map(gpui::rgb)
+                    })
+                    .unwrap_or(p.surface_brand);
+                crate::shell_sidebar::render_bot_avatar(avatar, &dname, color, 16.0, 4.0)
+            });
             list = list.child(
                 div()
                     .id(SharedString::from(format!("at-item-{i}")))
@@ -2576,6 +2668,7 @@ pub fn render_composer(
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.0))
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(5.0))
@@ -2593,11 +2686,37 @@ pub fn render_composer(
                     }))
                     .child(
                         div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .when_some(bot_avatar_el, |d, av| d.child(av))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family(FONT_MONO)
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
+                                    .font_weight(if is_bot {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(to_hsla(if is_bot {
+                                        p.text_brand
+                                    } else {
+                                        p.text_primary
+                                    }))
+                                    .child(item.display.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
                             .truncate()
-                            .font_family(FONT_MONO)
                             .text_size(hermes_theme::ui_px(TYPE_META))
-                            .text_color(to_hsla(p.text_primary))
-                            .child(label.clone()),
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child(item.meta.clone()),
                     ),
             );
         }
@@ -5184,6 +5303,101 @@ pub fn render_split_pane(
         )
 }
 
+fn text_mentions_media_path(text: &str, raw_media: &str) -> bool {
+    if text.contains(raw_media) {
+        return true;
+    }
+    let norm_raw = raw_media.replace('\\', "/");
+    let norm_text = text.replace('\\', "/");
+    if norm_text.contains(&norm_raw) {
+        return true;
+    }
+    let decoded_text = crate::session_refs::decode_session_href_value(&norm_text);
+    decoded_text.contains(&norm_raw)
+}
+
+fn render_session_ref_pills(
+    text: &str,
+    id_prefix: &str,
+    p: &hermes_theme::PortalPalette,
+    view_entity: &gpui::Entity<HermesAppView>,
+    cx: &gpui::App,
+) -> Option<AnyElement> {
+    let refs = crate::session_refs::extract_session_refs(text);
+    if refs.is_empty() {
+        return None;
+    }
+    let hover = to_hsla(p.surface_hover);
+    let state = &view_entity.read(cx).state;
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .pt(px(2.0));
+
+    for (ri, sref) in refs.into_iter().enumerate() {
+        let resolved = state.resolve_session_ref(&sref);
+        let ve = view_entity.clone();
+        let raw_click = resolved.raw_value.clone();
+        let tt_lines = vec![
+            format!("Agent: {} ({})", resolved.profile_label, resolved.profile),
+            format!("Session: {}", resolved.session_id),
+            "Click to open conversation".to_string(),
+        ];
+        let tt = make_tooltip(Some(resolved.title.clone()), tt_lines, *p);
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("sref-pill-{id_prefix}-{ri}")))
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .max_w(px(360.0))
+                .px(px(9.0))
+                .py(px(3.0))
+                .rounded(px(999.0))
+                .bg(to_hsla(p.surface_brand_selected))
+                .border_1()
+                .border_color(to_hsla(p.stroke_brand))
+                .hover(move |s| s.bg(hover))
+                .tooltip_show_delay(Duration::from_millis(200))
+                .tooltip(tt)
+                .on_click(move |_, _win, cx| {
+                    let raw = raw_click.clone();
+                    ve.update(cx, |v, cx| v.open_session_ref(&raw, cx));
+                })
+                .child(render_icon(PortalIcon::Chat, 11.0, p.text_brand))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(to_hsla(p.text_brand))
+                        .child(resolved.title),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(hermes_theme::ui_px(10.5))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child(format!("· {}", resolved.profile_label)),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(hermes_theme::ui_px(10.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .child("↗"),
+                ),
+        );
+    }
+    Some(row.into_any_element())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_tool_row(
     tool: &crate::state::ToolCallItem,
@@ -5193,6 +5407,8 @@ fn render_tool_row(
     chat_font_size: f32,
     copied_feedback: Option<&str>,
     on_copy: &crate::primitives::CopyCallback,
+    on_image: &ImageClickCallback,
+    remote_images: &std::collections::HashMap<String, gpui::ImageSource>,
     view_entity: &gpui::Entity<HermesAppView>,
 ) -> AnyElement {
     let info = crate::tool_display::describe_tool(tool);
@@ -5332,6 +5548,20 @@ fn render_tool_row(
                     .child(dur),
             )
         })
+        .when(!tool.expanded && tool.image_path.as_deref().is_some_and(|s| !s.trim().is_empty()), |d| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .bg(to_hsla(p.surface_keycap))
+                    .font_family(FONT_MONO)
+                    .text_size(hermes_theme::ui_px(10.0))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .child("image"),
+            )
+        })
         .when(info.has_details, |d| {
             d.child(render_animated_chevron(
                 SharedString::from(format!("tool-chev-{msg_id}-{t_idx}")),
@@ -5403,6 +5633,37 @@ fn render_tool_row(
                         .child(args),
                 ),
         );
+    }
+
+    if let Some(raw_img) = tool
+        .image_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let resolved = resolve_image_source(raw_img).or_else(|| {
+            remote_images
+                .get(raw_img)
+                .cloned()
+                .map(|src| (src, None, raw_img.to_string()))
+        });
+        if let Some((src, local_path, label)) = resolved {
+            let remote_url = local_path.is_none().then(|| raw_img.to_string());
+            drawer_body = drawer_body.child(
+                div()
+                    .w_full()
+                    .max_w(px(288.0))
+                    .child(render_image_card(
+                        src,
+                        label,
+                        local_path,
+                        remote_url,
+                        p,
+                        format!("tool-img-{msg_id}-{t_idx}"),
+                        Some(on_image.clone()),
+                    )),
+            );
+        }
     }
 
     if let Some(res) = tool

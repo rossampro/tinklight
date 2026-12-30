@@ -108,6 +108,7 @@ pub enum AppCommand {
         queued: bool,
         reply_to: Option<Value>,
         goal_resume: Option<String>,
+        api_text: Option<String>,
     },
     SteerQueued {
         profile: String,

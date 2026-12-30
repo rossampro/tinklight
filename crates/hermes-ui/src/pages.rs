@@ -308,6 +308,20 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
         );
     }
 
+    let wp_size_tooltip = |palette: &hermes_theme::PortalPalette| {
+        crate::primitives::make_tooltip(
+            Some("Recommended wallpaper size".to_string()),
+            vec![
+                "Resolution: 1920×1080 to 2560×1440 (16:9 landscape)".to_string(),
+                "Minimum: 1600×900 · centered Cover crop (avoid tall portrait)".to_string(),
+                "Files: PNG, JPEG, or WebP · up to 25 MB".to_string(),
+                "Tip: Calmer center areas keep chat text crisp".to_string(),
+            ],
+            *palette,
+        )
+    };
+    let wp_tt_delay = std::time::Duration::from_millis(200);
+
     gallery = gallery.child(
         div()
             .id("set-wp-upload")
@@ -322,6 +336,8 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
             .border_1()
             .border_color(to_hsla(p.stroke_hairline))
             .hover(move |s| s.bg(hover))
+            .tooltip_show_delay(wp_tt_delay)
+            .tooltip(wp_size_tooltip(p))
             .on_click(cx.listener(|this, _, _win, cx| {
                 this.prompt_upload_wallpaper(cx);
             }))
@@ -355,9 +371,37 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
         .gap(px(10.0))
         .child(
             div()
-                .text_size(hermes_theme::ui_px(TYPE_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Chat background"),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Chat background"),
+                )
+                .child(
+                    div()
+                        .id("set-wp-size-info")
+                        .cursor_pointer()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded(px(999.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(hermes_theme::ui_px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_tertiary))
+                        .hover(move |s| s.bg(hover))
+                        .tooltip_show_delay(wp_tt_delay)
+                        .tooltip(wp_size_tooltip(p))
+                        .child("i"),
+                ),
         )
         .child(gallery);
 

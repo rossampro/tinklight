@@ -661,25 +661,14 @@ impl HermesAppView {
                         }
                         cx.notify();
                     } else if let Some((_, q)) = crate::chat_views::active_at_token(&cur) {
-                        let mut cands: Vec<String> = this
-                            .state
-                            .fs_entries
-                            .iter()
-                            .take(120)
-                            .map(|e| {
-                                let rel = e
-                                    .path
-                                    .strip_prefix(&this.state.workspace_root)
-                                    .unwrap_or(&e.path)
-                                    .display()
-                                    .to_string()
-                                    .replace('\\', "/");
-                                let prefix = if e.is_dir { "@folder:" } else { "@file:" };
-                                format!("{prefix}{rel}")
-                            })
-                            .collect();
-                        cands.push("@url:https://".to_string());
-                        let count = fuzzy_rank(q, &cands, |s| s.as_str()).len();
+                        let count = crate::bot_mentions::build_at_completion_candidates(
+                            q,
+                            &this.state.profiles,
+                            &this.state.active_profile,
+                            &this.state.fs_entries,
+                            &this.state.workspace_root,
+                        )
+                        .len();
                         if count > 0 {
                             this.state.at_ref_selected =
                                 this.state.at_ref_selected.saturating_add(1).min(count - 1);
@@ -724,28 +713,16 @@ impl HermesAppView {
                                 .update(cx, |inp, cx| inp.set_text(picked, cx));
                         }
                     } else if let Some((at_pos, q)) = crate::chat_views::active_at_token(&cur) {
-                        let mut cands: Vec<String> = this
-                            .state
-                            .fs_entries
-                            .iter()
-                            .take(120)
-                            .map(|e| {
-                                let rel = e
-                                    .path
-                                    .strip_prefix(&this.state.workspace_root)
-                                    .unwrap_or(&e.path)
-                                    .display()
-                                    .to_string()
-                                    .replace('\\', "/");
-                                let prefix = if e.is_dir { "@folder:" } else { "@file:" };
-                                format!("{prefix}{rel}")
-                            })
-                            .collect();
-                        cands.push("@url:https://".to_string());
-                        let ranked = fuzzy_rank(q, &cands, |s| s.as_str());
-                        if !ranked.is_empty() {
-                            let idx = this.state.at_ref_selected.min(ranked.len() - 1);
-                            let replaced = format!("{}{} ", &cur[..at_pos], cands[ranked[idx].0]);
+                        let cands = crate::bot_mentions::build_at_completion_candidates(
+                            q,
+                            &this.state.profiles,
+                            &this.state.active_profile,
+                            &this.state.fs_entries,
+                            &this.state.workspace_root,
+                        );
+                        if !cands.is_empty() {
+                            let idx = this.state.at_ref_selected.min(cands.len() - 1);
+                            let replaced = format!("{}{} ", &cur[..at_pos], cands[idx].insert_token);
                             this.composer_input
                                 .update(cx, |inp, cx| inp.set_text(replaced, cx));
                         }
@@ -1931,6 +1908,12 @@ impl HermesAppView {
                     self.ensure_spinner_running(cx);
                 }
                 self.sync_transcript_list_len();
+                let api_text = crate::bot_mentions::build_mention_agent_note(
+                    &message,
+                    &self.state.profiles,
+                    &profile,
+                )
+                .map(|note| format!("{message}{note}"));
                 let _ = self.cmd_tx.send(AppCommand::SubmitPrompt {
                     profile,
                     session_id,
@@ -1939,6 +1922,7 @@ impl HermesAppView {
                     queued: is_running,
                     reply_to: None,
                     goal_resume,
+                    api_text,
                 });
             }
             GatewayUiUpdate::SlashPrefill {
@@ -2810,6 +2794,12 @@ impl HermesAppView {
         tr.ensure_streaming_assistant();
         self.ensure_spinner_running(cx);
         self.sync_split_transcript_list_len();
+        let api_text = crate::bot_mentions::build_mention_agent_note(
+            &trimmed,
+            &self.state.profiles,
+            &key.profile,
+        )
+        .map(|note| format!("{trimmed}{note}"));
         let _ = self.cmd_tx.send(AppCommand::SubmitPrompt {
             profile: key.profile,
             session_id: key.session_id,
@@ -2818,6 +2808,7 @@ impl HermesAppView {
             queued: false,
             reply_to: None,
             goal_resume: None,
+            api_text,
         });
         cx.notify();
     }
@@ -4586,6 +4577,36 @@ impl HermesAppView {
         cx.notify();
     }
 
+    pub fn toggle_image_collapsed(&mut self, msg_id: &str, key: &str, cx: &mut Context<Self>) {
+        self.state.toggle_image_collapsed(key);
+        self.remeasure_message_row(msg_id);
+        cx.notify();
+    }
+
+    pub fn open_session_ref(&mut self, raw_value: &str, cx: &mut Context<Self>) {
+        let Some(sref) = crate::session_refs::parse_session_ref_value(raw_value) else {
+            return;
+        };
+        let resolved = self.state.resolve_session_ref(&sref);
+        let profile = resolved.profile;
+        let session_id = resolved.session_id;
+        self.state.active_page = ActivePage::Chat;
+        self.state.active_profile = profile.clone();
+        let key = SessionKey::new(
+            self.state.connection_id.clone(),
+            profile.clone(),
+            session_id.clone(),
+        );
+        self.state.open_or_focus_tab(key, resolved.title);
+        self.load_active_draft(cx);
+        self.sync_transcript_list_len();
+        let _ = self.cmd_tx.send(AppCommand::ResumeSession {
+            profile,
+            session_id,
+        });
+        cx.notify();
+    }
+
     pub fn toggle_tool(&mut self, msg_id: &str, tool_idx: usize, cx: &mut Context<Self>) {
         self.state.toggle_tool(msg_id, tool_idx);
         self.remeasure_message_row(msg_id);
@@ -5999,6 +6020,12 @@ impl HermesAppView {
         }
         self.state.touch_session_activity(&key.profile, &key.session_id);
 
+        let api_text = crate::bot_mentions::build_mention_agent_note(
+            &trimmed,
+            &self.state.profiles,
+            &key.profile,
+        )
+        .map(|note| format!("{trimmed}{note}"));
         let _ = self.cmd_tx.send(AppCommand::SubmitPrompt {
             profile: key.profile,
             session_id: key.session_id,
@@ -6007,6 +6034,7 @@ impl HermesAppView {
             queued: is_running,
             reply_to,
             goal_resume: None,
+            api_text,
         });
         cx.notify();
     }
@@ -6590,8 +6618,14 @@ impl Render for HermesAppView {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _win, cx| {
                     if this.chat_selection.borrow().dragging {
-                        if let Some(url) = this.chat_selection.borrow_mut().handle_mouse_up() {
-                            let _ = hermes_host::open_external_url(&url);
+                        let clicked_url = this.chat_selection.borrow_mut().handle_mouse_up();
+                        if let Some(url) = clicked_url {
+                            if let Some(raw) = url.strip_prefix("#session/") {
+                                let decoded = crate::session_refs::decode_session_href_value(raw);
+                                this.open_session_ref(&decoded, cx);
+                            } else {
+                                let _ = hermes_host::open_external_url(&url);
+                            }
                         }
                         cx.notify();
                     }

@@ -1832,6 +1832,15 @@ pub struct PreviewTabItem {
 
 const MAX_PREVIEW_TABS: usize = 12;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSessionRef {
+    pub raw_value: String,
+    pub profile: String,
+    pub profile_label: String,
+    pub session_id: String,
+    pub title: String,
+}
+
 pub struct AppState {
     pub prefs: UiPreferences,
     pub palette: PortalPalette,
@@ -1891,6 +1900,7 @@ pub struct AppState {
     pub projects_by_profile: BTreeMap<String, Vec<ProjectRow>>,
     pub active_project_by_profile: BTreeMap<String, String>,
     pub collapsed_projects: HashSet<String>,
+    pub collapsed_images: HashSet<String>,
     pub project_context_menu: Option<(String, String)>,
     pub renaming_project: Option<(String, String)>,
     pub confirm_delete_project: Option<(String, String)>,
@@ -2189,6 +2199,7 @@ impl AppState {
             projects_by_profile: BTreeMap::new(),
             active_project_by_profile: BTreeMap::new(),
             collapsed_projects: HashSet::new(),
+            collapsed_images: HashSet::new(),
             project_context_menu: None,
             renaming_project: None,
             confirm_delete_project: None,
@@ -3809,7 +3820,9 @@ impl AppState {
                         l.starts_with("Error:") || l.starts_with("error:")
                     });
                     let is_err = result_err || text_err;
-                    if let Some(ref img_p) = image_path
+                    if name == "image_generate"
+                        && !is_err
+                        && let Some(ref img_p) = image_path
                         && !img_p.trim().is_empty()
                         && !msg.media_paths.contains(img_p)
                     {
@@ -4505,6 +4518,69 @@ impl AppState {
             && let Some(msg) = tr.messages.iter_mut().find(|m| m.id == msg_id)
         {
             msg.thinking_expanded = !msg.thinking_expanded;
+        }
+    }
+
+    pub fn toggle_image_collapsed(&mut self, key: &str) {
+        if !self.collapsed_images.remove(key) {
+            self.collapsed_images.insert(key.to_string());
+        }
+    }
+
+    pub fn resolve_session_ref(
+        &self,
+        sref: &crate::session_refs::SessionRef,
+    ) -> ResolvedSessionRef {
+        let matched_profile_and_title = if let Some(prof) = sref.profile.as_deref() {
+            let found = self
+                .sessions_by_profile
+                .get(prof)
+                .and_then(|rows| rows.iter().find(|r| r.id == sref.session_id))
+                .and_then(|r| {
+                    r.title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                });
+            (prof.to_string(), found)
+        } else {
+            let mut hit = None;
+            for (prof, rows) in &self.sessions_by_profile {
+                if let Some(row) = rows.iter().find(|r| r.id == sref.session_id) {
+                    let t = row
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    hit = Some((prof.clone(), t));
+                    break;
+                }
+            }
+            hit.unwrap_or_else(|| (self.active_profile.clone(), None))
+        };
+        let (profile, found_title) = matched_profile_and_title;
+        let profile_label = self
+            .profiles
+            .iter()
+            .find(|p| p.name == profile)
+            .map(|p| p.display_label())
+            .unwrap_or_else(|| {
+                if profile.eq_ignore_ascii_case("default") {
+                    "Hermes".to_string()
+                } else {
+                    profile.clone()
+                }
+            });
+        let title = found_title
+            .unwrap_or_else(|| crate::session_refs::session_ref_fallback_label(&sref.raw_value));
+        ResolvedSessionRef {
+            raw_value: sref.raw_value.clone(),
+            profile,
+            profile_label,
+            session_id: sref.session_id.clone(),
+            title,
         }
     }
 
@@ -6318,5 +6394,74 @@ mod tests {
         st.profiles.push(ProfileRow { name: "delta".into(), ..Default::default() });
         let names: Vec<_> = st.ordered_profiles().into_iter().map(|p| p.name).collect();
         assert_eq!(names, vec!["alpha", "beta", "gamma", "delta"]);
+    }
+
+    #[test]
+    fn tool_complete_only_hoists_image_generate_to_media_paths() {
+        let mut st = AppState::default();
+        let sid = "s-img".to_string();
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "tool.start".into(),
+            seq: Some(1),
+            session_id: Some(sid.clone()),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ToolStart {
+                tool_id: "t1".into(),
+                name: "vision_analyze".into(),
+                context: None,
+                args: None,
+            },
+        });
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "tool.complete".into(),
+            seq: Some(2),
+            session_id: Some(sid.clone()),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ToolComplete {
+                tool_id: "t1".into(),
+                name: "vision_analyze".into(),
+                duration_s: Some(0.5),
+                summary: None,
+                result_text: Some("saw a cat".into()),
+                result: None,
+                image_path: Some("C:/tmp/input.png".into()),
+            },
+        });
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "tool.start".into(),
+            seq: Some(3),
+            session_id: Some(sid.clone()),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ToolStart {
+                tool_id: "t2".into(),
+                name: "image_generate".into(),
+                context: None,
+                args: None,
+            },
+        });
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "tool.complete".into(),
+            seq: Some(4),
+            session_id: Some(sid.clone()),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::ToolComplete {
+                tool_id: "t2".into(),
+                name: "image_generate".into(),
+                duration_s: Some(2.0),
+                summary: None,
+                result_text: None,
+                result: None,
+                image_path: Some("C:/tmp/generated.png".into()),
+            },
+        });
+        let key = st.find_or_default_key(&sid);
+        let msg = st.transcripts[&key].messages.last().unwrap();
+        assert_eq!(msg.media_paths, vec!["C:/tmp/generated.png".to_string()]);
+        assert_eq!(msg.tools[0].image_path.as_deref(), Some("C:/tmp/input.png"));
+        assert_eq!(msg.tools[1].image_path.as_deref(), Some("C:/tmp/generated.png"));
     }
 }
