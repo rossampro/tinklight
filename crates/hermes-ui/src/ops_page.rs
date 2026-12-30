@@ -220,13 +220,33 @@ pub fn render_ops_page(
         .when_some(view.state.ops_notice.clone(), |d, note| {
             d.child(
                 div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(to_hsla(p.surface_brand_selected))
                     .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_brand))
-                    .child(note),
+                    .child(div().flex_1().min_w_0().child(note))
+                    .child(
+                        div()
+                            .id("ops-notice-dismiss")
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .px(px(4.0))
+                            .rounded(px(4.0))
+                            .text_color(to_hsla(p.text_brand))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                this.state.ops_notice = None;
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    ),
             )
         })
         .child(body)
@@ -235,7 +255,11 @@ pub fn render_ops_page(
 fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gpui::Div {
     let p = &view.state.palette;
     let hover = to_hsla(p.surface_hover);
-    let profile = view.state.active_profile.clone();
+    let profile = if view.state.inbox_profile.is_empty() {
+        view.state.active_profile.clone()
+    } else {
+        view.state.inbox_profile.clone()
+    };
 
     let needs_you: Vec<(String, String, String)> = view
         .state
@@ -323,6 +347,7 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
             let sid_read = row.session_id.clone();
             let prof_open = profile.clone();
             let prof_read = profile.clone();
+            let was_unread = row.unread;
             let next_unread = !row.unread;
             list = list.child(
                 div()
@@ -344,6 +369,15 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                     }))
                     .hover(move |s| s.bg(hover))
                     .on_click(cx.listener(move |this, _, _win, cx| {
+                        if was_unread {
+                            this.state
+                                .set_session_unread_local(&prof_open, &sid_open, false);
+                            let _ = this.cmd_tx.send(AppCommand::MarkInboxRead {
+                                profile: prof_open.clone(),
+                                session_id: sid_open.clone(),
+                                unread: false,
+                            });
+                        }
                         this.state.active_page = ActivePage::Chat;
                         this.resume_session(&prof_open, &sid_open, cx);
                     }))
@@ -416,11 +450,17 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                             .text_color(to_hsla(p.text_secondary))
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 cx.stop_propagation();
+                                this.state.set_session_unread_local(
+                                    &prof_read,
+                                    &sid_read,
+                                    next_unread,
+                                );
                                 let _ = this.cmd_tx.send(AppCommand::MarkInboxRead {
                                     profile: prof_read.clone(),
                                     session_id: sid_read.clone(),
                                     unread: next_unread,
                                 });
+                                cx.notify();
                             }))
                             .child(if row.unread { "Mark read" } else { "Unread" }),
                     ),
@@ -448,10 +488,12 @@ fn render_inbox_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                         .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
                         .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(|this, _, _win, _cx| {
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.state.ops_notice = None;
                             let _ = this.cmd_tx.send(AppCommand::FetchInbox {
                                 profile: this.state.active_profile.clone(),
                             });
+                            cx.notify();
                         }))
                         .child("Refresh"),
                 ),

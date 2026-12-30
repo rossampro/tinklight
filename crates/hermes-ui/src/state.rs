@@ -2020,6 +2020,7 @@ pub struct AppState {
     pub library_search: String,
     pub ops_tab: OpsTab,
     pub ops_notice: Option<String>,
+    pub inbox_profile: String,
     pub inbox_items: Vec<Value>,
     pub inbox_unread_count: u64,
     pub inbox_available: bool,
@@ -2341,6 +2342,7 @@ impl AppState {
             library_search: String::new(),
             ops_tab: OpsTab::Inbox,
             ops_notice: None,
+            inbox_profile: "default".to_string(),
             inbox_items: Vec::new(),
             inbox_unread_count: 0,
             inbox_available: true,
@@ -2665,6 +2667,7 @@ impl AppState {
         self.kanban_confirm_delete_board = None;
         self.kanban_filter_query.clear();
         self.kanban_filter_assignee.clear();
+        self.inbox_profile = "default".to_string();
         self.inbox_items.clear();
         self.inbox_unread_count = 0;
         self.webhooks_data = None;

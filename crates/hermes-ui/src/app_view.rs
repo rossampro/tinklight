@@ -2463,15 +2463,19 @@ impl HermesAppView {
                 self.state.backup_notice = Some(msg);
             }
             GatewayUiUpdate::InboxData {
+                profile,
                 items,
                 unread_count,
                 available,
                 error,
             } => {
-                self.state.inbox_items = items;
-                self.state.inbox_unread_count = unread_count;
-                self.state.inbox_available = available;
-                self.state.inbox_error = error;
+                if profile == self.state.active_profile {
+                    self.state.inbox_profile = profile;
+                    self.state.inbox_items = items;
+                    self.state.inbox_unread_count = unread_count;
+                    self.state.inbox_available = available;
+                    self.state.inbox_error = error;
+                }
             }
             GatewayUiUpdate::WebhooksData(data) => {
                 self.state.webhooks_data = Some(data);
@@ -2498,6 +2502,9 @@ impl HermesAppView {
             }
             GatewayUiUpdate::OpsNotice(msg) => {
                 self.state.ops_notice = Some(msg);
+            }
+            GatewayUiUpdate::ClearOpsNotice => {
+                self.state.ops_notice = None;
             }
             GatewayUiUpdate::ProviderUsageLoaded {
                 cards,
@@ -3042,7 +3049,8 @@ impl HermesAppView {
             .update(cx, |inp, cx| inp.set_text(next, cx));
     }
 
-    pub fn fetch_active_ops_tab(&self) {
+    pub fn fetch_active_ops_tab(&mut self) {
+        self.state.ops_notice = None;
         let profile = self.state.active_profile.clone();
         match self.state.ops_tab {
             crate::state::OpsTab::Inbox => {
@@ -4810,12 +4818,20 @@ impl HermesAppView {
 
     pub fn toggle_session_unread(&mut self, profile: &str, session_id: &str, cx: &mut Context<Self>) {
         let next_unread = !self.state.is_session_unread(profile, session_id);
+        let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+        let revision = self
+            .state
+            .transcripts
+            .get(&key)
+            .map(|t| t.revision)
+            .unwrap_or(0);
         self.state
             .set_session_unread_local(profile, session_id, next_unread);
-        let _ = self.cmd_tx.send(AppCommand::MarkInboxRead {
+        let _ = self.cmd_tx.send(AppCommand::SetSessionUnread {
             profile: profile.to_string(),
             session_id: session_id.to_string(),
             unread: next_unread,
+            revision,
         });
         cx.notify();
     }
@@ -6023,12 +6039,20 @@ impl HermesAppView {
 
     pub fn resume_session(&mut self, profile: &str, session_id: &str, cx: &mut Context<Self>) {
         if self.state.is_session_unread(profile, session_id) {
+            let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+            let revision = self
+                .state
+                .transcripts
+                .get(&key)
+                .map(|t| t.revision)
+                .unwrap_or(0);
             self.state
                 .set_session_unread_local(profile, session_id, false);
-            let _ = self.cmd_tx.send(AppCommand::MarkInboxRead {
+            let _ = self.cmd_tx.send(AppCommand::SetSessionUnread {
                 profile: profile.to_string(),
                 session_id: session_id.to_string(),
                 unread: false,
+                revision,
             });
         }
         let _ = self.cmd_tx.send(AppCommand::ResumeSession {

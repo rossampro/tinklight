@@ -95,6 +95,12 @@ pub enum AppCommand {
         membership: ProjectMembershipEdit,
         revision: u64,
     },
+    SetSessionUnread {
+        profile: String,
+        session_id: String,
+        unread: bool,
+        revision: u64,
+    },
     ResumeSession {
         profile: String,
         session_id: String,
@@ -1154,6 +1160,7 @@ pub enum GatewayUiUpdate {
     CustomEndpointValidation(String),
     BackupTransferNotice(String),
     InboxData {
+        profile: String,
         items: Vec<Value>,
         unread_count: u64,
         available: bool,
@@ -1171,6 +1178,7 @@ pub enum GatewayUiUpdate {
         logs: Vec<String>,
     },
     OpsNotice(String),
+    ClearOpsNotice,
     VoiceStatusData {
         voice_config: Option<Value>,
         live_status: Option<Value>,

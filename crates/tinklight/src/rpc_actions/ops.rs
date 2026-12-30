@@ -435,7 +435,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                 let cl = client.clone();
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = cl
+                    match cl
                         .call_raw(
                             "inbox.read",
                             build_inbox_read_params(&profile, &session_id, unread),
@@ -443,11 +443,17 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                         )
                         .await
                     {
-                        let _ = tx.send(GatewayUiUpdate::OpsNotice(format!(
-                            "Could not update inbox item: {e}"
-                        )));
+                        Ok(_) => {
+                            let _ = tx.send(GatewayUiUpdate::ClearOpsNotice);
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::OpsNotice(format!(
+                                "Could not update inbox item: {e}"
+                            )));
+                        }
                     }
                     fetch_inbox(&cl, &profile, &tx).await;
+                    fetch_sessions(&cl, &profile, &tx).await;
                 });
             }
             AppCommand::FetchWebhooks { profile } => {
@@ -1564,6 +1570,7 @@ async fn fetch_inbox(
                 .unwrap_or_default();
             let unread_count = val.get("unread_count").and_then(Value::as_u64).unwrap_or(0);
             let _ = ui_tx.send(GatewayUiUpdate::InboxData {
+                profile: profile.to_string(),
                 items,
                 unread_count,
                 available: true,
@@ -1572,6 +1579,7 @@ async fn fetch_inbox(
         }
         Err(GatewayWsError::Rpc(ref err)) if err.code == Some(-32601) => {
             let _ = ui_tx.send(GatewayUiUpdate::InboxData {
+                profile: profile.to_string(),
                 items: Vec::new(),
                 unread_count: 0,
                 available: false,
@@ -1580,6 +1588,7 @@ async fn fetch_inbox(
         }
         Err(e) => {
             let _ = ui_tx.send(GatewayUiUpdate::InboxData {
+                profile: profile.to_string(),
                 items: Vec::new(),
                 unread_count: 0,
                 available: true,

@@ -224,6 +224,30 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     .await;
                 });
             }
+            AppCommand::SetSessionUnread {
+                profile,
+                session_id,
+                unread,
+                revision,
+            } => {
+                let cl = client.clone();
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    apply_session_unread(
+                        &cl,
+                        &http,
+                        &ep_slot,
+                        profile,
+                        session_id,
+                        unread,
+                        revision,
+                        &tx,
+                    )
+                    .await;
+                });
+            }
             AppCommand::CreateSession {
                 profile,
                 initial_prompt,
@@ -2306,6 +2330,91 @@ pub(crate) async fn fetch_projects(
     }
 }
 
+fn build_session_unread_mutate_payload(unread: bool) -> Value {
+    json!({ "unread": unread })
+}
+
+fn build_session_unread_http_patch_body(
+    unread: bool,
+    request_id: &str,
+    expected_revision: u64,
+    profile: &str,
+) -> Value {
+    json!({
+        "unread": unread,
+        "request_id": request_id,
+        "expected_revision": expected_revision,
+        "profile": profile,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_session_unread(
+    client: &GatewayWsClient,
+    http_client: &std::sync::Arc<hermes_gateway::GatewayHttpClient>,
+    active_endpoint: &std::sync::Arc<
+        tokio::sync::Mutex<Option<hermes_protocol::GatewayEndpoint>>,
+    >,
+    profile: String,
+    session_id: String,
+    unread: bool,
+    revision: u64,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    let ws_params = SessionMutateParams {
+        session_id: session_id.clone(),
+        profile: Some(profile.clone()),
+        request_id: uuid_like_id(),
+        expected_revision: revision,
+        expected_generation: None,
+        operation: "sidebar".to_string(),
+        payload: build_session_unread_mutate_payload(unread),
+    };
+    let mut final_err: Option<String> = match call_session_mutate(client, ws_params).await {
+        Ok(_) => None,
+        Err(ws_err) => Some(ws_err.to_string()),
+    };
+
+    if let Some(ws_err_msg) = final_err.clone()
+        && let Some(ep) = active_endpoint.lock().await.clone()
+    {
+        let enc = hermes_gateway::encode_uri_component(&session_id);
+        let snap_rev = http_client
+            .get_json(
+                &ep,
+                Some(&profile),
+                &format!("/api/sessions/{enc}/mutation-snapshot"),
+            )
+            .await
+            .ok()
+            .and_then(|v| v.get("runtime_revision").and_then(Value::as_u64))
+            .unwrap_or(revision);
+        match http_client
+            .patch_json(
+                &ep,
+                Some(&profile),
+                &format!("/api/sessions/{enc}"),
+                build_session_unread_http_patch_body(unread, &uuid_like_id(), snap_rev, &profile),
+            )
+            .await
+        {
+            Ok(_) => final_err = None,
+            Err(http_err) => {
+                final_err = Some(format!("{ws_err_msg}; HTTP fallback: {http_err}"));
+            }
+        }
+    }
+
+    if let Some(err) = final_err {
+        log_line(
+            "WARN",
+            &format!("set session unread failed profile={profile} session={session_id}: {err}"),
+        );
+    }
+
+    fetch_sessions(client, &profile, ui_tx).await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn apply_session_project_membership(
     client: &GatewayWsClient,
@@ -2584,6 +2693,18 @@ mod tests {
         assert_eq!(normalize_reasoning_effort_wire("off"), json!("none"));
         assert_eq!(normalize_reasoning_effort_wire("DISABLED"), json!("none"));
         assert_eq!(normalize_reasoning_effort_wire("High"), json!("high"));
+    }
+
+    #[test]
+    fn build_session_unread_payload_and_patch_body() {
+        assert_eq!(build_session_unread_mutate_payload(true), json!({ "unread": true }));
+        assert_eq!(build_session_unread_mutate_payload(false), json!({ "unread": false }));
+
+        let body = build_session_unread_http_patch_body(true, "req-42", 7, "work");
+        assert_eq!(body["unread"], true);
+        assert_eq!(body["request_id"], "req-42");
+        assert_eq!(body["expected_revision"], 7);
+        assert_eq!(body["profile"], "work");
     }
 }
 
