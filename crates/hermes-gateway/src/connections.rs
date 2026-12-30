@@ -270,14 +270,33 @@ impl ConnectionRegistry {
         reg
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
-        let path = hermes_host::connections_path();
+    pub fn save_to_path(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        fs::write(path, json)
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, &json).is_ok() {
+            if fs::rename(&tmp, path).is_err() {
+                fs::copy(&tmp, path)?;
+                let _ = fs::remove_file(&tmp);
+            }
+            Ok(())
+        } else {
+            fs::write(path, json)
+        }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        #[cfg(test)]
+        {
+            Ok(())
+        }
+        #[cfg(not(test))]
+        {
+            self.save_to_path(&hermes_host::connections_path())
+        }
     }
 
     pub fn active(&self) -> &SavedConnection {

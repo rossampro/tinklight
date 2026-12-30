@@ -371,26 +371,62 @@ impl Default for UiPreferences {
 }
 
 impl UiPreferences {
-    pub fn load() -> Self {
-        let path = hermes_host::preferences_path();
-        if let Ok(raw) = fs::read_to_string(path)
-            && let Ok(mut prefs) = serde_json::from_str::<Self>(&raw)
-        {
-            prefs.chat_font_size = clamp_chat_font_size(prefs.chat_font_size);
-            prefs.ui_text_scale = clamp_ui_text_scale(prefs.ui_text_scale);
-            prefs.wallpaper_visibility = clamp_wallpaper_visibility(prefs.wallpaper_visibility);
-            return prefs;
+    pub fn load_from_path(path: &std::path::Path) -> Self {
+        if let Ok(raw) = fs::read_to_string(path) {
+            match serde_json::from_str::<Self>(&raw) {
+                Ok(mut prefs) => {
+                    prefs.chat_font_size = clamp_chat_font_size(prefs.chat_font_size);
+                    prefs.ui_text_scale = clamp_ui_text_scale(prefs.ui_text_scale);
+                    prefs.wallpaper_visibility =
+                        clamp_wallpaper_visibility(prefs.wallpaper_visibility);
+                    return prefs;
+                }
+                Err(e) => {
+                    let backup = path.with_extension("json.corrupt.bak");
+                    let _ = fs::copy(path, &backup);
+                    hermes_host::log_line(
+                        "WARN",
+                        &format!(
+                            "failed to parse {}: {e} (backed up to {})",
+                            path.display(),
+                            backup.display()
+                        ),
+                    );
+                }
+            }
         }
         Self::default()
     }
 
-    pub fn save(&self) {
-        let path = hermes_host::preferences_path();
+    pub fn save_to_path(&self, path: &std::path::Path) {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(raw) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, raw);
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, &raw).is_ok() {
+                if fs::rename(&tmp, path).is_err() {
+                    let _ = fs::copy(&tmp, path);
+                    let _ = fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = fs::write(path, &raw);
+            }
+        }
+    }
+
+    pub fn load() -> Self {
+        Self::load_from_path(&hermes_host::preferences_path())
+    }
+
+    pub fn save(&self) {
+        #[cfg(test)]
+        {
+            let _ = self;
+        }
+        #[cfg(not(test))]
+        {
+            self.save_to_path(&hermes_host::preferences_path());
         }
     }
 }
@@ -6463,5 +6499,47 @@ mod tests {
         assert_eq!(msg.media_paths, vec!["C:/tmp/generated.png".to_string()]);
         assert_eq!(msg.tools[0].image_path.as_deref(), Some("C:/tmp/input.png"));
         assert_eq!(msg.tools[1].image_path.as_deref(), Some("C:/tmp/generated.png"));
+    }
+
+    #[test]
+    fn ui_preferences_roundtrip_and_corrupt_backup_in_temp_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "tinklight-prefs-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let path = dir.join("ui-preferences.json");
+        let prefs = UiPreferences {
+            mode: ThemeMode::Light,
+            accent: PortalAccent::Violet,
+            chat_font_size: 17.0,
+            ui_text_scale: 1.25,
+            wallpaper: WallpaperSource::Preset {
+                id: "crimson-eclipse".into(),
+            },
+            agent_order: vec!["mother-brain".into(), "lyra".into()],
+            ..Default::default()
+        };
+        prefs.save_to_path(&path);
+        let loaded = UiPreferences::load_from_path(&path);
+        assert_eq!(loaded.mode, ThemeMode::Light);
+        assert_eq!(loaded.accent, PortalAccent::Violet);
+        assert!((loaded.chat_font_size - 17.0).abs() < f32::EPSILON);
+        assert!((loaded.ui_text_scale - 1.25).abs() < 0.001);
+        assert_eq!(
+            loaded.wallpaper,
+            WallpaperSource::Preset {
+                id: "crimson-eclipse".into(),
+            }
+        );
+        assert_eq!(loaded.agent_order, vec!["mother-brain", "lyra"]);
+        assert!(!path.with_extension("json.tmp").exists());
+
+        // Corrupt JSON falls back to default and writes a backup beside it.
+        fs::write(&path, "{not-valid-json").unwrap();
+        let fallback = UiPreferences::load_from_path(&path);
+        assert_eq!(fallback.mode, ThemeMode::Dark);
+        assert!(path.with_extension("json.corrupt.bak").is_file());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
