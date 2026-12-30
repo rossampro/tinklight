@@ -436,7 +436,9 @@ impl PortalPalette {
             brand_fill = hsl_to_rgb(ah, sat, fill_l);
         }
 
-        // Choose WCAG AA-compliant text_brand against stage.
+        // Choose WCAG AA-compliant text_brand against both stage and surface_brand_selected.
+        let selected_alpha = if self.mode == ThemeMode::Dark { 0.24 } else { 0.14 };
+        let selected_bg = color_mix(brand_fill, selected_alpha, self.stage);
         let mut brand_ink = match self.mode {
             ThemeMode::Dark => hsl_to_rgb(ah, sat.min(0.82), al.max(0.66)),
             ThemeMode::Light => hsl_to_rgb(ah, sat.min(0.85), al.min(0.38)),
@@ -446,12 +448,14 @@ impl PortalPalette {
             ThemeMode::Light => al.min(0.38),
         };
         for _ in 0..24 {
-            if contrast_ratio(brand_ink, self.stage) >= 4.5 {
+            if contrast_ratio(brand_ink, self.stage) >= 4.5
+                && contrast_ratio(brand_ink, selected_bg) >= 4.5
+            {
                 break;
             }
             ink_l = match self.mode {
                 ThemeMode::Dark => (ink_l + 0.03).min(0.95),
-                ThemeMode::Light => (ink_l - 0.03).max(0.10),
+                ThemeMode::Light => (ink_l - 0.03).max(0.08),
             };
             brand_ink = hsl_to_rgb(ah, sat.min(0.85), ink_l);
         }
@@ -462,38 +466,49 @@ impl PortalPalette {
         };
         self.surface_brand = brand_fill;
         self.surface_brand_hover = color_mix(brand_fill, 0.86, base_ink);
-        self.surface_brand_selected = with_alpha(
-            brand_fill,
-            if self.mode == ThemeMode::Dark { 0.26 } else { 0.14 },
-        );
+        self.surface_brand_selected = with_alpha(brand_fill, selected_alpha);
         self.text_on_brand = on_brand;
         self.text_brand = brand_ink;
         self.stroke_brand = with_alpha(brand_ink, 0.52);
     }
 
     /// Soften chrome alphas when a wallpaper is active so the background peeks subtly through.
+    /// Surfaces derived from `base_ink` (`surface_machine`, `surface_machine_header`) are first
+    /// re-anchored onto `self.stage` so raising their alpha never turns them into white/black slabs.
     pub fn apply_wallpaper_translucency(&mut self, full_window: bool) {
         match self.mode {
             ThemeMode::Dark => {
-                self.composer_fill = with_alpha(self.composer_fill, 0.82);
-                self.user_bubble = with_alpha(self.user_bubble, 0.78);
-                self.elevated = with_alpha(self.elevated, 0.84);
-                self.surface_machine = with_alpha(self.surface_machine, 0.72);
-                self.surface_machine_header = with_alpha(self.surface_machine_header, 0.78);
+                let base_ink = rgb(0xf2f2f2);
+                let machine_fill = color_mix(base_ink, 0.05, self.stage);
+                let machine_hdr = color_mix(base_ink, 0.08, self.stage);
+                self.surface_machine = with_alpha(machine_fill, 0.78);
+                self.surface_machine_header = with_alpha(machine_hdr, 0.84);
+                self.composer_fill = with_alpha(self.composer_fill, 0.84);
+                self.user_bubble = with_alpha(self.user_bubble, 0.80);
+                self.elevated = with_alpha(self.elevated, 0.86);
+                self.text_secondary = with_alpha(base_ink, 0.82);
+                self.text_tertiary = with_alpha(base_ink, 0.72);
+                self.text_quaternary = with_alpha(base_ink, 0.66);
                 if full_window {
-                    self.canvas = with_alpha(self.canvas, 0.82);
-                    self.sidebar = with_alpha(self.sidebar, 0.76);
+                    self.canvas = with_alpha(self.canvas, 0.84);
+                    self.sidebar = with_alpha(self.sidebar, 0.78);
                 }
             }
             ThemeMode::Light => {
-                self.composer_fill = with_alpha(self.composer_fill, 0.88);
-                self.user_bubble = with_alpha(self.user_bubble, 0.82);
-                self.elevated = with_alpha(self.elevated, 0.88);
-                self.surface_machine = with_alpha(self.surface_machine, 0.76);
-                self.surface_machine_header = with_alpha(self.surface_machine_header, 0.82);
+                let base_ink = rgb(0x0b0b24);
+                let machine_fill = color_mix(base_ink, 0.04, self.stage);
+                let machine_hdr = color_mix(base_ink, 0.06, self.stage);
+                self.surface_machine = with_alpha(machine_fill, 0.84);
+                self.surface_machine_header = with_alpha(machine_hdr, 0.88);
+                self.composer_fill = with_alpha(self.composer_fill, 0.90);
+                self.user_bubble = with_alpha(self.user_bubble, 0.84);
+                self.elevated = with_alpha(self.elevated, 0.90);
+                self.text_secondary = with_alpha(base_ink, 0.84);
+                self.text_tertiary = with_alpha(base_ink, 0.76);
+                self.text_quaternary = with_alpha(base_ink, 0.68);
                 if full_window {
-                    self.canvas = with_alpha(self.canvas, 0.86);
-                    self.sidebar = with_alpha(self.sidebar, 0.82);
+                    self.canvas = with_alpha(self.canvas, 0.88);
+                    self.sidebar = with_alpha(self.sidebar, 0.84);
                 }
             }
         }
@@ -614,6 +629,85 @@ mod tests {
                     brand_ink >= 4.5,
                     "{mode:?} tint={tint:#x} accent={accent:#x} brand_ink {brand_ink:.2} < 4.5"
                 );
+            }
+        }
+    }
+
+    fn composite_over(fg: Rgba, bg: Rgba) -> Rgba {
+        let a = fg.alpha.clamp(0.0, 1.0);
+        Rgba::new(
+            fg.color.red * a + bg.color.red * (1.0 - a),
+            fg.color.green * a + bg.color.green * (1.0 - a),
+            fg.color.blue * a + bg.color.blue * (1.0 - a),
+            1.0,
+        )
+    }
+
+    #[test]
+    fn all_presets_maintain_surface_contrast_with_translucency() {
+        for preset in crate::wallpaper::WallpaperPreset::ALL {
+            let theme = crate::wallpaper::extract_theme_from_bytes(preset.image_bytes())
+                .unwrap_or_else(|| panic!("{} theme extraction failed", preset.id()));
+            let accent = theme.accents[0];
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                for full_window in [false, true] {
+                    let mut p = PortalPalette::build(mode, PortalAccent::Blue);
+                    p.apply_image_theme(from_rgb24(theme.surface_tint), from_rgb24(accent));
+                    p.apply_wallpaper_translucency(full_window);
+
+                    let stage = p.stage;
+                    let machine = composite_over(p.surface_machine, stage);
+                    let machine_hdr = composite_over(p.surface_machine_header, stage);
+                    let composer = composite_over(p.composer_fill, stage);
+                    let bubble = composite_over(p.user_bubble, stage);
+                    let elevated = composite_over(p.elevated, stage);
+                    let sidebar = composite_over(p.sidebar, p.canvas);
+                    let selected_bg = composite_over(p.surface_brand_selected, stage);
+
+                    for (name, surf) in [
+                        ("stage", stage),
+                        ("surface_machine", machine),
+                        ("surface_machine_header", machine_hdr),
+                        ("composer_fill", composer),
+                        ("user_bubble", bubble),
+                        ("elevated", elevated),
+                        ("sidebar", sidebar),
+                    ] {
+                        let c = contrast_ratio(composite_over(p.text_primary, surf), surf);
+                        assert!(
+                            c >= 7.0,
+                            "{} {mode:?} full={full_window} {name} text_primary contrast {c:.2} < 7.0",
+                            preset.id()
+                        );
+                    }
+                    for (name, surf) in [
+                        ("stage", stage),
+                        ("surface_machine", machine),
+                        ("composer_fill", composer),
+                    ] {
+                        let c = contrast_ratio(composite_over(p.text_secondary, surf), surf);
+                        assert!(
+                            c >= 4.5,
+                            "{} {mode:?} full={full_window} {name} text_secondary contrast {c:.2} < 4.5",
+                            preset.id()
+                        );
+                    }
+                    assert!(
+                        contrast_ratio(p.text_brand, stage) >= 4.5,
+                        "{} {mode:?} full={full_window} text_brand vs stage < 4.5",
+                        preset.id()
+                    );
+                    assert!(
+                        contrast_ratio(p.text_brand, selected_bg) >= 4.5,
+                        "{} {mode:?} full={full_window} text_brand vs selected < 4.5",
+                        preset.id()
+                    );
+                    assert!(
+                        contrast_ratio(p.text_on_brand, p.surface_brand) >= 4.5,
+                        "{} {mode:?} full={full_window} text_on_brand vs surface_brand < 4.5",
+                        preset.id()
+                    );
+                }
             }
         }
     }

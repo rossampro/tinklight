@@ -30,6 +30,8 @@ pub fn render_page(
         ActivePage::Chat => div(),
     };
 
+    let full_win_wp = view.state.active_wallpaper_image.is_some()
+        && view.state.prefs.wallpaper_scope == hermes_theme::WallpaperScope::FullWindow;
     div()
         .id("page-scroll")
         .flex()
@@ -40,7 +42,7 @@ pub fn render_page(
         .h_full()
         .overflow_y_scroll()
         .track_scroll(&view.page_scroll)
-        .bg(to_hsla(p.stage))
+        .when(!full_win_wp, |d| d.bg(to_hsla(p.stage)))
         .p(px(28.0))
         .child(
             div()
