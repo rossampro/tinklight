@@ -1,5 +1,4 @@
 use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px};
-use hermes_gateway::{ConnectionKind, SavedConnection};
 use hermes_theme::{
     FONT_DISPLAY, FONT_MONO, PortalAccent, SidebarStyle, TYPE_BODY, TYPE_DISPLAY_LG, TYPE_META,
     ThemeMode, to_hsla,
@@ -21,7 +20,7 @@ pub fn render_page(
         ActivePage::Groups => crate::bot_pages::render_groups_page(view, window, cx),
         ActivePage::Board => crate::kanban_page::render_board_page(view, window, cx),
         ActivePage::Settings => render_settings(view, window, cx),
-        ActivePage::Connections => render_connections(view, window, cx),
+        ActivePage::Connections => crate::connections_page::render_connections(view, window, cx),
         ActivePage::Routines => render_routines(view, window, cx),
         ActivePage::Library => crate::library_page::render_library_page(view, window, cx),
         ActivePage::Inbox => crate::ops_page::render_ops_page(view, window, cx),
@@ -302,7 +301,7 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
                                     this.state.remove_custom_wallpaper(&cp_del);
                                     cx.notify();
                                 }))
-                                .child("×"),
+                                .child("Ã—"),
                         ),
                 ),
         );
@@ -312,9 +311,9 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
         crate::primitives::make_tooltip(
             Some("Recommended wallpaper size".to_string()),
             vec![
-                "Resolution: 1920×1080 to 2560×1440 (16:9 landscape)".to_string(),
-                "Minimum: 1600×900 · centered Cover crop (avoid tall portrait)".to_string(),
-                "Files: PNG, JPEG, or WebP · up to 25 MB".to_string(),
+                "Resolution: 1920Ã—1080 to 2560Ã—1440 (16:9 landscape)".to_string(),
+                "Minimum: 1600Ã—900 Â· centered Cover crop (avoid tall portrait)".to_string(),
+                "Files: PNG, JPEG, or WebP Â· up to 25 MB".to_string(),
                 "Tip: Calmer center areas keep chat text crisp".to_string(),
             ],
             *palette,
@@ -361,7 +360,7 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
                     .text_size(hermes_theme::ui_px(11.0))
                     .text_color(to_hsla(p.text_secondary))
                     .truncate()
-                    .child("Upload…"),
+                    .child("Uploadâ€¦"),
             ),
     );
 
@@ -805,7 +804,7 @@ fn render_settings(
                         .on_click(cx.listener(|this, _, _win, cx| {
                             this.step_chat_font_size(-1.0, cx);
                         }))
-                        .child("−"),
+                        .child("âˆ’"),
                 )
                 .child(
                     div()
@@ -1160,7 +1159,7 @@ fn render_settings(
                                         .on_click(cx.listener(|this, _, _win, cx| {
                                             this.step_ui_text_scale(-0.05, cx);
                                         }))
-                                        .child("−"),
+                                        .child("âˆ’"),
                                 )
                                 .child(
                                     div()
@@ -1636,10 +1635,10 @@ fn render_settings(
                         .text_size(hermes_theme::ui_px(11.0))
                         .text_color(to_hsla(p.text_tertiary))
                         .child(if latest_ver.is_empty() {
-                            format!("Version: {cur_ver} · Onboarding: {onb_label}")
+                            format!("Version: {cur_ver} Â· Onboarding: {onb_label}")
                         } else {
                             format!(
-                                "Version: {cur_ver} → {latest_ver} · Onboarding: {onb_label}"
+                                "Version: {cur_ver} â†’ {latest_ver} Â· Onboarding: {onb_label}"
                             )
                         }),
                 )
@@ -1934,11 +1933,11 @@ fn render_settings(
                                     "Signing in to {pid}{}{}",
                                     user_code
                                         .as_deref()
-                                        .map(|c| format!(" · Code: {c}"))
+                                        .map(|c| format!(" Â· Code: {c}"))
                                         .unwrap_or_default(),
                                     auth_url
                                         .as_deref()
-                                        .map(|_| " · Browser opened")
+                                        .map(|_| " Â· Browser opened")
                                         .unwrap_or("")
                                 )),
                         )
@@ -2040,7 +2039,7 @@ fn render_settings(
                             div()
                                 .text_size(hermes_theme::ui_px(TYPE_META))
                                 .child(format!(
-                                    "{label} · {}",
+                                    "{label} Â· {}",
                                     if connected { "Connected" } else { "Not connected" }
                                 )),
                         )
@@ -2364,7 +2363,7 @@ fn render_account_card(
                                     });
                                     cx.notify();
                                 }))
-                                .child("All providers →"),
+                                .child("All providers â†’"),
                         )
                         .child(
                             div()
@@ -2601,594 +2600,6 @@ fn render_account_card(
     card
 }
 
-fn render_connections(
-    view: &HermesAppView,
-    window: &mut Window,
-    cx: &mut Context<HermesAppView>,
-) -> gpui::Div {
-    let p = &view.state.palette;
-    let url_focused = view.conn_url_input.read(cx).focus_handle.is_focused(window);
-    let url_fh = view.conn_url_input.read(cx).focus_handle.clone();
-    let tok_focused = view.conn_token_input.read(cx).focus_handle.is_focused(window);
-    let tok_fh = view.conn_token_input.read(cx).focus_handle.clone();
-
-    let mut rows = div().flex().flex_col().gap(px(8.0));
-    for (idx, conn) in view.state.connection_registry.connections.iter().enumerate() {
-        let active = conn.id == view.state.connection_id;
-        let conn_clone = conn.clone();
-        let conn_id_del = conn.id.clone();
-        let is_local = conn.kind == ConnectionKind::Local;
-        rows = rows.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .p(px(12.0))
-                .rounded(px(8.0))
-                .bg(to_hsla(p.surface_machine))
-                .border_1()
-                .border_color(to_hsla(if active {
-                    p.stroke_brand
-                } else {
-                    p.stroke_hairline
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(hermes_theme::ui_px(TYPE_BODY))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(conn.label.clone()),
-                        )
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(hermes_theme::ui_px(11.0))
-                                .text_color(to_hsla(p.text_tertiary))
-                                .child(match conn.kind {
-                                    ConnectionKind::Local => {
-                                        "Local multiplexed gateway (Win32 named pipe)".to_string()
-                                    }
-                                    ConnectionKind::Ssh => conn.ssh_summary(),
-                                    ConnectionKind::RemoteUrl => conn
-                                        .ws_url
-                                        .clone()
-                                        .unwrap_or_else(|| "Remote gateway".to_string()),
-                                }),
-                        )
-                        .when(
-                            !is_local
-                                && view
-                                    .state
-                                    .conn_has_saved_token
-                                    .get(&conn.id)
-                                    .copied()
-                                    .unwrap_or(false),
-                            |d| {
-                                d.child(
-                                    div()
-                                        .text_size(hermes_theme::ui_px(10.0))
-                                        .text_color(to_hsla(p.text_brand))
-                                        .child("Token saved in OS keyring"),
-                                )
-                            },
-                        ),
-                )
-                .child({
-                    let can_native_signin = !is_local
-                        && conn.kind == ConnectionKind::RemoteUrl
-                        && conn.auth_mode.as_deref() == Some("oauth")
-                        && conn.cloud_machine_id.is_none();
-                    let conn_signin = conn.clone();
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .when(can_native_signin, |d| {
-                            d.child(
-                                div()
-                                    .id(SharedString::from(format!("conn-signin-{idx}")))
-                                    .cursor_pointer()
-                                    .px(px(10.0))
-                                    .py(px(4.0))
-                                    .rounded(px(5.0))
-                                    .bg(to_hsla(p.surface_keycap))
-                                    .border_1()
-                                    .border_color(to_hsla(p.stroke_hairline))
-                                    .text_size(hermes_theme::ui_px(TYPE_META))
-                                    .text_color(to_hsla(p.text_brand))
-                                    .on_click(cx.listener(move |this, _, _win, cx| {
-                                        this.sign_in_remote_gateway(conn_signin.clone(), cx);
-                                    }))
-                                    .child("Sign in"),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("conn-use-{idx}")))
-                                .cursor_pointer()
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded(px(5.0))
-                                .bg(to_hsla(if active {
-                                    p.surface_brand_selected
-                                } else {
-                                    p.surface_brand
-                                }))
-                                .text_size(hermes_theme::ui_px(TYPE_META))
-                                .text_color(to_hsla(if active {
-                                    p.text_brand
-                                } else {
-                                    p.text_on_brand
-                                }))
-                                .on_click(cx.listener(move |this, _, _win, cx| {
-                                    this.switch_connection(conn_clone.clone(), None, cx);
-                                }))
-                                .child(if active { "Active" } else { "Connect" }),
-                        )
-                        .when(!is_local, |d| {
-                            d.child(
-                                div()
-                                    .id(SharedString::from(format!("conn-del-{idx}")))
-                                    .cursor_pointer()
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(5.0))
-                                    .bg(to_hsla(p.danger_tint))
-                                    .text_size(hermes_theme::ui_px(TYPE_META))
-                                    .text_color(to_hsla(p.text_danger))
-                                    .on_click(cx.listener(move |this, _, _win, cx| {
-                                        hermes_host::delete_secret(
-                                            &hermes_host::credential_target(&conn_id_del),
-                                        );
-                                        this.state
-                                            .connection_registry
-                                            .connections
-                                            .retain(|c| c.id != conn_id_del);
-                                        let _ = this.state.connection_registry.save();
-                                        this.state.refresh_saved_token_flags();
-                                        cx.notify();
-                                    }))
-                                    .child("Remove"),
-                            )
-                        })
-                }),
-        );
-    }
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(page_header(
-            "CONNECTIONS",
-            "Switch between this PC and remote Hermes gateways (soft re-home).",
-            p,
-        ))
-        .child(rows)
-        .children(view.state.conn_status_msg.as_ref().map(|m| {
-            div()
-                .text_size(hermes_theme::ui_px(TYPE_META))
-                .text_color(to_hsla(p.text_brand))
-                .child(m.clone())
-        }))
-        .child({
-            let ssh_field = |id: &'static str,
-                             input: &gpui::Entity<crate::primitives::TextInput>,
-                             cx: &mut Context<HermesAppView>| {
-                let fh = input.read(cx).focus_handle.clone();
-                let focused = fh.is_focused(window);
-                let inp_k = input.clone();
-                let inp_c = input.clone();
-                div()
-                    .id(id)
-                    .cursor_text()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(5.0))
-                    .bg(to_hsla(p.surface_keycap))
-                    .border_1()
-                    .border_color(to_hsla(if focused {
-                        p.stroke_brand
-                    } else {
-                        p.stroke_field
-                    }))
-                    .track_focus(&fh)
-                    .on_click(cx.listener(move |_this, _, win, cx| {
-                        let h = inp_c.read(cx).focus_handle.clone();
-                        win.focus(&h, cx);
-                    }))
-                    .on_key_down(cx.listener(move |_this, ev, win, cx| {
-                        inp_k.update(cx, |i, cx| i.handle_key_down(ev, win, cx));
-                    }))
-                    .child(crate::primitives::TextInput::interactive_box(
-                        input, p, focused, cx,
-                    ))
-            };
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .p(px(14.0))
-                .rounded(px(8.0))
-                .bg(to_hsla(p.surface_machine))
-                .child(
-                    div()
-                        .text_size(hermes_theme::ui_px(TYPE_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Add SSH host (recommended for remote / Arch Linux)"),
-                )
-                .child(
-                    div()
-                        .text_size(hermes_theme::ui_px(TYPE_META))
-                        .text_color(to_hsla(p.text_tertiary))
-                        .child("Attaches to the remote host's running Hermes gateway via `hermes gateway tickets --serve` over SSH."),
-                )
-                .child(ssh_field("conn-ssh-label", &view.ssh_label_input, cx))
-                .child(ssh_field("conn-ssh-host", &view.ssh_host_input, cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(div().flex_1().child(ssh_field(
-                            "conn-ssh-user",
-                            &view.ssh_user_input,
-                            cx,
-                        )))
-                        .child(div().w(px(140.0)).child(ssh_field(
-                            "conn-ssh-port",
-                            &view.ssh_port_input,
-                            cx,
-                        ))),
-                )
-                .child(ssh_field("conn-ssh-key", &view.ssh_key_input, cx))
-                .child(
-                    div()
-                        .id("conn-ssh-add-btn")
-                        .cursor_pointer()
-                        .self_start()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(6.0))
-                        .bg(to_hsla(p.surface_brand))
-                        .text_size(hermes_theme::ui_px(TYPE_META))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(to_hsla(p.text_on_brand))
-                        .on_click(cx.listener(|this, _, _win, cx| {
-                            let host = this.ssh_host_input.read(cx).text.trim().to_string();
-                            if host.is_empty()
-                                || host.starts_with('-')
-                                || host.chars().any(char::is_whitespace)
-                            {
-                                this.state.conn_status_msg =
-                                    Some("Enter a valid SSH host or IP address.".to_string());
-                                cx.notify();
-                                return;
-                            }
-                            let port_raw = this.ssh_port_input.read(cx).text.trim().to_string();
-                            let ssh_port = if port_raw.is_empty() {
-                                None
-                            } else {
-                                match port_raw.parse::<u16>() {
-                                    Ok(p) if p > 0 => Some(p),
-                                    _ => {
-                                        this.state.conn_status_msg =
-                                            Some("SSH port must be a number from 1 to 65535.".to_string());
-                                        cx.notify();
-                                        return;
-                                    }
-                                }
-                            };
-                            let label_raw = this.ssh_label_input.read(cx).text.trim().to_string();
-                            let label = if label_raw.is_empty() {
-                                host.clone()
-                            } else {
-                                label_raw
-                            };
-                            let ssh_user = Some(this.ssh_user_input.read(cx).text.trim().to_string())
-                                .filter(|s| !s.is_empty());
-                            let ssh_key_path =
-                                Some(this.ssh_key_input.read(cx).text.trim().to_string())
-                                    .filter(|s| !s.is_empty());
-                            let conn = SavedConnection {
-                                id: format!("ssh-{}", uuid::Uuid::new_v4().simple()),
-                                label,
-                                kind: ConnectionKind::Ssh,
-                                ws_url: None,
-                                api_origin: None,
-                                profile: None,
-                                ssh_host: Some(host),
-                                ssh_user,
-                                ssh_port,
-                                ssh_key_path,
-                                ssh_remote_port: None,
-                                ..SavedConnection::local_default()
-                            };
-                            this.state.connection_registry.connections.push(conn.clone());
-                            let _ = this.state.connection_registry.save();
-                            this.ssh_label_input.update(cx, |i, cx| i.clear(cx));
-                            this.ssh_host_input.update(cx, |i, cx| i.clear(cx));
-                            this.ssh_user_input.update(cx, |i, cx| i.clear(cx));
-                            this.ssh_port_input.update(cx, |i, cx| i.clear(cx));
-                            this.ssh_key_input.update(cx, |i, cx| i.clear(cx));
-                            this.switch_connection(conn, None, cx);
-                        }))
-                        .child("Save & Connect"),
-                )
-        })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .p(px(14.0))
-                .rounded(px(8.0))
-                .bg(to_hsla(p.surface_machine))
-                .child(
-                    div()
-                        .text_size(hermes_theme::ui_px(TYPE_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Add remote URL"),
-                )
-                .child(
-                    div()
-                        .id("conn-url-box")
-                        .cursor_text()
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(5.0))
-                        .bg(to_hsla(p.surface_keycap))
-                        .border_1()
-                        .border_color(to_hsla(if url_focused {
-                            p.stroke_brand
-                        } else {
-                            p.stroke_field
-                        }))
-                        .track_focus(&url_fh)
-                        .on_click(cx.listener(|this, _, win, cx| {
-                            let h = this.conn_url_input.read(cx).focus_handle.clone();
-                            win.focus(&h, cx);
-                        }))
-                        .on_key_down(cx.listener(|this, ev, win, cx| {
-                            this.conn_url_input
-                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
-                        }))
-                        .child(crate::primitives::TextInput::interactive_box(&view.conn_url_input, p, url_focused, cx)),
-                )
-                .child(
-                    div()
-                        .id("conn-tok-box")
-                        .cursor_text()
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(5.0))
-                        .bg(to_hsla(p.surface_keycap))
-                        .border_1()
-                        .border_color(to_hsla(if tok_focused {
-                            p.stroke_brand
-                        } else {
-                            p.stroke_field
-                        }))
-                        .track_focus(&tok_fh)
-                        .on_click(cx.listener(|this, _, win, cx| {
-                            let h = this.conn_token_input.read(cx).focus_handle.clone();
-                            win.focus(&h, cx);
-                        }))
-                        .on_key_down(cx.listener(|this, ev, win, cx| {
-                            this.conn_token_input
-                                .update(cx, |i, cx| i.handle_key_down(ev, win, cx));
-                        }))
-                        .child(crate::primitives::TextInput::interactive_box(&view.conn_token_input, p, tok_focused, cx)),
-                )
-                .child(
-                    div()
-                        .id("conn-add-btn")
-                        .cursor_pointer()
-                        .px(px(12.0))
-                        .py(px(7.0))
-                        .rounded(px(6.0))
-                        .bg(to_hsla(p.surface_brand))
-                        .text_size(hermes_theme::ui_px(TYPE_META))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(to_hsla(p.text_on_brand))
-                        .on_click(cx.listener(|this, _, _win, cx| {
-                            let url = this.conn_url_input.read(cx).text.trim().to_string();
-                            let tok = this.conn_token_input.read(cx).text.trim().to_string();
-                            if url.starts_with("ws://") || url.starts_with("wss://") {
-                                let conn = SavedConnection {
-                                    id: format!("remote-{}", uuid::Uuid::new_v4().simple()),
-                                    label: url.clone(),
-                                    kind: ConnectionKind::RemoteUrl,
-                                    ws_url: Some(url),
-                                    api_origin: None,
-                                    profile: None,
-                                    ssh_host: None,
-                                    ssh_user: None,
-                                    ssh_port: None,
-                                    ssh_key_path: None,
-                                    ssh_remote_port: None,
-                                    ..SavedConnection::local_default()
-                                };
-                                this.state.connection_registry.connections.push(conn.clone());
-                                let _ = this.state.connection_registry.save();
-                                if !tok.is_empty() {
-                                    let _ = hermes_host::store_secret(
-                                        &hermes_host::credential_target(&conn.id),
-                                        &tok,
-                                    );
-                                }
-                                this.state.refresh_saved_token_flags();
-                                this.conn_url_input.update(cx, |i, cx| i.clear(cx));
-                                this.conn_token_input.update(cx, |i, cx| i.clear(cx));
-                                this.switch_connection(
-                                    conn,
-                                    if tok.is_empty() { None } else { Some(tok) },
-                                    cx,
-                                );
-                            } else {
-                                this.state.conn_status_msg =
-                                    Some("URL must start with ws:// or wss://".to_string());
-                                cx.notify();
-                            }
-                        }))
-                        .child("Save & Connect"),
-                ),
-        )
-        .child({
-            let prof_wa = view.state.active_profile.clone();
-            let prof_tog = prof_wa.clone();
-            let prof_rot = prof_wa.clone();
-            let wa = view.state.webapp_access.as_ref();
-            let enabled = wa
-                .and_then(|v| v.get("enabled"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let url = wa
-                .and_then(|v| v.get("url").or_else(|| v.get("public_url")))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let url_copy = url.clone();
-            let url_open = url.clone();
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .p(px(14.0))
-                .rounded(px(8.0))
-                .bg(to_hsla(p.surface_machine))
-                .border_1()
-                .border_color(to_hsla(p.stroke_hairline))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(hermes_theme::ui_px(TYPE_BODY))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Web Access & Hermes Cloud"),
-                        )
-                        .child(
-                            div()
-                                .text_size(hermes_theme::ui_px(11.0))
-                                .text_color(to_hsla(if enabled {
-                                    p.status_online
-                                } else {
-                                    p.text_tertiary
-                                }))
-                                .child(if enabled { "Enabled" } else { "Disabled" }),
-                        ),
-                )
-                .when(!url.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(FONT_MONO)
-                                    .text_size(hermes_theme::ui_px(11.0))
-                                    .text_color(to_hsla(p.text_secondary))
-                                    .child(url),
-                            )
-                            .child(
-                                div()
-                                    .id("wa-copy-url")
-                                    .cursor_pointer()
-                                    .text_size(hermes_theme::ui_px(10.0))
-                                    .text_color(to_hsla(p.text_brand))
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            url_copy.clone(),
-                                        ));
-                                    })
-                                    .child("Copy"),
-                            )
-                            .child(
-                                div()
-                                    .id("wa-open-url")
-                                    .cursor_pointer()
-                                    .text_size(hermes_theme::ui_px(10.0))
-                                    .text_color(to_hsla(p.text_brand))
-                                    .on_click(move |_, _, _| {
-                                        let _ = hermes_host::open_external_url(&url_open);
-                                    })
-                                    .child("Open"),
-                            ),
-                    )
-                })
-                .when_some(view.state.webapp_notice.clone(), |d, note| {
-                    d.child(
-                        div()
-                            .text_size(hermes_theme::ui_px(TYPE_META))
-                            .text_color(to_hsla(p.text_brand))
-                            .child(note),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .id("wa-toggle")
-                                .cursor_pointer()
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded(px(5.0))
-                                .bg(to_hsla(if enabled {
-                                    p.danger_tint
-                                } else {
-                                    p.surface_brand
-                                }))
-                                .text_size(hermes_theme::ui_px(TYPE_META))
-                                .text_color(to_hsla(if enabled {
-                                    p.text_danger
-                                } else {
-                                    p.text_on_brand
-                                }))
-                                .on_click(cx.listener(move |this, _, _win, _cx| {
-                                    let _ = this.cmd_tx.send(AppCommand::SetWebappAccessEnabled {
-                                        profile: prof_tog.clone(),
-                                        enabled: !enabled,
-                                    });
-                                }))
-                                .child(if enabled { "Disable" } else { "Enable" }),
-                        )
-                        .child(
-                            div()
-                                .id("wa-rotate")
-                                .cursor_pointer()
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded(px(5.0))
-                                .bg(to_hsla(p.surface_keycap))
-                                .text_size(hermes_theme::ui_px(TYPE_META))
-                                .text_color(to_hsla(p.text_secondary))
-                                .on_click(cx.listener(move |this, _, _win, _cx| {
-                                    let _ = this.cmd_tx.send(AppCommand::RotateWebappToken {
-                                        profile: prof_rot.clone(),
-                                    });
-                                }))
-                                .child("Rotate token"),
-                        ),
-                )
-        })
-}
 
 fn render_routines(
     view: &HermesAppView,
@@ -3278,7 +2689,7 @@ fn render_routines(
                                     .font_family(FONT_MONO)
                                     .text_size(hermes_theme::ui_px(11.0))
                                     .text_color(to_hsla(p.text_tertiary))
-                                    .child(format!("{sched} · {status}")),
+                                    .child(format!("{sched} Â· {status}")),
                             ),
                     )
                     .when(!id.is_empty(), |d| {
@@ -3999,7 +3410,7 @@ fn render_skills(
                 .text_size(hermes_theme::ui_px(TYPE_META))
                 .text_color(to_hsla(p.text_tertiary))
                 .child(if view.state.skills_data.is_none() {
-                    "Loading skills… click Refresh if nothing appears.".to_string()
+                    "Loading skillsâ€¦ click Refresh if nothing appears.".to_string()
                 } else if total == 0 {
                     "No skills installed on this profile.".to_string()
                 } else {
@@ -4964,7 +4375,7 @@ fn render_messaging(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                         .child(
                             div()
                                 .text_size(hermes_theme::ui_px(TYPE_META))
-                                .child(format!("{plat} Â· {user}")),
+                                .child(format!("{plat} Ã‚Â· {user}")),
                         )
                         .child(
                             div()
@@ -5010,7 +4421,7 @@ fn render_messaging(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                             div()
                                 .text_size(hermes_theme::ui_px(TYPE_META))
                                 .text_color(to_hsla(p.text_secondary))
-                                .child(format!("{plat} Â· {label}")),
+                                .child(format!("{plat} Ã‚Â· {label}")),
                         )
                         .child(
                             div()
@@ -5114,7 +4525,7 @@ fn render_messaging(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
         }
     }
 
-    // Credential Vault card (metadata only â€” no raw JSON, no secrets)
+    // Credential Vault card (metadata only Ã¢â‚¬â€ no raw JSON, no secrets)
     if let Some(vault) = view.state.vault_data.as_ref() {
         let items = vault
             .get("items")
@@ -5182,7 +4593,7 @@ fn render_messaging(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gp
                 if !origin.is_empty() {
                     meta_parts.push(origin);
                 }
-                let subtitle = meta_parts.join(" Â· ");
+                let subtitle = meta_parts.join(" Ã‚Â· ");
 
                 card = card.child(
                     div()

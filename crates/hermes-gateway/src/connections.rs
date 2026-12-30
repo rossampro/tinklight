@@ -245,12 +245,17 @@ impl ConnectionRegistry {
             .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
             .filter(|r| !r.connections.is_empty())
             .unwrap_or_default();
+        reg.reload_shared();
+        reg
+    }
 
-        // Read-only merge from Electron's shared gateway-connections.json (never written here).
+    /// Re-read Electron's shared `<hermes_root>/gateway-connections.json` (read-only)
+    /// and merge any updated remote/cloud/SSH definitions without dropping local entries.
+    pub fn reload_shared(&mut self) {
         let shared_path = hermes_host::hermes_root().join("gateway-connections.json");
         if let Ok(raw) = fs::read_to_string(shared_path) {
             for entry in parse_shared_gateway_connections(&raw) {
-                if let Some(existing) = reg.connections.iter_mut().find(|c| c.id == entry.id) {
+                if let Some(existing) = self.connections.iter_mut().find(|c| c.id == entry.id) {
                     existing.shared_id = entry.shared_id;
                     existing.auth_mode = entry.auth_mode;
                     existing.cloud_account_id = entry.cloud_account_id;
@@ -261,13 +266,12 @@ impl ConnectionRegistry {
                     continue;
                 }
                 let exists_by_url = entry.ws_url.is_some()
-                    && reg.connections.iter().any(|c| c.ws_url == entry.ws_url);
+                    && self.connections.iter().any(|c| c.ws_url == entry.ws_url);
                 if !exists_by_url {
-                    reg.connections.push(entry);
+                    self.connections.push(entry);
                 }
             }
         }
-        reg
     }
 
     pub fn save_to_path(&self, path: &std::path::Path) -> std::io::Result<()> {

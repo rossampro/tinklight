@@ -43,6 +43,21 @@ pub enum AppCommand {
     SignInRemoteGateway {
         connection: SavedConnection,
     },
+    SignOutRemoteGateway {
+        connection: SavedConnection,
+    },
+    TestConnection {
+        connection: SavedConnection,
+        token: Option<String>,
+    },
+    FetchCloudMachines,
+    RefreshCloudMachines {
+        account_id: String,
+    },
+    StartCloudMachine {
+        account_id: String,
+        machine_id: String,
+    },
     CreateSession {
         profile: String,
         initial_prompt: Option<String>,
@@ -1233,6 +1248,20 @@ pub enum GatewayUiUpdate {
         connection_id: String,
         ok: bool,
         message: String,
+    },
+    RemoteSignOutResult {
+        connection_id: String,
+        ok: bool,
+        message: String,
+    },
+    ConnectionTestResult {
+        connection_id: String,
+        ok: bool,
+        message: String,
+    },
+    CloudMachinesLoaded {
+        data: Option<Value>,
+        error: Option<String>,
     },
     McpOAuthNotice(String),
     SessionSearchResults(Vec<SessionListRow>),

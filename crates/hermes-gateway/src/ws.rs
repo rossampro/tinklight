@@ -174,6 +174,18 @@ impl GatewayWsClient {
         ticket: Option<&Ticket>,
         bearer_token: Option<&str>,
     ) -> Result<(), GatewayWsError> {
+        self.connect_once_with_headers(ws_url, ticket, bearer_token, None)
+            .await
+    }
+
+    /// Dial a WebSocket URL once with optional extra HTTP headers (e.g. Cloudflare Access proxy headers).
+    pub async fn connect_once_with_headers(
+        &self,
+        ws_url: &str,
+        ticket: Option<&Ticket>,
+        bearer_token: Option<&str>,
+        extra_headers: Option<&HashMap<String, String>>,
+    ) -> Result<(), GatewayWsError> {
         let mut parsed = Url::parse(ws_url).map_err(|e| GatewayWsError::InvalidUrl(e.to_string()))?;
         if !matches!(parsed.scheme(), "ws" | "wss") {
             return Err(GatewayWsError::InvalidUrl(format!(
@@ -205,6 +217,17 @@ impl GatewayWsClient {
         req.headers_mut().remove("Origin");
         req.headers_mut().remove("origin");
 
+        if let Some(extras) = extra_headers {
+            for (k, v) in extras {
+                if let (Ok(name), Ok(val)) = (
+                    tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes()),
+                    HeaderValue::from_str(v),
+                ) {
+                    req.headers_mut().insert(name, val);
+                }
+            }
+        }
+
         if let Some(t) = ticket {
             let proto = format!(
                 "{CANONICAL_GATEWAY_PROTOCOL}, {CANONICAL_TICKET_SUBPROTOCOL_PREFIX}{}",
@@ -217,6 +240,11 @@ impl GatewayWsClient {
             let val = HeaderValue::from_str(&format!("Bearer {tok}"))
                 .map_err(|e| GatewayWsError::InvalidUrl(format!("bad bearer header: {e}")))?;
             req.headers_mut().insert("Authorization", val);
+            let sess_val = HeaderValue::from_str(tok)
+                .map_err(|e| GatewayWsError::InvalidUrl(format!("bad session token header: {e}")))?;
+            req.headers_mut().insert("X-Hermes-Session-Token", sess_val);
+            let proto_val = HeaderValue::from_static(CANONICAL_GATEWAY_PROTOCOL);
+            req.headers_mut().insert("Sec-WebSocket-Protocol", proto_val);
         }
 
         let _ = self.inner.state_tx.send(ConnectionState::Connecting);

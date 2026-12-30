@@ -54,7 +54,12 @@ pub(crate) async fn connect_canonical(
     {
         let (dial_url, dial_bearer) = resolve_remote_ws_url(conn, bearer_token, tickets).await?;
         client
-            .connect_once(&dial_url, None, dial_bearer.as_deref())
+            .connect_once_with_headers(
+                &dial_url,
+                None,
+                dial_bearer.as_deref(),
+                Some(&conn.extra_headers),
+            )
             .await
             .map_err(|e| e.to_string())?;
         let api_origin = remote_api_origin(conn)?;
@@ -540,6 +545,122 @@ pub(crate) async fn run_gateway_supervisor(
                                 ok: false,
                                 message,
                             });
+                        }
+                    }
+                });
+            }
+            AppCommand::SignOutRemoteGateway { connection } => {
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    match hermes_gateway::sign_out_remote_gateway(&connection) {
+                        Ok(()) => {
+                            let _ = tx.send(GatewayUiUpdate::RemoteSignOutResult {
+                                connection_id: connection.id,
+                                ok: true,
+                                message: format!("Signed out of {}", connection.label),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::RemoteSignOutResult {
+                                connection_id: connection.id,
+                                ok: false,
+                                message: format!("Could not sign out: {e}"),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::TestConnection { connection, token } => {
+                let tx = ui_tx.clone();
+                let tk = tickets.clone();
+                tokio::spawn(async move {
+                    let cid = connection.id.clone();
+                    match hermes_gateway::test_connection(&connection, token.as_deref(), &tk).await {
+                        Ok(message) => {
+                            let _ = tx.send(GatewayUiUpdate::ConnectionTestResult {
+                                connection_id: cid,
+                                ok: true,
+                                message,
+                            });
+                        }
+                        Err(message) => {
+                            let _ = tx.send(GatewayUiUpdate::ConnectionTestResult {
+                                connection_id: cid,
+                                ok: false,
+                                message,
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::FetchCloudMachines => {
+                let tx = ui_tx.clone();
+                let tk = tickets.clone();
+                tokio::spawn(async move {
+                    match hermes_gateway::fetch_cloud_machines(&tk, None).await {
+                        Ok(data) => {
+                            let _ = tx.send(GatewayUiUpdate::CloudMachinesLoaded {
+                                data: Some(data),
+                                error: None,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(GatewayUiUpdate::CloudMachinesLoaded {
+                                data: None,
+                                error: Some(err),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::RefreshCloudMachines { account_id } => {
+                let tx = ui_tx.clone();
+                let tk = tickets.clone();
+                tokio::spawn(async move {
+                    match hermes_gateway::fetch_cloud_machines(&tk, Some(&account_id)).await {
+                        Ok(data) => {
+                            let _ = tx.send(GatewayUiUpdate::CloudMachinesLoaded {
+                                data: Some(data),
+                                error: None,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(GatewayUiUpdate::CloudMachinesLoaded {
+                                data: None,
+                                error: Some(err),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::StartCloudMachine {
+                account_id,
+                machine_id,
+            } => {
+                let tx = ui_tx.clone();
+                let tk = tickets.clone();
+                tokio::spawn(async move {
+                    let res =
+                        hermes_gateway::start_cloud_machine(&tk, &account_id, &machine_id).await;
+                    if let Err(err) = res {
+                        let _ = tx.send(GatewayUiUpdate::CloudMachinesLoaded {
+                            data: None,
+                            error: Some(err),
+                        });
+                    } else {
+                        match hermes_gateway::fetch_cloud_machines(&tk, Some(&account_id)).await {
+                            Ok(data) => {
+                                let _ = tx.send(GatewayUiUpdate::CloudMachinesLoaded {
+                                    data: Some(data),
+                                    error: None,
+                                });
+                            }
+                            Err(err) => {
+                                let _ = tx.send(GatewayUiUpdate::CloudMachinesLoaded {
+                                    data: None,
+                                    error: Some(err),
+                                });
+                            }
                         }
                     }
                 });

@@ -14,9 +14,11 @@ pub use ensure::{
 };
 pub use http::{GatewayHttpClient, GatewayHttpError, encode_uri_component};
 pub use remote_auth::{
-    build_native_authorize_url, build_ws_url_with_query_param, generate_pkce_pair,
-    remote_api_origin, resolve_remote_http_headers, resolve_remote_ws_url, sign_in_remote_gateway,
-    token_needs_refresh,
+    RemoteAuthStatus, build_native_authorize_url, build_ws_url_with_query_param,
+    fetch_cloud_machines, generate_pkce_pair, inspect_connection_auth_status,
+    inspect_connection_auth_status_at, remote_api_origin, resolve_remote_http_headers,
+    resolve_remote_ws_url, sign_in_remote_gateway, sign_out_remote_gateway,
+    sign_out_remote_gateway_at, start_cloud_machine, test_connection, token_needs_refresh,
 };
 pub use ssh_tunnel::{
     SshGatewaySession, SshTicketClient, SshTunnelGuard, build_ssh_args, build_ssh_exec_args,

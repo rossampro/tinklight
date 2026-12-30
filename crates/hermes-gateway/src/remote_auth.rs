@@ -462,16 +462,11 @@ async fn obtain_bearer_token(
             .await;
     }
 
-    let raw_id = shared_connection_id(conn).ok_or_else(|| {
-        format!(
-            "Not signed in to {}; sign in via Hermes first",
-            conn.label
-        )
-    })?;
+    let raw_id = shared_connection_id(conn).unwrap_or(conn.id.as_str());
     let tokens_path = hermes_host::hermes_root().join(TOKENS_FILENAME);
     let stored = read_stored_token_from_path(&tokens_path, raw_id, base_url).ok_or_else(|| {
         format!(
-            "Not signed in to {}; sign in via Hermes first",
+            "Not signed in to {}; click Sign in first",
             conn.label
         )
     })?;
@@ -839,6 +834,284 @@ pub async fn sign_in_remote_gateway(conn: &SavedConnection) -> Result<String, St
     Ok(format!("Signed in to {}", conn.label))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteAuthStatus {
+    Local,
+    Ssh,
+    CloudManaged,
+    OAuthSignedIn { provider: String, expires_at: i64 },
+    OAuthRefreshable { provider: String },
+    OAuthNeedsSignIn,
+    TokenSaved,
+    NoToken,
+}
+
+impl RemoteAuthStatus {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Local => "Local pipe".to_string(),
+            Self::Ssh => "SSH key / agent".to_string(),
+            Self::CloudManaged => "Cloud · Nous".to_string(),
+            Self::OAuthSignedIn { provider, .. } if !provider.is_empty() => {
+                format!("OAuth · {provider}")
+            }
+            Self::OAuthSignedIn { .. } => "OAuth · Signed in".to_string(),
+            Self::OAuthRefreshable { provider } if !provider.is_empty() => {
+                format!("OAuth · Refresh ({provider})")
+            }
+            Self::OAuthRefreshable { .. } => "OAuth · Auto-refresh".to_string(),
+            Self::OAuthNeedsSignIn => "Sign-in required".to_string(),
+            Self::TokenSaved => "Token saved".to_string(),
+            Self::NoToken => "No token".to_string(),
+        }
+    }
+}
+
+pub fn inspect_connection_auth_status(
+    conn: &SavedConnection,
+    has_keyring_token: bool,
+) -> RemoteAuthStatus {
+    let tokens_path = hermes_host::hermes_root().join(TOKENS_FILENAME);
+    inspect_connection_auth_status_at(conn, has_keyring_token, &tokens_path)
+}
+
+pub fn inspect_connection_auth_status_at(
+    conn: &SavedConnection,
+    has_keyring_token: bool,
+    tokens_path: &Path,
+) -> RemoteAuthStatus {
+    match conn.kind {
+        crate::connections::ConnectionKind::Local => return RemoteAuthStatus::Local,
+        crate::connections::ConnectionKind::Ssh => return RemoteAuthStatus::Ssh,
+        crate::connections::ConnectionKind::RemoteUrl => {}
+    }
+    if conn.cloud_account_id.is_some() && conn.cloud_machine_id.is_some() {
+        return RemoteAuthStatus::CloudManaged;
+    }
+    if conn.auth_mode.as_deref() == Some("oauth") {
+        let Ok(base_url) = resolve_base_url(conn) else {
+            return RemoteAuthStatus::OAuthNeedsSignIn;
+        };
+        let raw_id = shared_connection_id(conn).unwrap_or(conn.id.as_str());
+        let Some(stored) = read_stored_token_from_path(tokens_path, raw_id, &base_url) else {
+            return RemoteAuthStatus::OAuthNeedsSignIn;
+        };
+        if !token_needs_refresh(stored.expires_at, now_unix_secs()) {
+            return RemoteAuthStatus::OAuthSignedIn {
+                provider: stored.provider,
+                expires_at: stored.expires_at,
+            };
+        }
+        if !stored.refresh_token.trim().is_empty() {
+            return RemoteAuthStatus::OAuthRefreshable {
+                provider: stored.provider,
+            };
+        }
+        return RemoteAuthStatus::OAuthNeedsSignIn;
+    }
+    if has_keyring_token {
+        RemoteAuthStatus::TokenSaved
+    } else {
+        RemoteAuthStatus::NoToken
+    }
+}
+
+fn remove_stored_token_from_path(path: &Path, raw_id: &str) -> Result<(), String> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let Ok(mut doc) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(());
+    };
+    let Some(obj) = doc.as_object_mut() else {
+        return Ok(());
+    };
+    let removed = obj
+        .get_mut("tokens")
+        .and_then(Value::as_object_mut)
+        .and_then(|m| m.remove(raw_id))
+        .is_some();
+    if !removed {
+        return Ok(());
+    }
+    let rev = obj
+        .get("revision")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    obj.insert("revision".to_string(), json!(rev));
+    let encoded = serde_json::to_string_pretty(&doc)
+        .map_err(|e| format!("failed to serialize token store: {e}"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "token store path missing parent directory".to_string())?;
+    let tmp_path = parent.join(format!(
+        ".{TOKENS_FILENAME}.tmp.{}.{}",
+        std::process::id(),
+        now_unix_secs()
+    ));
+    {
+        let mut file = fs::File::create(&tmp_path)
+            .map_err(|e| format!("failed to create temp token file: {e}"))?;
+        file.write_all(encoded.as_bytes())
+            .map_err(|e| format!("failed to write temp token file: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("failed to sync temp token file: {e}"))?;
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to replace token store: {e}"));
+    }
+    Ok(())
+}
+
+pub fn sign_out_remote_gateway(conn: &SavedConnection) -> Result<(), String> {
+    let tokens_path = hermes_host::hermes_root().join(TOKENS_FILENAME);
+    sign_out_remote_gateway_at(conn, &tokens_path)?;
+    hermes_host::delete_secret(&hermes_host::credential_target(&conn.id));
+    Ok(())
+}
+
+pub fn sign_out_remote_gateway_at(
+    conn: &SavedConnection,
+    tokens_path: &Path,
+) -> Result<(), String> {
+    let raw_id = shared_connection_id(conn).unwrap_or(conn.id.as_str());
+    remove_stored_token_from_path(tokens_path, raw_id)
+}
+
+/// Probe reachability & authentication for a local, SSH, cloud, or remote URL connection.
+pub async fn test_connection(
+    conn: &SavedConnection,
+    manual_bearer: Option<&str>,
+    tickets: &Arc<TicketBridge>,
+) -> Result<String, String> {
+    match conn.kind {
+        crate::connections::ConnectionKind::Local => {
+            let hermes_bin = find_hermes_binary().map_err(|e| e.to_string())?;
+            let home = hermes_host::hermes_home(Some("default"));
+            let (ep, _) = ensure_local_gateway(&hermes_bin, &home, Some("default"))
+                .await
+                .map_err(|e| format!("Local gateway unavailable: {e}"))?;
+            let http = GatewayHttpClient::new(tickets.clone());
+            http.get_json(&ep, None, "/api/health")
+                .await
+                .map_err(|e| format!("Health check failed: {e}"))?;
+            Ok("Reachable & authenticated".to_string())
+        }
+        crate::connections::ConnectionKind::Ssh => {
+            let _sess = crate::ssh_tunnel::SshGatewaySession::connect(conn).await?;
+            Ok("SSH gateway reachable".to_string())
+        }
+        crate::connections::ConnectionKind::RemoteUrl => {
+            let (base_url, headers, _bearer) =
+                match resolve_remote_http_headers(conn, manual_bearer, tickets, None).await {
+                    Ok(res) => res,
+                    Err(auth_err) => {
+                        if let Ok(origin) = resolve_base_url(conn)
+                            && let Ok(client) = build_http_client()
+                            && let Ok(resp) = client
+                                .get(format!("{origin}/api/auth/providers"))
+                                .headers(build_extra_headers(conn))
+                                .send()
+                                .await
+                            && resp.status().is_success()
+                        {
+                            let hint = resp
+                                .json::<Value>()
+                                .await
+                                .ok()
+                                .and_then(|v| {
+                                    v.get("providers")
+                                        .and_then(Value::as_array)
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .filter_map(|p| {
+                                                    p.get("displayName")
+                                                        .or_else(|| p.get("name"))
+                                                        .and_then(Value::as_str)
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join(" / ")
+                                        })
+                                })
+                                .filter(|s| !s.is_empty());
+                            if let Some(p) = hint {
+                                return Err(format!("Reachable — sign-in required ({p})"));
+                            }
+                            return Err("Reachable — sign-in required".to_string());
+                        }
+                        return Err(auth_err);
+                    }
+                };
+            let client = build_http_client()?;
+            let resp = client
+                .get(format!("{base_url}/api/health"))
+                .headers(headers)
+                .send()
+                .await
+                .map_err(|e| format!("Could not reach {base_url}: {e}"))?;
+            let status = resp.status();
+            if status.is_success() {
+                Ok("Reachable & authenticated".to_string())
+            } else if status.as_u16() == 401 {
+                Err("Authentication refused (HTTP 401)".to_string())
+            } else {
+                Err(format!("Gateway returned HTTP {}", status.as_u16()))
+            }
+        }
+    }
+}
+
+/// Fetch Hermes Cloud accounts and machines from the local gateway (`/api/cloud/machines`).
+pub async fn fetch_cloud_machines(
+    tickets: &Arc<TicketBridge>,
+    refresh_account: Option<&str>,
+) -> Result<Value, String> {
+    let hermes_bin = find_hermes_binary().map_err(|e| e.to_string())?;
+    let home = hermes_host::hermes_home(Some("default"));
+    let (ep, _) = ensure_local_gateway(&hermes_bin, &home, Some("default"))
+        .await
+        .map_err(|e| format!("Local gateway required for Hermes Cloud: {e}"))?;
+    let http = GatewayHttpClient::new(tickets.clone());
+    if let Some(acct) = refresh_account.map(str::trim).filter(|s| !s.is_empty()) {
+        http.post_json(
+            &ep,
+            None,
+            "/api/cloud/machines/refresh",
+            json!({ "accountId": acct }),
+        )
+        .await
+        .map_err(|e| format!("Could not refresh Cloud machines: {e}"))
+    } else {
+        http.get_json(&ep, None, "/api/cloud/machines")
+            .await
+            .map_err(|e| format!("Could not load Cloud machines: {e}"))
+    }
+}
+
+/// Request the local gateway to wake/start a Hermes Cloud machine.
+pub async fn start_cloud_machine(
+    tickets: &Arc<TicketBridge>,
+    account_id: &str,
+    machine_id: &str,
+) -> Result<Value, String> {
+    let hermes_bin = find_hermes_binary().map_err(|e| e.to_string())?;
+    let home = hermes_host::hermes_home(Some("default"));
+    let (ep, _) = ensure_local_gateway(&hermes_bin, &home, Some("default"))
+        .await
+        .map_err(|e| format!("Local gateway required for Hermes Cloud: {e}"))?;
+    let http = GatewayHttpClient::new(tickets.clone());
+    let path = format!(
+        "/api/cloud/agents/{}/start?account={}",
+        encode_uri_component(machine_id),
+        encode_uri_component(account_id)
+    );
+    http.post_json(&ep, None, &path, json!({}))
+        .await
+        .map_err(|e| format!("Could not start Cloud machine: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -960,5 +1233,151 @@ mod tests {
         assert_eq!(state.as_deref(), Some("st_1"));
         assert!(err.is_none());
         assert!(desc.is_none());
+    }
+
+    #[test]
+    fn non_shared_oauth_connection_resolves_and_signs_out_token_by_id() {
+        let dir = std::env::temp_dir().join(format!(
+            "tinklight-oauth-id-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(TOKENS_FILENAME);
+        let conn = SavedConnection {
+            id: "remote-custom-1".to_string(),
+            label: "Homelab".to_string(),
+            kind: crate::connections::ConnectionKind::RemoteUrl,
+            ws_url: Some("wss://homelab.example/api/ws".to_string()),
+            api_origin: Some("https://homelab.example".to_string()),
+            auth_mode: Some("oauth".to_string()),
+            ..SavedConnection::local_default()
+        };
+        let other = SavedConnection {
+            id: "remote-other".to_string(),
+            label: "Other".to_string(),
+            kind: crate::connections::ConnectionKind::RemoteUrl,
+            ws_url: Some("wss://other.example/api/ws".to_string()),
+            api_origin: Some("https://other.example".to_string()),
+            auth_mode: Some("oauth".to_string()),
+            ..SavedConnection::local_default()
+        };
+        let now = now_unix_secs();
+        let set = StoredTokenSet {
+            access_token: "tok-a".to_string(),
+            refresh_token: "ref-a".to_string(),
+            expires_at: now + 3600,
+            provider: "nous".to_string(),
+            user_id: "u1".to_string(),
+            login_id: None,
+            base_url: "https://homelab.example".to_string(),
+        };
+        write_stored_token_to_path(&path, &conn.id, &set).unwrap();
+        write_stored_token_to_path(
+            &path,
+            &other.id,
+            &StoredTokenSet {
+                base_url: "https://other.example".to_string(),
+                ..set.clone()
+            },
+        )
+        .unwrap();
+
+        assert!(matches!(
+            inspect_connection_auth_status_at(&conn, false, &path),
+            RemoteAuthStatus::OAuthSignedIn { .. }
+        ));
+        sign_out_remote_gateway_at(&conn, &path).unwrap();
+        assert_eq!(
+            inspect_connection_auth_status_at(&conn, false, &path),
+            RemoteAuthStatus::OAuthNeedsSignIn
+        );
+        // Other connection token is preserved.
+        assert!(matches!(
+            inspect_connection_auth_status_at(&other, false, &path),
+            RemoteAuthStatus::OAuthSignedIn { .. }
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_connection_auth_status_classifies_all_modes() {
+        let dir = std::env::temp_dir().join(format!(
+            "tinklight-auth-status-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(TOKENS_FILENAME);
+
+        assert_eq!(
+            inspect_connection_auth_status_at(&SavedConnection::local_default(), false, &path),
+            RemoteAuthStatus::Local
+        );
+
+        let ssh = SavedConnection {
+            kind: crate::connections::ConnectionKind::Ssh,
+            ssh_host: Some("arch.local".to_string()),
+            ..SavedConnection::local_default()
+        };
+        assert_eq!(
+            inspect_connection_auth_status_at(&ssh, false, &path),
+            RemoteAuthStatus::Ssh
+        );
+
+        let cloud = SavedConnection {
+            kind: crate::connections::ConnectionKind::RemoteUrl,
+            api_origin: Some("https://agent.nous.example".to_string()),
+            cloud_account_id: Some("acct".to_string()),
+            cloud_machine_id: Some("mach".to_string()),
+            auth_mode: Some("oauth".to_string()),
+            ..SavedConnection::local_default()
+        };
+        assert_eq!(
+            inspect_connection_auth_status_at(&cloud, false, &path),
+            RemoteAuthStatus::CloudManaged
+        );
+
+        let tok_conn = SavedConnection {
+            id: "remote-tok".to_string(),
+            kind: crate::connections::ConnectionKind::RemoteUrl,
+            ws_url: Some("wss://box.example/api/ws".to_string()),
+            ..SavedConnection::local_default()
+        };
+        assert_eq!(
+            inspect_connection_auth_status_at(&tok_conn, true, &path),
+            RemoteAuthStatus::TokenSaved
+        );
+        assert_eq!(
+            inspect_connection_auth_status_at(&tok_conn, false, &path),
+            RemoteAuthStatus::NoToken
+        );
+
+        let oauth_ref = SavedConnection {
+            id: "remote-ref".to_string(),
+            kind: crate::connections::ConnectionKind::RemoteUrl,
+            api_origin: Some("https://ref.example".to_string()),
+            auth_mode: Some("oauth".to_string()),
+            ..SavedConnection::local_default()
+        };
+        write_stored_token_to_path(
+            &path,
+            &oauth_ref.id,
+            &StoredTokenSet {
+                access_token: "expired".to_string(),
+                refresh_token: "valid-refresh".to_string(),
+                expires_at: 100,
+                provider: "github".to_string(),
+                user_id: "u".to_string(),
+                login_id: None,
+                base_url: "https://ref.example".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_connection_auth_status_at(&oauth_ref, false, &path),
+            RemoteAuthStatus::OAuthRefreshable {
+                provider: "github".to_string()
+            }
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

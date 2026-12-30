@@ -173,6 +173,7 @@ pub struct HermesAppView {
     pub clarify_input: Entity<TextInput>,
     pub commit_input: Entity<TextInput>,
     pub preview_url_input: Entity<TextInput>,
+    pub conn_label_input: Entity<TextInput>,
     pub conn_url_input: Entity<TextInput>,
     pub conn_token_input: Entity<TextInput>,
     pub ssh_label_input: Entity<TextInput>,
@@ -297,10 +298,12 @@ impl HermesAppView {
         let commit_input = cx.new(|cx| TextInput::new(cx, "Commit message…", false, false));
         let preview_url_input =
             cx.new(|cx| TextInput::new(cx, "https:// or http://127.0.0.1:…", false, false));
+        let conn_label_input =
+            cx.new(|cx| TextInput::new(cx, "Connection name (e.g. Homelab)", false, false));
         let conn_url_input =
-            cx.new(|cx| TextInput::new(cx, "wss://host/api/ws", false, false));
+            cx.new(|cx| TextInput::new(cx, "https://homelab.lan:9119 or wss://…", false, false));
         let conn_token_input =
-            cx.new(|cx| TextInput::new(cx, "Bearer token (optional)", false, true));
+            cx.new(|cx| TextInput::new(cx, "Session token (stored in OS keyring)", false, true));
         let ssh_label_input =
             cx.new(|cx| TextInput::new(cx, "Label (e.g. Main Windows PC)", false, false));
         let ssh_host_input =
@@ -971,6 +974,7 @@ impl HermesAppView {
             clarify_input,
             commit_input,
             preview_url_input,
+            conn_label_input,
             conn_url_input,
             conn_token_input,
             ssh_label_input,
@@ -1678,9 +1682,40 @@ impl HermesAppView {
                 message,
             } => {
                 self.state.conn_status_msg = Some(message);
+                self.state.refresh_saved_token_flags();
                 if ok && self.state.connection_id == connection_id {
                     let _ = self.cmd_tx.send(AppCommand::Reconnect);
                 }
+            }
+            GatewayUiUpdate::RemoteSignOutResult {
+                connection_id,
+                ok: _,
+                message,
+            } => {
+                self.state.conn_status_msg = Some(message);
+                self.state.conn_test_results.remove(&connection_id);
+                self.state.refresh_saved_token_flags();
+            }
+            GatewayUiUpdate::ConnectionTestResult {
+                connection_id,
+                ok,
+                message,
+            } => {
+                if self.state.conn_testing_id.as_deref() == Some(connection_id.as_str()) {
+                    self.state.conn_testing_id = None;
+                }
+                self.state
+                    .conn_test_results
+                    .insert(connection_id, (ok, message));
+            }
+            GatewayUiUpdate::CloudMachinesLoaded { data, error } => {
+                self.state.cloud_machines_loading = false;
+                if let Some(d) = data {
+                    self.state.cloud_machines = Some(d);
+                    self.state.connection_registry.reload_shared();
+                    self.state.refresh_saved_token_flags();
+                }
+                self.state.cloud_machines_error = error;
             }
             GatewayUiUpdate::McpOAuthNotice(msg) => {
                 self.state.mcp_oauth_notice = Some(msg);
@@ -2984,6 +3019,7 @@ impl HermesAppView {
                 }
             }
             ActivePage::Connections => {
+                self.refresh_connections_page(cx);
                 let _ = self.cmd_tx.send(AppCommand::FetchWebappAccess {
                     profile: self.state.active_profile.clone(),
                 });
@@ -4236,6 +4272,101 @@ impl HermesAppView {
             conn.label
         ));
         let _ = self.cmd_tx.send(AppCommand::SignInRemoteGateway { connection: conn });
+        cx.notify();
+    }
+
+    pub fn sign_out_remote_gateway(&mut self, conn: SavedConnection, cx: &mut Context<Self>) {
+        self.state.conn_status_msg = Some(format!("Signing out of {}…", conn.label));
+        let _ = self.cmd_tx.send(AppCommand::SignOutRemoteGateway { connection: conn });
+        cx.notify();
+    }
+
+    pub fn test_connection(&mut self, conn: SavedConnection, cx: &mut Context<Self>) {
+        let token = if conn.kind == ConnectionKind::RemoteUrl {
+            hermes_host::load_secret(&hermes_host::credential_target(&conn.id))
+        } else {
+            None
+        };
+        self.state.conn_testing_id = Some(conn.id.clone());
+        let _ = self.cmd_tx.send(AppCommand::TestConnection {
+            connection: conn,
+            token,
+        });
+        cx.notify();
+    }
+
+    pub fn refresh_connections_page(&mut self, cx: &mut Context<Self>) {
+        self.state.connection_registry.reload_shared();
+        self.state.refresh_saved_token_flags();
+        self.state.cloud_machines_loading = true;
+        self.state.cloud_machines_error = None;
+        let _ = self.cmd_tx.send(AppCommand::FetchCloudMachines);
+        cx.notify();
+    }
+
+    pub fn begin_add_connection(
+        &mut self,
+        kind: crate::state::ConnEditorKind,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.conn_editor_open = true;
+        self.state.conn_editor_kind = kind;
+        self.state.conn_editor_edit_id = None;
+        self.state.conn_editor_auth_mode = "oauth".to_string();
+        self.state.conn_status_msg = None;
+        self.conn_label_input.update(cx, |i, cx| i.clear(cx));
+        self.conn_url_input.update(cx, |i, cx| i.clear(cx));
+        self.conn_token_input.update(cx, |i, cx| i.clear(cx));
+        self.ssh_label_input.update(cx, |i, cx| i.clear(cx));
+        self.ssh_host_input.update(cx, |i, cx| i.clear(cx));
+        self.ssh_user_input.update(cx, |i, cx| i.clear(cx));
+        self.ssh_port_input.update(cx, |i, cx| i.clear(cx));
+        self.ssh_key_input.update(cx, |i, cx| i.clear(cx));
+        cx.notify();
+    }
+
+    pub fn begin_edit_connection(
+        &mut self,
+        conn: SavedConnection,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.conn_editor_open = true;
+        self.state.conn_editor_edit_id = Some(conn.id.clone());
+        self.state.conn_status_msg = None;
+        match conn.kind {
+            ConnectionKind::Ssh => {
+                self.state.conn_editor_kind = crate::state::ConnEditorKind::Ssh;
+                let lbl = conn.label.clone();
+                let host = conn.ssh_host.clone().unwrap_or_default();
+                let user = conn.ssh_user.clone().unwrap_or_default();
+                let port = conn.ssh_port.map(|p| p.to_string()).unwrap_or_default();
+                let key = conn.ssh_key_path.clone().unwrap_or_default();
+                self.ssh_label_input.update(cx, |i, cx| i.set_text(lbl, cx));
+                self.ssh_host_input.update(cx, |i, cx| i.set_text(host, cx));
+                self.ssh_user_input.update(cx, |i, cx| i.set_text(user, cx));
+                self.ssh_port_input.update(cx, |i, cx| i.set_text(port, cx));
+                self.ssh_key_input.update(cx, |i, cx| i.set_text(key, cx));
+            }
+            ConnectionKind::RemoteUrl => {
+                self.state.conn_editor_kind = crate::state::ConnEditorKind::RemoteUrl;
+                self.state.conn_editor_auth_mode = conn
+                    .auth_mode
+                    .clone()
+                    .unwrap_or_else(|| "token".to_string());
+                let lbl = conn.label.clone();
+                let url = conn
+                    .api_origin
+                    .clone()
+                    .or(conn.ws_url.clone())
+                    .unwrap_or_default();
+                self.conn_label_input.update(cx, |i, cx| i.set_text(lbl, cx));
+                self.conn_url_input.update(cx, |i, cx| i.set_text(url, cx));
+                self.conn_token_input.update(cx, |i, cx| i.clear(cx));
+            }
+            ConnectionKind::Local => {}
+        }
         cx.notify();
     }
 

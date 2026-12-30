@@ -1713,6 +1713,13 @@ pub enum KanbanDetailTab {
     Activity,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnEditorKind {
+    #[default]
+    Ssh,
+    RemoteUrl,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionContextMenuState {
     pub profile: String,
@@ -1905,6 +1912,17 @@ pub struct AppState {
     pub remote_image_order: VecDeque<String>,
     pub remote_images_requested: HashSet<String>,
     pub conn_has_saved_token: HashMap<String, bool>,
+    pub conn_auth_status: HashMap<String, hermes_gateway::RemoteAuthStatus>,
+    pub conn_test_results: HashMap<String, (bool, String)>,
+    pub conn_testing_id: Option<String>,
+    pub conn_editor_open: bool,
+    pub conn_editor_kind: ConnEditorKind,
+    pub conn_editor_edit_id: Option<String>,
+    pub conn_editor_auth_mode: String,
+    pub conn_confirm_remove_id: Option<String>,
+    pub cloud_machines: Option<Value>,
+    pub cloud_machines_loading: bool,
+    pub cloud_machines_error: Option<String>,
     pub active_profile: String,
     pub sessions_by_profile: HashMap<String, Vec<SessionListRow>>,
     pub session_visible_limit: HashMap<String, usize>,
@@ -2204,6 +2222,17 @@ impl AppState {
             remote_image_order: VecDeque::new(),
             remote_images_requested: HashSet::new(),
             conn_has_saved_token: HashMap::new(),
+            conn_auth_status: HashMap::new(),
+            conn_test_results: HashMap::new(),
+            conn_testing_id: None,
+            conn_editor_open: false,
+            conn_editor_kind: ConnEditorKind::Ssh,
+            conn_editor_edit_id: None,
+            conn_editor_auth_mode: "oauth".to_string(),
+            conn_confirm_remove_id: None,
+            cloud_machines: None,
+            cloud_machines_loading: false,
+            cloud_machines_error: None,
             active_profile,
             sessions_by_profile: HashMap::new(),
             session_visible_limit: HashMap::new(),
@@ -2462,12 +2491,18 @@ impl AppState {
     /// never calls `CredReadW` on every frame.
     pub fn refresh_saved_token_flags(&mut self) {
         self.conn_has_saved_token.clear();
+        self.conn_auth_status.clear();
         for conn in &self.connection_registry.connections {
-            if conn.kind != hermes_gateway::ConnectionKind::Local {
-                let present =
-                    hermes_host::load_secret(&hermes_host::credential_target(&conn.id)).is_some();
-                self.conn_has_saved_token.insert(conn.id.clone(), present);
-            }
+            let present = if conn.kind != hermes_gateway::ConnectionKind::Local {
+                let p = hermes_host::load_secret(&hermes_host::credential_target(&conn.id))
+                    .is_some();
+                self.conn_has_saved_token.insert(conn.id.clone(), p);
+                p
+            } else {
+                false
+            };
+            let status = hermes_gateway::inspect_connection_auth_status(conn, present);
+            self.conn_auth_status.insert(conn.id.clone(), status);
         }
     }
 

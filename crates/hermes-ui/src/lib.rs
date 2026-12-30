@@ -4,6 +4,7 @@ pub mod bot_pages;
 pub mod bridge;
 pub mod capabilities_page;
 pub mod chat_views;
+pub mod connections_page;
 pub mod kanban_page;
 pub mod library_page;
 pub mod local_models_page;
