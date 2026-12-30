@@ -52,7 +52,7 @@ impl SidebarStyle {
 
 pub const GLOBAL_NAV_WIDTH: f32 = 160.0;
 pub const GLOBAL_NAV_COLLAPSED_WIDTH: f32 = 54.0;
-pub const TITLEBAR_HEIGHT: f32 = 40.0;
+pub const TITLEBAR_HEIGHT: f32 = 42.0;
 pub const SIDEBAR_WIDTH: f32 = 304.0;
 pub const TABS_HEIGHT: f32 = 34.0;
 pub const MACHINE_RADIUS: f32 = 12.0;

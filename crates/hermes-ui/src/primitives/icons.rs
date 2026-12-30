@@ -29,6 +29,11 @@ pub enum PortalIcon {
     WindowMaximize,
     WindowRestore,
     WindowClose,
+    Plus,
+    SplitPane,
+    PopOut,
+    PanelRight,
+    Search,
 }
 
 impl PortalIcon {
@@ -55,6 +60,11 @@ impl PortalIcon {
         Self::WindowMaximize,
         Self::WindowRestore,
         Self::WindowClose,
+        Self::Plus,
+        Self::SplitPane,
+        Self::PopOut,
+        Self::PanelRight,
+        Self::Search,
     ];
 
     pub fn svg_bytes(self) -> &'static [u8] {
@@ -103,6 +113,16 @@ impl PortalIcon {
             Self::WindowRestore => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="8" width="12" height="2" fill="#ffffff"/><rect x="4" y="18" width="12" height="2" fill="#ffffff"/><rect x="4" y="10" width="2" height="8" fill="#ffffff"/><rect x="14" y="10" width="2" height="8" fill="#ffffff"/><rect x="8" y="4" width="12" height="2" fill="#ffffff"/><rect x="18" y="6" width="2" height="10" fill="#ffffff"/><rect x="8" y="6" width="2" height="2" fill="#ffffff"/><rect x="16" y="14" width="2" height="2" fill="#ffffff"/></svg>"##,
             // Win11 pixel-stepped close X.
             Self::WindowClose => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="4" width="2" height="2" fill="#ffffff"/><rect x="6" y="6" width="2" height="2" fill="#ffffff"/><rect x="8" y="8" width="2" height="2" fill="#ffffff"/><rect x="10" y="10" width="2" height="2" fill="#ffffff"/><rect x="12" y="12" width="2" height="2" fill="#ffffff"/><rect x="14" y="14" width="2" height="2" fill="#ffffff"/><rect x="16" y="16" width="2" height="2" fill="#ffffff"/><rect x="18" y="18" width="2" height="2" fill="#ffffff"/><rect x="18" y="4" width="2" height="2" fill="#ffffff"/><rect x="16" y="6" width="2" height="2" fill="#ffffff"/><rect x="14" y="8" width="2" height="2" fill="#ffffff"/><rect x="12" y="10" width="2" height="2" fill="#ffffff"/><rect x="10" y="12" width="2" height="2" fill="#ffffff"/><rect x="8" y="14" width="2" height="2" fill="#ffffff"/><rect x="6" y="16" width="2" height="2" fill="#ffffff"/><rect x="4" y="18" width="2" height="2" fill="#ffffff"/></svg>"##,
+            // Centered plus glyph.
+            Self::Plus => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="2" fill="#ffffff"/><rect x="11" y="5" width="2" height="14" fill="#ffffff"/></svg>"##,
+            // Split pane (vertical divider in frame).
+            Self::SplitPane => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="2" fill="#ffffff"/><rect x="2" y="18" width="20" height="2" fill="#ffffff"/><rect x="2" y="6" width="2" height="12" fill="#ffffff"/><rect x="20" y="6" width="2" height="12" fill="#ffffff"/><rect x="11" y="6" width="2" height="12" fill="#ffffff"/></svg>"##,
+            // Pop-out window (open box + top-right diagonal arrow).
+            Self::PopOut => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="7" width="8" height="2" fill="#ffffff"/><rect x="3" y="9" width="2" height="10" fill="#ffffff"/><rect x="3" y="19" width="14" height="2" fill="#ffffff"/><rect x="15" y="13" width="2" height="6" fill="#ffffff"/><rect x="14" y="3" width="7" height="2" fill="#ffffff"/><rect x="19" y="5" width="2" height="5" fill="#ffffff"/><rect x="17" y="5" width="2" height="2" fill="#ffffff"/><rect x="15" y="7" width="2" height="2" fill="#ffffff"/><rect x="13" y="9" width="2" height="2" fill="#ffffff"/><rect x="11" y="11" width="2" height="2" fill="#ffffff"/></svg>"##,
+            // Right sidebar panel toggle.
+            Self::PanelRight => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="2" fill="#ffffff"/><rect x="2" y="18" width="20" height="2" fill="#ffffff"/><rect x="2" y="6" width="2" height="12" fill="#ffffff"/><rect x="20" y="6" width="2" height="12" fill="#ffffff"/><rect x="14" y="6" width="2" height="12" fill="#ffffff"/><rect x="17" y="8" width="2" height="2" fill="#ffffff"/><rect x="17" y="12" width="2" height="2" fill="#ffffff"/></svg>"##,
+            // Search magnifying glass.
+            Self::Search => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="7" y="3" width="6" height="2" fill="#ffffff"/><rect x="7" y="15" width="6" height="2" fill="#ffffff"/><rect x="3" y="7" width="2" height="6" fill="#ffffff"/><rect x="15" y="7" width="2" height="6" fill="#ffffff"/><rect x="5" y="5" width="2" height="2" fill="#ffffff"/><rect x="13" y="5" width="2" height="2" fill="#ffffff"/><rect x="5" y="13" width="2" height="2" fill="#ffffff"/><rect x="13" y="13" width="2" height="2" fill="#ffffff"/><rect x="15" y="15" width="2" height="2" fill="#ffffff"/><rect x="17" y="17" width="2" height="2" fill="#ffffff"/><rect x="19" y="19" width="2" height="2" fill="#ffffff"/></svg>"##,
         }
     }
 }

@@ -2,13 +2,29 @@ use gpui::{
     Context, FontWeight, MouseButton, SharedString, Window, WindowControlArea, div, prelude::*, px,
     rgb,
 };
-use hermes_theme::{FONT_MONO, TITLEBAR_HEIGHT, TYPE_KEYCAP, TYPE_META, to_hsla};
+use hermes_theme::{FONT_MONO, TITLEBAR_HEIGHT, TYPE_KEYCAP, TYPE_META, color_mix, to_hsla};
 
 use crate::app_view::HermesAppView;
-use crate::primitives::{PortalIcon, render_icon, render_smooth_spinner};
+use crate::primitives::{PortalIcon, make_tooltip, render_icon, render_smooth_spinner};
 use crate::state::{
     ActiveOverlay, ActivePage, AttentionLevel, ConnectionBanner, TabContextMenuState,
 };
+
+fn page_icon(page: ActivePage) -> PortalIcon {
+    match page {
+        ActivePage::Chat => PortalIcon::Chat,
+        ActivePage::Inbox => PortalIcon::Inbox,
+        ActivePage::Agents => PortalIcon::Agents,
+        ActivePage::Groups => PortalIcon::Groups,
+        ActivePage::Board => PortalIcon::Board,
+        ActivePage::Routines => PortalIcon::Routines,
+        ActivePage::Library => PortalIcon::Library,
+        ActivePage::Skills => PortalIcon::Skills,
+        ActivePage::Messaging => PortalIcon::Messaging,
+        ActivePage::Connections => PortalIcon::Connections,
+        ActivePage::Settings => PortalIcon::Settings,
+    }
+}
 
 pub fn render_titlebar(
     view: &HermesAppView,
@@ -16,8 +32,11 @@ pub fn render_titlebar(
     cx: &mut Context<HermesAppView>,
 ) -> gpui::Div {
     let p = &view.state.palette;
+    let bar_bg = color_mix(p.canvas, 0.72, p.sidebar);
     let hover = to_hsla(p.surface_hover);
     let primary = to_hsla(p.text_primary);
+    let secondary = to_hsla(p.text_secondary);
+    let stroke_control = to_hsla(p.stroke_control);
     let is_maximized = window.is_maximized();
     let close_hover = to_hsla(rgb(0xc42b1c));
     let close_icon_hover = to_hsla(rgb(0xffffff));
@@ -44,18 +63,31 @@ pub fn render_titlebar(
         .id("titlebar-tabs-scroll")
         .flex()
         .flex_row()
-        .flex_1()
-        .items_center()
-        .gap(px(4.0))
-        .pl(px(10.0))
-        .h_full()
+        .flex_shrink_1()
         .min_w_0()
-        .max_w_full()
-        .overflow_x_scroll();
+        .overflow_x_scroll()
+        .h_full()
+        .pl(px(8.0))
+        .gap(px(2.0))
+        .when(view.state.active_page == ActivePage::Chat, |d| d.items_end())
+        .when(view.state.active_page != ActivePage::Chat, |d| d.items_center());
 
     if view.state.active_page == ActivePage::Chat {
+        let active_tab = view.state.active_tab;
         for (idx, tab) in view.state.tabs.iter().enumerate() {
-            let active = view.state.active_tab == Some(idx);
+            let active = active_tab == Some(idx);
+            let prev_active = idx > 0 && active_tab == Some(idx - 1);
+            if idx > 0 && !active && !prev_active {
+                tabs_zone = tabs_zone.child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(1.0))
+                        .h(px(14.0))
+                        .mb(px(12.0))
+                        .bg(to_hsla(p.stroke_divider)),
+                );
+            }
+
             let prof_row = view
                 .state
                 .profiles
@@ -84,112 +116,157 @@ pub fn render_titlebar(
                 AttentionLevel::Unread => Some(p.status_online),
                 AttentionLevel::Running | AttentionLevel::None => None,
             };
-            tabs_zone = tabs_zone.child(
-                div()
-                    .id(SharedString::from(format!("tab-{idx}")))
-                    .cursor_pointer()
-                    .flex()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h(px(28.0))
-                    .px(px(10.0))
-                    .rounded(px(6.0))
-                    .bg(to_hsla(if active {
-                        p.surface_brand_selected
-                    } else {
-                        p.canvas
-                    }))
-                    .border_1()
-                    .border_color(to_hsla(if active {
-                        p.stroke_brand
-                    } else {
-                        p.stroke_hairline
-                    }))
-                    .hover(move |s| s.bg(hover))
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _, _win, cx| {
+            let tab_grp = SharedString::from(format!("tab-grp-{idx}"));
+            let active_bg = to_hsla(color_mix(p.surface_brand_selected, 0.50, p.elevated));
+            let close_chip_hover = to_hsla(p.surface_selected);
+            let tooltip_title = display_title.clone();
+            let tooltip_bot = bot_label.clone();
+            let palette_copy = *p;
+
+            let tab_el = div()
+                .id(SharedString::from(format!("tab-{idx}")))
+                .group(tab_grp.clone())
+                .cursor_pointer()
+                .relative()
+                .overflow_hidden()
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(10.0))
+                .when(active, |d| {
+                    d.h(px(35.0))
+                        .rounded_t(px(8.0))
+                        .bg(active_bg)
+                        .border_t_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(stroke_control)
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(2.0))
+                                .bg(to_hsla(p.text_brand)),
+                        )
+                })
+                .when(!active, |d| {
+                    d.h(px(32.0))
+                        .mb(px(3.0))
+                        .rounded(px(7.0))
+                        .hover(move |s| s.bg(hover))
+                })
+                .tooltip(make_tooltip(
+                    Some(tooltip_title),
+                    vec![tooltip_bot],
+                    palette_copy,
+                ))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, _win, cx| {
+                        cx.stop_propagation();
+                        this.close_tab_at(idx, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _win, cx| {
+                        cx.stop_propagation();
+                        this.state.context_menu_session = None;
+                        this.state.confirm_delete_session = None;
+                        this.state.tab_context_menu = Some(TabContextMenuState {
+                            tab_idx: idx,
+                            anchor_x: f32::from(ev.position.x),
+                            confirm_delete: false,
+                        });
+                        cx.notify();
+                    }),
+                )
+                .on_click(cx.listener(move |this, _, _win, cx| {
+                    this.select_tab(idx, cx);
+                }))
+                .child(crate::shell_sidebar::render_bot_avatar(
+                    bot_avatar,
+                    &bot_label,
+                    bot_color,
+                    16.0,
+                    999.0,
+                ))
+                .when(tab_attn == AttentionLevel::Running, |d| {
+                    d.child(render_smooth_spinner(
+                        SharedString::from(format!("tab-spin-{idx}")),
+                        11.0,
+                        p.text_brand,
+                    ))
+                })
+                .when_some(tab_dot, |d, color| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(to_hsla(color)),
+                    )
+                })
+                .child(
+                    div()
+                        .max_w(px(200.0))
+                        .truncate()
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(to_hsla(if active {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        }))
+                        .when(!active, |d| {
+                            d.group_hover(tab_grp.clone(), move |s| s.text_color(primary))
+                        })
+                        .child(display_title),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("tab-close-{idx}")))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded(px(4.0))
+                        .hover(move |s| s.bg(close_chip_hover))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
                             cx.stop_propagation();
                             this.close_tab_at(idx, cx);
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _win, cx| {
-                            cx.stop_propagation();
-                            this.state.context_menu_session = None;
-                            this.state.confirm_delete_session = None;
-                            this.state.tab_context_menu = Some(TabContextMenuState {
-                                tab_idx: idx,
-                                anchor_x: f32::from(ev.position.x),
-                                confirm_delete: false,
-                            });
-                            cx.notify();
-                        }),
-                    )
-                    .on_click(cx.listener(move |this, _, _win, cx| {
-                        this.select_tab(idx, cx);
-                    }))
-                    .child(crate::shell_sidebar::render_bot_avatar(
-                        bot_avatar,
-                        &bot_label,
-                        bot_color,
-                        16.0,
-                        999.0,
-                    ))
-                    .when(tab_attn == AttentionLevel::Running, |d| {
-                        d.child(render_smooth_spinner(
-                            SharedString::from(format!("tab-spin-{idx}")),
-                            11.0,
-                            p.text_brand,
-                        ))
-                    })
-                    .when_some(tab_dot, |d, color| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded_full()
-                                .bg(to_hsla(color)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .max_w(px(220.0))
-                            .truncate()
-                            .text_size(hermes_theme::ui_px(TYPE_META))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(to_hsla(if active {
-                                p.text_primary
-                            } else {
-                                p.text_secondary
-                            }))
-                            .child(display_title),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("tab-close-{idx}")))
-                            .cursor_pointer()
-                            .text_size(hermes_theme::ui_px(11.0))
-                            .text_color(to_hsla(p.text_quaternary))
-                            .on_click(cx.listener(move |this, _, _win, cx| {
-                                cx.stop_propagation();
-                                this.close_tab_at(idx, cx);
-                            }))
-                            .child("×"),
-                    ),
-            );
+                        }))
+                        .child(
+                            render_icon(
+                                PortalIcon::WindowClose,
+                                8.5,
+                                if active {
+                                    p.text_tertiary
+                                } else {
+                                    p.text_quaternary
+                                },
+                            )
+                            .group_hover(tab_grp, move |s| s.text_color(secondary)),
+                        ),
+                );
+            tabs_zone = tabs_zone.child(tab_el);
         }
         tabs_zone = tabs_zone.child(
             div()
                 .id("tab-new")
+                .group("tab-new")
                 .cursor_pointer()
                 .flex()
                 .flex_shrink_0()
@@ -197,15 +274,23 @@ pub fn render_titlebar(
                 .justify_center()
                 .w(px(26.0))
                 .h(px(26.0))
-                .rounded(px(5.0))
-                .text_size(hermes_theme::ui_px(14.0))
-                .text_color(to_hsla(p.text_tertiary))
+                .mb(px(6.0))
+                .ml(px(4.0))
+                .rounded(px(6.0))
                 .hover(move |s| s.bg(hover))
+                .tooltip(make_tooltip(
+                    Some("New chat".into()),
+                    vec!["Ctrl+N".into()],
+                    *p,
+                ))
                 .on_click(cx.listener(|this, _, _win, cx| {
                     let prof = this.state.active_profile.clone();
                     this.create_session(&prof, cx);
                 }))
-                .child("+"),
+                .child(
+                    render_icon(PortalIcon::Plus, 12.0, p.text_tertiary)
+                        .group_hover("tab-new", move |s| s.text_color(primary)),
+                ),
         );
     } else {
         tabs_zone = tabs_zone.child(
@@ -215,13 +300,30 @@ pub fn render_titlebar(
                 .items_center()
                 .gap(px(6.0))
                 .pl(px(6.0))
-                .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(to_hsla(conn_color)))
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(to_hsla(conn_color)),
+                )
                 .child(
                     div()
                         .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_tertiary))
-                        .child("Hermes /"),
+                        .child("Tinklight"),
                 )
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(p.text_quaternary))
+                        .child("/"),
+                )
+                .child(render_icon(
+                    page_icon(view.state.active_page),
+                    13.0,
+                    p.text_brand,
+                ))
                 .child(
                     div()
                         .text_size(hermes_theme::ui_px(TYPE_META))
@@ -232,13 +334,19 @@ pub fn render_titlebar(
         );
     }
 
+    let model_tooltip_lines = if view.state.active_model.is_empty() {
+        vec!["Pick a model".to_string()]
+    } else {
+        vec![view.state.active_model.clone()]
+    };
+
     div()
         .flex()
         .flex_row()
         .items_center()
         .w_full()
         .h(px(TITLEBAR_HEIGHT))
-        .bg(to_hsla(p.canvas))
+        .bg(to_hsla(bar_bg))
         .border_b_1()
         .border_color(to_hsla(p.stroke_divider))
         .when(
@@ -256,13 +364,18 @@ pub fn render_titlebar(
                         .h(px(26.0))
                         .ml(px(8.0))
                         .px(px(8.0))
-                        .rounded(px(5.0))
+                        .rounded(px(6.0))
                         .bg(to_hsla(p.surface_keycap))
                         .border_1()
                         .border_color(to_hsla(p.stroke_hairline))
                         .text_size(hermes_theme::ui_px(TYPE_META))
                         .text_color(to_hsla(p.text_secondary))
-                        .hover(move |s| s.bg(hover))
+                        .hover(move |s| s.bg(hover).border_color(stroke_control))
+                        .tooltip(make_tooltip(
+                            Some("Show Chats sidebar".into()),
+                            vec!["Ctrl+B".into()],
+                            *p,
+                        ))
                         .on_click(cx.listener(|this, _, _win, cx| {
                             this.toggle_sidebar(cx);
                         }))
@@ -272,11 +385,11 @@ pub fn render_titlebar(
             },
         )
         .child(tabs_zone)
-        // Dedicated drag spacer so tabs/buttons remain 100% clickable.
+        // Full-width native drag spacer fills all remaining space between tabs and actions.
         .child(
             div()
-                .flex_shrink_0()
-                .w(px(72.0))
+                .flex_1()
+                .min_w(px(48.0))
                 .h_full()
                 .window_control_area(WindowControlArea::Drag),
         )
@@ -289,93 +402,164 @@ pub fn render_titlebar(
                 .items_center()
                 .h_full()
                 .gap(px(4.0))
+                // Model picker pill
+                .child(
+                    div()
+                        .id("tb-model")
+                        .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .h(px(26.0))
+                        .px(px(9.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .hover(move |s| s.bg(hover).border_color(stroke_control))
+                        .tooltip(make_tooltip(
+                            Some("Switch model".into()),
+                            model_tooltip_lines,
+                            *p,
+                        ))
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            this.open_overlay(ActiveOverlay::ModelPicker, win, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(to_hsla(p.text_brand)),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(140.0))
+                                .truncate()
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(to_hsla(p.text_primary))
+                                .child(model_label),
+                        )
+                        .child(render_icon(
+                            PortalIcon::ChevronDown,
+                            10.0,
+                            p.text_tertiary,
+                        )),
+                )
                 .when(
                     view.state.active_page == ActivePage::Chat && view.state.active_key().is_some(),
                     |d| {
                         let split_on = view.state.split_session.is_some();
+                        let split_tip = if split_on {
+                            "Close split pane"
+                        } else {
+                            "Split pane"
+                        };
                         d.child(
+                            div()
+                                .w(px(1.0))
+                                .h(px(14.0))
+                                .mx(px(2.0))
+                                .bg(to_hsla(p.stroke_divider)),
+                        )
+                        .child(
                             div()
                                 .id("tb-split")
                                 .cursor_pointer()
-                                .px(px(7.0))
-                                .py(px(4.0))
-                                .rounded(px(5.0))
-                                .bg(to_hsla(if split_on {
-                                    p.surface_brand_selected
-                                } else {
-                                    p.canvas
-                                }))
-                                .font_family(FONT_MONO)
-                                .text_size(hermes_theme::ui_px(11.0))
-                                .text_color(to_hsla(if split_on {
-                                    p.text_brand
-                                } else {
-                                    p.text_tertiary
-                                }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(28.0))
+                                .h(px(26.0))
+                                .rounded(px(6.0))
+                                .when(split_on, |d| {
+                                    d.bg(to_hsla(p.surface_brand_selected))
+                                        .border_1()
+                                        .border_color(to_hsla(p.stroke_brand))
+                                })
                                 .hover(move |s| s.bg(hover))
+                                .tooltip(make_tooltip(Some(split_tip.into()), vec![], *p))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     this.toggle_split_pane(cx);
                                 }))
-                                .child("Split"),
+                                .child(render_icon(
+                                    PortalIcon::SplitPane,
+                                    14.0,
+                                    if split_on {
+                                        p.text_brand
+                                    } else {
+                                        p.text_secondary
+                                    },
+                                )),
                         )
                         .child(
                             div()
                                 .id("tab-popout")
                                 .cursor_pointer()
-                                .px(px(7.0))
-                                .py(px(4.0))
-                                .rounded(px(5.0))
-                                .font_family(FONT_MONO)
-                                .text_size(hermes_theme::ui_px(11.0))
-                                .text_color(to_hsla(p.text_tertiary))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(28.0))
+                                .h(px(26.0))
+                                .rounded(px(6.0))
                                 .hover(move |s| s.bg(hover))
+                                .tooltip(make_tooltip(
+                                    Some("Pop out window".into()),
+                                    vec![],
+                                    *p,
+                                ))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     this.pop_out_active_session(cx);
                                 }))
-                                .child("Pop"),
+                                .child(render_icon(PortalIcon::PopOut, 13.0, p.text_secondary)),
                         )
                     },
                 )
-                .child(
-                    div()
-                        .id("tb-model")
-                        .cursor_pointer()
-                        .max_w(px(160.0))
-                        .truncate()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
-                        .text_size(hermes_theme::ui_px(TYPE_META))
-                        .text_color(to_hsla(p.text_secondary))
-                        .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(|this, _, win, cx| {
-                            this.open_overlay(ActiveOverlay::ModelPicker, win, cx);
-                        }))
-                        .child(model_label),
-                )
                 .when(view.state.active_page == ActivePage::Chat, |d| {
+                    let right_open = view.state.right_open;
                     d.child(
                         div()
                             .id("tb-right-pane")
                             .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .h(px(26.0))
                             .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(5.0))
-                            .bg(to_hsla(if view.state.right_open {
-                                p.surface_brand_selected
-                            } else {
-                                p.canvas
-                            }))
+                            .rounded(px(6.0))
+                            .when(right_open, |d| {
+                                d.bg(to_hsla(p.surface_brand_selected))
+                                    .border_1()
+                                    .border_color(to_hsla(p.stroke_brand))
+                            })
                             .text_size(hermes_theme::ui_px(TYPE_META))
-                            .text_color(to_hsla(if view.state.right_open {
+                            .text_color(to_hsla(if right_open {
                                 p.text_brand
                             } else {
                                 p.text_secondary
                             }))
                             .hover(move |s| s.bg(hover))
+                            .tooltip(make_tooltip(
+                                Some("Toggle right panel".into()),
+                                vec![r"Ctrl+\".into()],
+                                *p,
+                            ))
                             .on_click(cx.listener(|this, _, win, cx| {
                                 this.toggle_right_sidebar(win, cx);
                             }))
+                            .child(render_icon(
+                                PortalIcon::PanelRight,
+                                13.0,
+                                if right_open {
+                                    p.text_brand
+                                } else {
+                                    p.text_secondary
+                                },
+                            ))
                             .child(view.state.right_tab.label()),
                     )
                 })
@@ -386,21 +570,28 @@ pub fn render_titlebar(
                         .flex()
                         .flex_row()
                         .items_center()
-                        .px(px(7.0))
-                        .py(px(3.0))
-                        .rounded(px(5.0))
+                        .gap(px(5.0))
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .rounded(px(6.0))
                         .bg(to_hsla(p.surface_keycap))
                         .border_1()
                         .border_color(to_hsla(p.stroke_keycap))
-                        .hover(move |s| s.bg(hover))
+                        .hover(move |s| s.bg(hover).border_color(stroke_control))
+                        .tooltip(make_tooltip(
+                            Some("Command palette".into()),
+                            vec!["Ctrl+K".into()],
+                            *p,
+                        ))
                         .on_click(cx.listener(|this, _, win, cx| {
                             this.open_overlay(ActiveOverlay::CommandPalette, win, cx);
                         }))
+                        .child(render_icon(PortalIcon::Search, 12.0, p.text_tertiary))
                         .child(
                             div()
                                 .font_family(FONT_MONO)
                                 .text_size(hermes_theme::ui_px(TYPE_KEYCAP))
-                                .text_color(to_hsla(p.text_tertiary))
+                                .text_color(to_hsla(p.text_secondary))
                                 .child("Ctrl+K"),
                         ),
                 )
@@ -411,8 +602,15 @@ pub fn render_titlebar(
                         .flex_shrink_0()
                         .items_center()
                         .h_full()
-                        .ml(px(4.0))
                         .gap(px(0.0))
+                        .child(
+                            div()
+                                .w(px(1.0))
+                                .h(px(16.0))
+                                .ml(px(4.0))
+                                .mr(px(2.0))
+                                .bg(to_hsla(p.stroke_divider)),
+                        )
                         .child(
                             div()
                                 .id("win-min")
@@ -427,7 +625,7 @@ pub fn render_titlebar(
                                 .hover(move |s| s.bg(hover))
                                 .on_click(|_, win, _| win.minimize_window())
                                 .child(
-                                    render_icon(PortalIcon::WindowMinimize, 12.0, p.text_secondary)
+                                    render_icon(PortalIcon::WindowMinimize, 11.0, p.text_secondary)
                                         .group_hover("win-min", move |s| s.text_color(primary)),
                                 ),
                         )
@@ -451,7 +649,7 @@ pub fn render_titlebar(
                                         } else {
                                             PortalIcon::WindowMaximize
                                         },
-                                        12.0,
+                                        11.0,
                                         p.text_secondary,
                                     )
                                     .group_hover("win-max", move |s| s.text_color(primary)),
@@ -471,7 +669,7 @@ pub fn render_titlebar(
                                 .hover(move |s| s.bg(close_hover))
                                 .on_click(|_, win, _| win.remove_window())
                                 .child(
-                                    render_icon(PortalIcon::WindowClose, 12.0, p.text_secondary)
+                                    render_icon(PortalIcon::WindowClose, 11.0, p.text_secondary)
                                         .group_hover("win-close", move |s| {
                                             s.text_color(close_icon_hover)
                                         }),
