@@ -1898,6 +1898,7 @@ pub struct ResolvedSessionRef {
 pub enum VoiceCallPhase {
     #[default]
     Idle,
+    Connecting,
     Listening,
     Transcribing,
     Thinking,
@@ -1909,6 +1910,7 @@ impl VoiceCallPhase {
     pub fn label(self) -> &'static str {
         match self {
             Self::Idle => "Idle",
+            Self::Connecting => "Connecting…",
             Self::Listening => "Listening…",
             Self::Transcribing => "Transcribing…",
             Self::Thinking => "Thinking…",
@@ -2207,10 +2209,13 @@ pub struct AppState {
     pub webapp_notice: Option<String>,
     pub live_voice_active: bool,
     pub voice_call_active: bool,
+    pub voice_call_is_gpt_live: bool,
     pub voice_call_phase: VoiceCallPhase,
     pub voice_call_muted: bool,
     pub voice_call_engine: String,
     pub voice_call_level: f32,
+    pub voice_call_caption: String,
+    pub gpt_live_delegation_id: Option<String>,
     pub voice_engine_menu_open: bool,
     pub image_lightbox: Option<ImageLightboxState>,
     pub video_player: Option<VideoPlayerState>,
@@ -2517,10 +2522,13 @@ impl AppState {
             webapp_notice: None,
             live_voice_active: false,
             voice_call_active: false,
+            voice_call_is_gpt_live: false,
             voice_call_phase: VoiceCallPhase::Idle,
             voice_call_muted: false,
             voice_call_engine: "auto".to_string(),
             voice_call_level: 0.0,
+            voice_call_caption: String::new(),
+            gpt_live_delegation_id: None,
             voice_engine_menu_open: false,
             image_lightbox: None,
             video_player: None,

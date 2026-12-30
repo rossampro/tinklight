@@ -1396,9 +1396,137 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     notice: None,
                 });
             }
+            AppCommand::StartGptLive { profile, history } => {
+                if let Ok(mut guard) = active_gpt_live().lock()
+                    && let Some(mut old) = guard.take()
+                {
+                    old.close();
+                }
+                let http = http_client.clone();
+                let ep_slot = active_endpoint.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let Some(ep) = ep_slot.lock().await.clone() else {
+                        let _ = tx.send(GatewayUiUpdate::GptLiveClosed {
+                            reason: "Not connected to gateway.".to_string(),
+                            fallback_to_chained: true,
+                        });
+                        return;
+                    };
+                    let tx_ev = tx.clone();
+                    match hermes_gateway::GptLiveHandle::start(
+                        http,
+                        ep,
+                        profile,
+                        history,
+                        move |ev| match ev {
+                            hermes_gateway::GptLiveEvent::Connected {
+                                protocol,
+                                session_id: _,
+                                auth_fallback,
+                            } => {
+                                let _ = tx_ev.send(GatewayUiUpdate::GptLiveConnected {
+                                    protocol: protocol.as_str().to_string(),
+                                    notice: auth_fallback,
+                                });
+                            }
+                            hermes_gateway::GptLiveEvent::Level {
+                                mic,
+                                speaker,
+                                speaking,
+                            } => {
+                                let _ = tx_ev.send(GatewayUiUpdate::GptLiveLevel {
+                                    mic,
+                                    speaker,
+                                    speaking,
+                                });
+                            }
+                            hermes_gateway::GptLiveEvent::Transcript { speaker, delta } => {
+                                let _ =
+                                    tx_ev.send(GatewayUiUpdate::GptLiveTranscript { speaker, delta });
+                            }
+                            hermes_gateway::GptLiveEvent::Delegation {
+                                delegation_id,
+                                prompt,
+                                voice_context,
+                            } => {
+                                let _ = tx_ev.send(GatewayUiUpdate::GptLiveDelegation {
+                                    delegation_id,
+                                    prompt,
+                                    voice_context,
+                                });
+                            }
+                            hermes_gateway::GptLiveEvent::Error(msg) => {
+                                let _ = tx_ev.send(GatewayUiUpdate::VoiceNotice(format!(
+                                    "GPT-Live: {msg}"
+                                )));
+                            }
+                            hermes_gateway::GptLiveEvent::Closed(reason) => {
+                                let _ = tx_ev.send(GatewayUiUpdate::GptLiveClosed {
+                                    reason,
+                                    fallback_to_chained: false,
+                                });
+                            }
+                        },
+                    )
+                    .await
+                    {
+                        Ok(handle) => {
+                            if let Ok(mut guard) = active_gpt_live().lock() {
+                                *guard = Some(handle);
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::GptLiveClosed {
+                                reason: e,
+                                fallback_to_chained: true,
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::GptLiveSpeak {
+                delegation_id,
+                text,
+            } => {
+                if let Ok(guard) = active_gpt_live().lock()
+                    && let Some(handle) = guard.as_ref()
+                {
+                    handle.send(hermes_gateway::GptLiveCommand::Speak {
+                        delegation_id,
+                        text,
+                    });
+                }
+            }
+            AppCommand::GptLiveSetMuted { muted } => {
+                if let Ok(guard) = active_gpt_live().lock()
+                    && let Some(handle) = guard.as_ref()
+                {
+                    handle.send(hermes_gateway::GptLiveCommand::SetMuted(muted));
+                }
+            }
+            AppCommand::GptLiveSkipSpeech => {
+                if let Ok(guard) = active_gpt_live().lock()
+                    && let Some(handle) = guard.as_ref()
+                {
+                    handle.send(hermes_gateway::GptLiveCommand::FlushAudio);
+                }
+            }
+            AppCommand::StopGptLive => {
+                let handle = active_gpt_live().lock().ok().and_then(|mut g| g.take());
+                if let Some(mut h) = handle {
+                    tokio::task::spawn_blocking(move || h.close());
+                }
+            }
         other => return Some(other),
     }
     None
+}
+
+fn active_gpt_live() -> &'static std::sync::Mutex<Option<hermes_gateway::GptLiveHandle>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<hermes_gateway::GptLiveHandle>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
 }
 
 fn format_diag_result(

@@ -599,6 +599,10 @@ pub struct PromptSubmitParams {
     pub goal_resume: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_surface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_context: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

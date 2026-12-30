@@ -262,6 +262,8 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                     reply_to,
                                     None,
                                     None,
+                                    None,
+                                    None,
                                 )
                                 .await;
                             }
@@ -441,6 +443,34 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                         reply_to,
                         goal_resume,
                         api_text,
+                        None,
+                        None,
+                    )
+                    .await;
+                });
+            }
+            AppCommand::SubmitVoiceDelegation {
+                profile,
+                session_id,
+                text,
+                voice_context,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    submit_prompt(
+                        &cl,
+                        &tx,
+                        &profile,
+                        &session_id,
+                        text,
+                        Vec::new(),
+                        false,
+                        None,
+                        None,
+                        None,
+                        Some("voice-live".to_string()),
+                        Some(voice_context),
                     )
                     .await;
                 });
@@ -635,6 +665,8 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                     None,
                                     None,
                                     None,
+                                    None,
+                                    None,
                                 )
                                 .await;
                             }
@@ -649,6 +681,8 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                 text,
                                 Vec::new(),
                                 true,
+                                None,
+                                None,
                                 None,
                                 None,
                                 None,
@@ -1997,6 +2031,8 @@ async fn submit_prompt(
     reply_to: Option<Value>,
     goal_resume: Option<String>,
     mut api_text: Option<String>,
+    client_surface: Option<String>,
+    voice_context: Option<String>,
 ) {
     let staged_refs = if attachments.is_empty() {
         Vec::new()
@@ -2044,6 +2080,8 @@ async fn submit_prompt(
         reply_to,
         goal_resume,
         api_text,
+        client_surface,
+        voice_context,
     };
     let mut resp = client.call_typed_raw("prompt.submit", &params, 120_000).await;
     if let Err(ref e) = resp

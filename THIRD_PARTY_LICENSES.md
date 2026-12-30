@@ -34,5 +34,7 @@ All embedded fonts are located in `crates/hermes-theme/assets/fonts/` and licens
 | `alacritty_terminal` | Apache-2.0 |
 | `pulldown-cmark` | MIT |
 | `image` | MIT OR Apache-2.0 |
+| `str0m` | MIT OR Apache-2.0 |
+| `rusty-opus` | BSD-3-Clause |
 
 Other transitive crates carry their respective MIT / Apache-2.0 / BSD licenses as declared in `Cargo.lock` / crate metadata.

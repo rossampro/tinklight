@@ -1,5 +1,6 @@
 pub mod connections;
 pub mod ensure;
+pub mod gpt_live;
 pub mod http;
 pub mod remote_auth;
 pub mod ssh_tunnel;
@@ -11,6 +12,10 @@ pub use connections::{ConnectionKind, ConnectionRegistry, SavedConnection};
 pub use ensure::{
     EnsureError, assert_local_gateway_endpoint, ensure_local_gateway, find_hermes_binary,
     parse_gateway_ensure_output,
+};
+pub use gpt_live::{
+    GptLiveCommand, GptLiveEvent, GptLiveHandle, LiveWireProtocol, chunk_utf8, decode_server_event,
+    encode_client_event, parse_wire_protocol,
 };
 pub use http::{GatewayHttpClient, GatewayHttpError, encode_uri_component};
 pub use remote_auth::{

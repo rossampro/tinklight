@@ -168,6 +168,19 @@ mod win_impl {
         fn waveInStart(hwi: *mut c_void) -> u32;
         fn waveInReset(hwi: *mut c_void) -> u32;
         fn waveInClose(hwi: *mut c_void) -> u32;
+        fn waveOutOpen(
+            phwo: *mut *mut c_void,
+            u_device_id: u32,
+            pwfx: *const WaveFormatEx,
+            dw_callback: usize,
+            dw_instance: usize,
+            fdw_open: u32,
+        ) -> u32;
+        fn waveOutPrepareHeader(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveOutUnprepareHeader(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveOutWrite(hwo: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveOutReset(hwo: *mut c_void) -> u32;
+        fn waveOutClose(hwo: *mut c_void) -> u32;
         fn mciSendStringW(
             lpsz_command: *const u16,
             lpsz_return_string: *mut u16,
@@ -534,6 +547,342 @@ mod win_impl {
         let _ = mci_sender().send(MciCmd::Stop);
     }
 
+    const LIVE_RATE: u32 = 48_000;
+    const LIVE_FRAME_SAMPLES: usize = 960; // 20ms at 48kHz mono
+    const LIVE_IN_BUFFERS: usize = 4;
+    const LIVE_OUT_BUFFERS: usize = 16;
+
+    enum LivePlaybackCmd {
+        Samples(Vec<i16>),
+        Flush,
+        Stop,
+    }
+
+    /// 48 kHz mono 16-bit PCM full-duplex streaming audio device for real-time voice calls.
+    pub struct LiveDuplexAudio {
+        stop_flag: Arc<AtomicBool>,
+        play_tx: mpsc::SyncSender<LivePlaybackCmd>,
+        mic_level_bits: Arc<AtomicU32>,
+        speaker_level_bits: Arc<AtomicU32>,
+        cap_worker: Option<JoinHandle<()>>,
+        play_worker: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for LiveDuplexAudio {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    impl LiveDuplexAudio {
+        pub fn start() -> Result<(Self, mpsc::Receiver<Vec<i16>>), String> {
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let mic_level_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+            let speaker_level_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+            let (mic_tx, mic_rx) = mpsc::sync_channel::<Vec<i16>>(16);
+            let (play_tx, play_rx) = mpsc::sync_channel::<LivePlaybackCmd>(64);
+            let (cap_ready_tx, cap_ready_rx) = mpsc::channel::<Result<(), String>>();
+            let (play_ready_tx, play_ready_rx) = mpsc::channel::<Result<(), String>>();
+
+            let stop_cap = stop_flag.clone();
+            let mic_lvl_bg = mic_level_bits.clone();
+            let cap_worker = thread::Builder::new()
+                .name("hermes-live-cap".to_string())
+                .spawn(move || {
+                    let fmt = WaveFormatEx {
+                        w_format_tag: WAVE_FORMAT_PCM,
+                        n_channels: 1,
+                        n_samples_per_sec: LIVE_RATE,
+                        n_avg_bytes_per_sec: LIVE_RATE * 2,
+                        n_block_align: 2,
+                        w_bits_per_sample: 16,
+                        cb_size: 0,
+                    };
+                    let mut hwi: *mut c_void = std::ptr::null_mut();
+                    let rc = unsafe { waveInOpen(&mut hwi, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) };
+                    if rc != MMSYSERR_NOERROR || hwi.is_null() {
+                        let _ = cap_ready_tx
+                            .send(Err(format!("Could not open 48kHz mic (waveInOpen {rc})")));
+                        return;
+                    }
+                    let buf_bytes = LIVE_FRAME_SAMPLES * 2;
+                    let mut backing: Vec<Vec<u8>> =
+                        (0..LIVE_IN_BUFFERS).map(|_| vec![0u8; buf_bytes]).collect();
+                    let mut headers: Vec<WaveHdr> = backing
+                        .iter_mut()
+                        .map(|b| WaveHdr {
+                            lp_data: b.as_mut_ptr(),
+                            dw_buffer_length: buf_bytes as u32,
+                            dw_bytes_recorded: 0,
+                            dw_user: 0,
+                            dw_flags: 0,
+                            dw_loops: 0,
+                            lp_next: std::ptr::null_mut(),
+                            reserved: 0,
+                        })
+                        .collect();
+                    let hdr_size = std::mem::size_of::<WaveHdr>() as u32;
+                    for hdr in &mut headers {
+                        unsafe {
+                            waveInPrepareHeader(hwi, hdr, hdr_size);
+                            waveInAddBuffer(hwi, hdr, hdr_size);
+                        }
+                    }
+                    let start_rc = unsafe { waveInStart(hwi) };
+                    if start_rc != MMSYSERR_NOERROR {
+                        unsafe {
+                            waveInReset(hwi);
+                            for hdr in &mut headers {
+                                waveInUnprepareHeader(hwi, hdr, hdr_size);
+                            }
+                            waveInClose(hwi);
+                        }
+                        let _ = cap_ready_tx
+                            .send(Err(format!("Could not start 48kHz mic (waveInStart {start_rc})")));
+                        return;
+                    }
+                    let _ = cap_ready_tx.send(Ok(()));
+
+                    while !stop_cap.load(Ordering::Acquire) {
+                        let mut got_any = false;
+                        for (idx, hdr) in headers.iter_mut().enumerate() {
+                            let flags = unsafe { std::ptr::read_volatile(&hdr.dw_flags) };
+                            if (flags & WHDR_DONE) != 0 {
+                                got_any = true;
+                                let recorded =
+                                    unsafe { std::ptr::read_volatile(&hdr.dw_bytes_recorded) }
+                                        as usize;
+                                fence(Ordering::Acquire);
+                                let n_bytes = recorded.min(backing[idx].len());
+                                if n_bytes >= 2 {
+                                    let mut samples = Vec::with_capacity(n_bytes / 2);
+                                    for pair in backing[idx][..n_bytes].as_chunks::<2>().0 {
+                                        samples.push(i16::from_le_bytes(*pair));
+                                    }
+                                    let rms = compute_pcm16_rms(&samples);
+                                    mic_lvl_bg.store(rms.to_bits(), Ordering::Relaxed);
+                                    let _ = mic_tx.try_send(samples);
+                                }
+                                unsafe {
+                                    std::ptr::write_volatile(&mut hdr.dw_bytes_recorded, 0);
+                                    std::ptr::write_volatile(
+                                        &mut hdr.dw_flags,
+                                        flags & !WHDR_DONE,
+                                    );
+                                    waveInAddBuffer(hwi, hdr, hdr_size);
+                                }
+                            }
+                        }
+                        if !got_any {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+
+                    unsafe {
+                        waveInReset(hwi);
+                        for hdr in &mut headers {
+                            waveInUnprepareHeader(hwi, hdr, hdr_size);
+                        }
+                        waveInClose(hwi);
+                    }
+                })
+                .map_err(|e| format!("Could not spawn live mic thread: {e}"))?;
+
+            let stop_play = stop_flag.clone();
+            let spk_lvl_bg = speaker_level_bits.clone();
+            let play_worker = thread::Builder::new()
+                .name("hermes-live-play".to_string())
+                .spawn(move || {
+                    let fmt = WaveFormatEx {
+                        w_format_tag: WAVE_FORMAT_PCM,
+                        n_channels: 1,
+                        n_samples_per_sec: LIVE_RATE,
+                        n_avg_bytes_per_sec: LIVE_RATE * 2,
+                        n_block_align: 2,
+                        w_bits_per_sample: 16,
+                        cb_size: 0,
+                    };
+                    let mut hwo: *mut c_void = std::ptr::null_mut();
+                    let rc =
+                        unsafe { waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) };
+                    if rc != MMSYSERR_NOERROR || hwo.is_null() {
+                        let _ = play_ready_tx.send(Err(format!(
+                            "Could not open 48kHz speaker (waveOutOpen {rc})"
+                        )));
+                        return;
+                    }
+                    let _ = play_ready_tx.send(Ok(()));
+
+                    let hdr_size = std::mem::size_of::<WaveHdr>() as u32;
+                    let mut backing: Vec<Vec<u8>> = (0..LIVE_OUT_BUFFERS)
+                        .map(|_| Vec::with_capacity(LIVE_FRAME_SAMPLES * 2))
+                        .collect();
+                    let mut headers: Vec<WaveHdr> = (0..LIVE_OUT_BUFFERS)
+                        .map(|_| WaveHdr {
+                            lp_data: std::ptr::null_mut(),
+                            dw_buffer_length: 0,
+                            dw_bytes_recorded: 0,
+                            dw_user: 0,
+                            dw_flags: WHDR_DONE,
+                            dw_loops: 0,
+                            lp_next: std::ptr::null_mut(),
+                            reserved: 0,
+                        })
+                        .collect();
+                    let mut prepared = [false; LIVE_OUT_BUFFERS];
+                    let mut next_slot = 0usize;
+                    let mut last_audio_at = std::time::Instant::now() - Duration::from_secs(1);
+
+                    while !stop_play.load(Ordering::Acquire) {
+                        match play_rx.recv_timeout(Duration::from_millis(50)) {
+                            Ok(LivePlaybackCmd::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                break;
+                            }
+                            Ok(LivePlaybackCmd::Flush) => {
+                                unsafe { waveOutReset(hwo) };
+                                for i in 0..LIVE_OUT_BUFFERS {
+                                    if prepared[i] {
+                                        unsafe { waveOutUnprepareHeader(hwo, &mut headers[i], hdr_size) };
+                                        prepared[i] = false;
+                                    }
+                                    headers[i].dw_flags = WHDR_DONE;
+                                }
+                                spk_lvl_bg.store(0.0f32.to_bits(), Ordering::Relaxed);
+                            }
+                            Ok(LivePlaybackCmd::Samples(samples)) => {
+                                if samples.is_empty() {
+                                    continue;
+                                }
+                                let rms = compute_pcm16_rms(&samples);
+                                spk_lvl_bg.store(rms.to_bits(), Ordering::Relaxed);
+                                last_audio_at = std::time::Instant::now();
+
+                                // Pick a finished buffer slot (wait briefly if all 16 are in flight).
+                                let mut chosen = None;
+                                for _ in 0..20 {
+                                    for offset in 0..LIVE_OUT_BUFFERS {
+                                        let i = (next_slot + offset) % LIVE_OUT_BUFFERS;
+                                        let flags =
+                                            unsafe { std::ptr::read_volatile(&headers[i].dw_flags) };
+                                        if !prepared[i] || (flags & WHDR_DONE) != 0 {
+                                            chosen = Some(i);
+                                            next_slot = (i + 1) % LIVE_OUT_BUFFERS;
+                                            break;
+                                        }
+                                    }
+                                    if chosen.is_some() {
+                                        break;
+                                    }
+                                    thread::sleep(Duration::from_millis(5));
+                                }
+                                let Some(slot) = chosen else {
+                                    continue;
+                                };
+                                if prepared[slot] {
+                                    unsafe {
+                                        waveOutUnprepareHeader(hwo, &mut headers[slot], hdr_size)
+                                    };
+                                    prepared[slot] = false;
+                                }
+                                let buf = &mut backing[slot];
+                                buf.clear();
+                                buf.reserve(samples.len() * 2);
+                                for s in samples {
+                                    buf.extend_from_slice(&s.to_le_bytes());
+                                }
+                                headers[slot] = WaveHdr {
+                                    lp_data: buf.as_mut_ptr(),
+                                    dw_buffer_length: buf.len() as u32,
+                                    dw_bytes_recorded: 0,
+                                    dw_user: 0,
+                                    dw_flags: 0,
+                                    dw_loops: 0,
+                                    lp_next: std::ptr::null_mut(),
+                                    reserved: 0,
+                                };
+                                unsafe {
+                                    if waveOutPrepareHeader(hwo, &mut headers[slot], hdr_size)
+                                        == MMSYSERR_NOERROR
+                                    {
+                                        prepared[slot] = true;
+                                        let _ = waveOutWrite(hwo, &mut headers[slot], hdr_size);
+                                    }
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                if last_audio_at.elapsed() >= Duration::from_millis(250) {
+                                    spk_lvl_bg.store(0.0f32.to_bits(), Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    }
+
+                    unsafe { waveOutReset(hwo) };
+                    for i in 0..LIVE_OUT_BUFFERS {
+                        if prepared[i] {
+                            unsafe { waveOutUnprepareHeader(hwo, &mut headers[i], hdr_size) };
+                        }
+                    }
+                    unsafe { waveOutClose(hwo) };
+                })
+                .map_err(|e| format!("Could not spawn live playback thread: {e}"))?;
+
+            let cap_res = cap_ready_rx
+                .recv()
+                .map_err(|_| "Live mic thread failed to start".to_string())?;
+            let play_res = play_ready_rx
+                .recv()
+                .map_err(|_| "Live playback thread failed to start".to_string())?;
+            if let Err(e) = cap_res.and(play_res) {
+                stop_flag.store(true, Ordering::Release);
+                let _ = play_tx.try_send(LivePlaybackCmd::Stop);
+                let _ = cap_worker.join();
+                let _ = play_worker.join();
+                return Err(e);
+            }
+
+            Ok((
+                Self {
+                    stop_flag,
+                    play_tx,
+                    mic_level_bits,
+                    speaker_level_bits,
+                    cap_worker: Some(cap_worker),
+                    play_worker: Some(play_worker),
+                },
+                mic_rx,
+            ))
+        }
+
+        pub fn play_samples(&self, samples: Vec<i16>) {
+            let _ = self.play_tx.try_send(LivePlaybackCmd::Samples(samples));
+        }
+
+        pub fn flush_playback(&self) {
+            let _ = self.play_tx.try_send(LivePlaybackCmd::Flush);
+        }
+
+        pub fn mic_level(&self) -> f32 {
+            f32::from_bits(self.mic_level_bits.load(Ordering::Relaxed))
+        }
+
+        pub fn speaker_level(&self) -> f32 {
+            f32::from_bits(self.speaker_level_bits.load(Ordering::Relaxed))
+        }
+
+        pub fn stop(&mut self) {
+            if !self.stop_flag.swap(true, Ordering::AcqRel) {
+                let _ = self.play_tx.try_send(LivePlaybackCmd::Stop);
+            }
+            if let Some(w) = self.cap_worker.take() {
+                let _ = w.join();
+            }
+            if let Some(w) = self.play_worker.take() {
+                let _ = w.join();
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(super) const TEST_MAX_RECORD_SAMPLES: usize = MAX_RECORD_SAMPLES;
 }
@@ -687,10 +1036,33 @@ mod win_impl {
             let _ = child.wait();
         }
     }
+
+    pub struct LiveDuplexAudio;
+
+    impl LiveDuplexAudio {
+        pub fn start() -> Result<(Self, std::sync::mpsc::Receiver<Vec<i16>>), String> {
+            Err("Pure-Rust live duplex audio is currently implemented on Windows".to_string())
+        }
+
+        pub fn play_samples(&self, _samples: Vec<i16>) {}
+
+        pub fn flush_playback(&self) {}
+
+        pub fn mic_level(&self) -> f32 {
+            0.0
+        }
+
+        pub fn speaker_level(&self) -> f32 {
+            0.0
+        }
+
+        pub fn stop(&mut self) {}
+    }
 }
 
 pub use win_impl::{
-    NativeAudioRecorder, play_audio_bytes, play_audio_bytes_with_done, stop_audio_playback,
+    LiveDuplexAudio, NativeAudioRecorder, play_audio_bytes, play_audio_bytes_with_done,
+    stop_audio_playback,
 };
 
 #[cfg(test)]

@@ -839,6 +839,25 @@ pub enum AppCommand {
     StopLiveVoice {
         profile: String,
     },
+    StartGptLive {
+        profile: String,
+        history: Vec<Value>,
+    },
+    GptLiveSpeak {
+        delegation_id: Option<String>,
+        text: String,
+    },
+    GptLiveSetMuted {
+        muted: bool,
+    },
+    GptLiveSkipSpeech,
+    StopGptLive,
+    SubmitVoiceDelegation {
+        profile: String,
+        session_id: String,
+        text: String,
+        voice_context: String,
+    },
     OpenCanonicalBotChat {
         profile: String,
     },
@@ -1314,6 +1333,28 @@ pub enum GatewayUiUpdate {
     LiveVoiceSessionState {
         active: bool,
         notice: Option<String>,
+    },
+    GptLiveConnected {
+        protocol: String,
+        notice: Option<String>,
+    },
+    GptLiveLevel {
+        mic: f32,
+        speaker: f32,
+        speaking: bool,
+    },
+    GptLiveTranscript {
+        speaker: String,
+        delta: String,
+    },
+    GptLiveDelegation {
+        delegation_id: String,
+        prompt: String,
+        voice_context: String,
+    },
+    GptLiveClosed {
+        reason: String,
+        fallback_to_chained: bool,
     },
     ProviderUsageLoaded {
         cards: Vec<ProviderUsageCard>,

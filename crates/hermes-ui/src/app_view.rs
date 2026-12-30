@@ -2200,7 +2200,18 @@ impl HermesAppView {
                         let txt = last.text.clone();
                         self.queue_remote_images_for_text(&txt);
                         if self.state.voice_call_active {
-                            if !txt.trim().is_empty() {
+                            if self.state.voice_call_is_gpt_live {
+                                if !txt.trim().is_empty() {
+                                    let _ = self.cmd_tx.send(AppCommand::GptLiveSpeak {
+                                        delegation_id: self.state.gpt_live_delegation_id.take(),
+                                        text: txt,
+                                    });
+                                }
+                                if !self.state.voice_call_muted {
+                                    self.state.voice_call_phase =
+                                        crate::state::VoiceCallPhase::Listening;
+                                }
+                            } else if !txt.trim().is_empty() {
                                 self.state.voice_call_phase =
                                     crate::state::VoiceCallPhase::Speaking;
                                 self.speak_message(txt, cx);
@@ -2566,10 +2577,111 @@ impl HermesAppView {
                 self.state.voice_speaking = speaking;
                 if !speaking
                     && self.state.voice_call_active
+                    && !self.state.voice_call_is_gpt_live
                     && self.state.voice_call_phase == crate::state::VoiceCallPhase::Speaking
                     && !self.state.voice_call_muted
                 {
                     self.begin_voice_call_listening(cx);
+                }
+            }
+            GatewayUiUpdate::GptLiveConnected { protocol, notice } => {
+                if self.state.voice_call_active && self.state.voice_call_is_gpt_live {
+                    self.state.voice_call_phase = crate::state::VoiceCallPhase::Listening;
+                    self.state.voice_notice = notice.or_else(|| {
+                        Some(format!("GPT-Live connected ({protocol}) — speak naturally."))
+                    });
+                }
+            }
+            GatewayUiUpdate::GptLiveLevel {
+                mic,
+                speaker,
+                speaking,
+            } => {
+                if self.state.voice_call_active && self.state.voice_call_is_gpt_live {
+                    self.state.voice_call_level = if speaking { speaker } else { mic };
+                    if !self.state.voice_call_muted
+                        && self.state.voice_call_phase != crate::state::VoiceCallPhase::Thinking
+                    {
+                        self.state.voice_call_phase = if speaking {
+                            crate::state::VoiceCallPhase::Speaking
+                        } else {
+                            crate::state::VoiceCallPhase::Listening
+                        };
+                    }
+                }
+            }
+            GatewayUiUpdate::GptLiveTranscript { speaker: _, delta } => {
+                if self.state.voice_call_active && self.state.voice_call_is_gpt_live {
+                    self.state.voice_call_caption.push_str(&delta);
+                    let max_chars = 120;
+                    if self.state.voice_call_caption.chars().count() > max_chars {
+                        let tail: String = self
+                            .state
+                            .voice_call_caption
+                            .chars()
+                            .rev()
+                            .take(max_chars)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        self.state.voice_call_caption = tail;
+                    }
+                }
+            }
+            GatewayUiUpdate::GptLiveDelegation {
+                delegation_id,
+                prompt,
+                voice_context,
+            } => {
+                if self.state.voice_call_active
+                    && self.state.voice_call_is_gpt_live
+                    && let Some(key) = self.state.active_key().cloned()
+                {
+                    self.state.gpt_live_delegation_id = Some(delegation_id);
+                    self.state.voice_call_phase = crate::state::VoiceCallPhase::Thinking;
+                    let _ = self.cmd_tx.send(AppCommand::SubmitVoiceDelegation {
+                        profile: key.profile,
+                        session_id: key.session_id,
+                        text: prompt,
+                        voice_context,
+                    });
+                }
+            }
+            GatewayUiUpdate::GptLiveClosed {
+                reason,
+                fallback_to_chained,
+            } => {
+                if self.state.voice_call_is_gpt_live {
+                    if fallback_to_chained && self.state.voice_call_active {
+                        self.state.voice_call_is_gpt_live = false;
+                        self.state.gpt_live_delegation_id = None;
+                        self.state.voice_call_caption.clear();
+                        self.state.voice_call_engine = "chained".to_string();
+                        self.state.voice_notice = Some(format!(
+                            "GPT-Live unavailable ({reason}) — switched to Chained Voice Chat."
+                        ));
+                        let profile = self.state.active_profile.clone();
+                        let _ = self.cmd_tx.send(AppCommand::SetVoiceSttLease {
+                            profile: profile.clone(),
+                            active: true,
+                        });
+                        let _ = self.cmd_tx.send(AppCommand::SetVoiceTtsLease {
+                            profile,
+                            active: true,
+                        });
+                        self.begin_voice_call_listening(cx);
+                    } else {
+                        self.state.voice_call_active = false;
+                        self.state.voice_call_is_gpt_live = false;
+                        self.state.live_voice_active = false;
+                        self.state.voice_call_muted = false;
+                        self.state.gpt_live_delegation_id = None;
+                        self.state.voice_call_caption.clear();
+                        self.state.voice_call_level = 0.0;
+                        self.state.voice_call_phase = crate::state::VoiceCallPhase::Idle;
+                        self.state.voice_notice = Some(format!("GPT-Live ended ({reason})."));
+                    }
                 }
             }
             GatewayUiUpdate::ScreenStatusData {
@@ -5125,10 +5237,57 @@ impl HermesAppView {
         self.state.voice_call_muted = false;
         self.state.voice_call_engine = resolved.clone();
         self.state.voice_engine_menu_open = false;
+        self.state.voice_call_caption.clear();
+        self.state.gpt_live_delegation_id = None;
+
+        if resolved == "gpt-live" {
+            self.state.voice_call_is_gpt_live = true;
+            self.state.voice_call_phase = crate::state::VoiceCallPhase::Connecting;
+            self.state.voice_notice = Some("Connecting to GPT-Live (pure Rust)…".to_string());
+            let history: Vec<serde_json::Value> = self
+                .state
+                .active_transcript()
+                .map(|tr| {
+                    tr.messages
+                        .iter()
+                        .filter(|m| {
+                            matches!(
+                                m.role,
+                                crate::state::MessageRole::User
+                                    | crate::state::MessageRole::Assistant
+                            ) && !m.text.trim().is_empty()
+                        })
+                        .rev()
+                        .take(12)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .map(|m| {
+                            serde_json::json!({
+                                "role": if m.role == crate::state::MessageRole::User {
+                                    "user"
+                                } else {
+                                    "assistant"
+                                },
+                                "content": m.text,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let _ = self.cmd_tx.send(AppCommand::StartGptLive {
+                profile: self.state.active_profile.clone(),
+                history,
+            });
+            cx.notify();
+            return;
+        }
+
+        self.state.voice_call_is_gpt_live = false;
         self.state.voice_notice = Some(if resolved != "chained" && resolved != "auto" {
             let label = crate::voice_page::voice_mode_display_label(&resolved);
             format!(
-                "Voice Chat active (running Chained STT→TTS while pure-Rust {label} WebRTC is in progress)"
+                "Voice Chat active (running Chained STT→TTS for {label})"
             )
         } else {
             "Voice Chat active — speak naturally.".to_string()
@@ -5246,6 +5405,19 @@ impl HermesAppView {
         }
         let next_muted = !self.state.voice_call_muted;
         self.state.voice_call_muted = next_muted;
+        if self.state.voice_call_is_gpt_live {
+            let _ = self.cmd_tx.send(AppCommand::GptLiveSetMuted { muted: next_muted });
+            self.state.voice_call_phase = if next_muted {
+                crate::state::VoiceCallPhase::Muted
+            } else {
+                crate::state::VoiceCallPhase::Listening
+            };
+            if next_muted {
+                self.state.voice_call_level = 0.0;
+            }
+            cx.notify();
+            return;
+        }
         if next_muted {
             self.audio_recorder.take();
             self.state.voice_recording = false;
@@ -5262,6 +5434,14 @@ impl HermesAppView {
     }
 
     pub fn skip_voice_call_speech(&mut self, cx: &mut Context<Self>) {
+        if self.state.voice_call_is_gpt_live {
+            let _ = self.cmd_tx.send(AppCommand::GptLiveSkipSpeech);
+            if !self.state.voice_call_muted {
+                self.state.voice_call_phase = crate::state::VoiceCallPhase::Listening;
+            }
+            cx.notify();
+            return;
+        }
         self.stop_speaking(cx);
         if self.state.voice_call_active && !self.state.voice_call_muted {
             self.begin_voice_call_listening(cx);
@@ -5270,21 +5450,28 @@ impl HermesAppView {
 
     pub fn stop_voice_call(&mut self, cx: &mut Context<Self>) {
         self.audio_recorder.take();
-        let profile = self.state.active_profile.clone();
-        let _ = self.cmd_tx.send(AppCommand::StopAudioPlayback);
-        let _ = self.cmd_tx.send(AppCommand::SetVoiceSttLease {
-            profile: profile.clone(),
-            active: false,
-        });
-        let _ = self.cmd_tx.send(AppCommand::SetVoiceTtsLease {
-            profile,
-            active: false,
-        });
+        if self.state.voice_call_is_gpt_live {
+            let _ = self.cmd_tx.send(AppCommand::StopGptLive);
+        } else {
+            let profile = self.state.active_profile.clone();
+            let _ = self.cmd_tx.send(AppCommand::StopAudioPlayback);
+            let _ = self.cmd_tx.send(AppCommand::SetVoiceSttLease {
+                profile: profile.clone(),
+                active: false,
+            });
+            let _ = self.cmd_tx.send(AppCommand::SetVoiceTtsLease {
+                profile,
+                active: false,
+            });
+        }
         self.state.voice_recording = false;
         self.state.voice_speaking = false;
         self.state.voice_call_active = false;
+        self.state.voice_call_is_gpt_live = false;
         self.state.live_voice_active = false;
         self.state.voice_call_muted = false;
+        self.state.gpt_live_delegation_id = None;
+        self.state.voice_call_caption.clear();
         self.state.voice_call_phase = crate::state::VoiceCallPhase::Idle;
         self.state.voice_call_level = 0.0;
         self.state.voice_notice = Some("Voice Chat ended.".to_string());
