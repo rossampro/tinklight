@@ -503,6 +503,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                 profile,
                 session_id,
                 admission_id,
+                text,
             } => {
                 let cl = client.clone();
                 let tx = ui_tx.clone();
@@ -519,6 +520,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                 session_id,
                                 admission_id,
                                 promoted: true,
+                                fallback_text: text,
                             });
                         }
                         Err(e) => {
@@ -564,6 +566,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                         session_id,
                                         admission_id,
                                         promoted: false,
+                                        fallback_text: None,
                                     });
                                 }
                                 _ => {
@@ -600,6 +603,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                             session_id,
                             admission_id,
                             promoted: false,
+                            fallback_text: None,
                         });
                     }
                 });
@@ -639,6 +643,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                 mut text,
                 attachments,
                 redirect,
+                optimistic_msg_id,
             } => {
                 let cl = client.clone();
                 let tx = ui_tx.clone();
@@ -673,31 +678,50 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     };
                     match cl.call_typed_raw(method, &params, 20_000).await {
                         Ok(val) => {
-                            let rejected =
-                                val.get("status").and_then(Value::as_str) == Some("rejected");
-                            let undelivered =
-                                val.get("delivered").and_then(Value::as_bool) == Some(false);
-                            if rejected && undelivered {
-                                submit_prompt(
-                                    &cl,
-                                    &tx,
-                                    &profile,
-                                    &session_id,
-                                    text,
-                                    Vec::new(),
-                                    true,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                )
-                                .await;
+                            if val.get("voice_stopped").and_then(Value::as_bool) == Some(true) {
+                                if let Some(msg_id) = optimistic_msg_id {
+                                    let _ = tx.send(GatewayUiUpdate::LiveCorrectionReverted {
+                                        profile,
+                                        session_id,
+                                        message_id: msg_id,
+                                    });
+                                }
+                            } else {
+                                let rejected =
+                                    val.get("status").and_then(Value::as_str) == Some("rejected");
+                                let undelivered =
+                                    val.get("delivered").and_then(Value::as_bool) == Some(false);
+                                if rejected && undelivered {
+                                    let was_queued = submit_prompt(
+                                        &cl,
+                                        &tx,
+                                        &profile,
+                                        &session_id,
+                                        text,
+                                        Vec::new(),
+                                        true,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                    )
+                                    .await;
+                                    if was_queued
+                                        && let Some(msg_id) = optimistic_msg_id
+                                    {
+                                        let _ = tx.send(GatewayUiUpdate::LiveCorrectionReverted {
+                                            profile,
+                                            session_id,
+                                            message_id: msg_id,
+                                        });
+                                    }
+                                }
                             }
                         }
                         Err(e) => {
                             log_line("WARN", &format!("{method} failed: {e}"));
-                            submit_prompt(
+                            let was_queued = submit_prompt(
                                 &cl,
                                 &tx,
                                 &profile,
@@ -712,6 +736,15 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                 None,
                             )
                             .await;
+                            if was_queued
+                                && let Some(msg_id) = optimistic_msg_id
+                            {
+                                let _ = tx.send(GatewayUiUpdate::LiveCorrectionReverted {
+                                    profile,
+                                    session_id,
+                                    message_id: msg_id,
+                                });
+                            }
                         }
                     }
                 });
@@ -2057,7 +2090,7 @@ async fn submit_prompt(
     mut api_text: Option<String>,
     surface: Option<String>,
     voice_context: Option<String>,
-) {
+) -> bool {
     let staged_refs = if attachments.is_empty() {
         Vec::new()
     } else {
@@ -2156,6 +2189,9 @@ async fn submit_prompt(
                     can_steer,
                     can_replace,
                 });
+                true
+            } else {
+                false
             }
         }
         Err(e) => {
@@ -2167,6 +2203,7 @@ async fn submit_prompt(
                 session_id: Some(session_id.to_string()),
                 message: format!("Prompt failed: {e}"),
             });
+            false
         }
     }
 }

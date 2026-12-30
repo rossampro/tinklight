@@ -135,6 +135,7 @@ pub enum AppCommand {
         profile: String,
         session_id: String,
         admission_id: String,
+        text: Option<String>,
     },
     CancelQueued {
         profile: String,
@@ -154,6 +155,7 @@ pub enum AppCommand {
         text: String,
         attachments: Vec<PendingAttachment>,
         redirect: bool,
+        optimistic_msg_id: Option<String>,
     },
     SetBusyMode {
         profile: String,
@@ -1058,6 +1060,12 @@ pub enum GatewayUiUpdate {
         session_id: String,
         admission_id: String,
         promoted: bool,
+        fallback_text: Option<String>,
+    },
+    LiveCorrectionReverted {
+        profile: String,
+        session_id: String,
+        message_id: String,
     },
     SubagentsList {
         profile: String,

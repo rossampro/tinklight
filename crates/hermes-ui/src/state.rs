@@ -1603,6 +1603,26 @@ impl TranscriptState {
             last.streaming = false;
         }
     }
+
+    pub fn append_steered_user_message(&mut self, display_text: String) -> String {
+        self.finish_streaming_placeholder();
+        let msg = ChatMessage::user(display_text);
+        let id = msg.id.clone();
+        self.messages.push(msg);
+        self.running = true;
+        self.failed = false;
+        self.ensure_streaming_assistant();
+        id
+    }
+
+    pub fn remove_message_by_id(&mut self, message_id: &str) -> bool {
+        if let Some(pos) = self.messages.iter().position(|m| m.id == message_id) {
+            self.messages.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 fn resume_effective_running(res: &SessionResumeResult) -> bool {
@@ -6734,5 +6754,37 @@ mod tests {
         st.set_session_unread_local("default", "s-u1", true);
         assert!(st.is_session_unread("default", "s-u1"));
         assert_eq!(st.inbox_unread_count, 1);
+    }
+
+    #[test]
+    fn append_steered_user_message_seals_stream_and_revert_removes_it() {
+        let mut tr = TranscriptState::default();
+        tr.ensure_streaming_assistant().text = "Working on step 1".to_string();
+        let steered_id = tr.append_steered_user_message("Focus on step 2".to_string());
+        assert_eq!(tr.messages.len(), 3);
+        assert_eq!(tr.messages[0].role, MessageRole::Assistant);
+        assert!(!tr.messages[0].streaming);
+        assert_eq!(tr.messages[0].text, "Working on step 1");
+        assert_eq!(tr.messages[1].role, MessageRole::User);
+        assert_eq!(tr.messages[1].text, "Focus on step 2");
+        assert_eq!(tr.messages[2].role, MessageRole::Assistant);
+        assert!(tr.messages[2].streaming);
+        assert!(tr.running);
+        assert!(!tr.failed);
+
+        // Removing the optimistic bubble leaves the sealed assistant message and placeholder.
+        assert!(tr.remove_message_by_id(&steered_id));
+        assert!(!tr.remove_message_by_id(&steered_id));
+        assert_eq!(tr.messages.len(), 2);
+
+        // Empty streaming placeholder before a steer is dropped rather than left blank.
+        let mut tr_empty = TranscriptState::default();
+        tr_empty.ensure_streaming_assistant();
+        let _ = tr_empty.append_steered_user_message("Check logs".to_string());
+        assert_eq!(tr_empty.messages.len(), 2);
+        assert_eq!(tr_empty.messages[0].role, MessageRole::User);
+        assert_eq!(tr_empty.messages[0].text, "Check logs");
+        assert_eq!(tr_empty.messages[1].role, MessageRole::Assistant);
+        assert!(tr_empty.messages[1].streaming);
     }
 }

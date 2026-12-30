@@ -1857,21 +1857,36 @@ impl HermesAppView {
                 session_id,
                 admission_id,
                 promoted,
+                fallback_text,
             } => {
                 let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
-                if let Some(tr) = self.state.transcripts.get_mut(&key)
-                    && let Some(pos) = tr
+                if let Some(tr) = self.state.transcripts.get_mut(&key) {
+                    let removed = tr
                         .queued_prompts
                         .iter()
                         .position(|q| q.admission_id == admission_id)
-                {
-                    let item = tr.queued_prompts.remove(pos);
-                    if promoted {
-                        tr.messages.push(ChatMessage::user(item.text));
-                        tr.running = true;
-                        tr.ensure_streaming_assistant();
+                        .map(|pos| tr.queued_prompts.remove(pos).text);
+                    if promoted
+                        && let Some(text) = removed.or(fallback_text)
+                        && !text.trim().is_empty()
+                    {
+                        tr.append_steered_user_message(text);
+                        self.ensure_spinner_running(cx);
                         self.sync_transcript_list_len();
+                        self.transcript_list.scroll_to_end();
                     }
+                }
+            }
+            GatewayUiUpdate::LiveCorrectionReverted {
+                profile,
+                session_id,
+                message_id,
+            } => {
+                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                if let Some(tr) = self.state.transcripts.get_mut(&key)
+                    && tr.remove_message_by_id(&message_id)
+                {
+                    self.sync_transcript_list_len();
                 }
             }
             GatewayUiUpdate::SubagentsList {
@@ -5966,10 +5981,21 @@ impl HermesAppView {
 
     pub fn steer_queued_prompt(&mut self, admission_id: String, cx: &mut Context<Self>) {
         if let Some(key) = self.state.active_key().cloned() {
+            let text = self
+                .state
+                .transcripts
+                .get(&key)
+                .and_then(|tr| {
+                    tr.queued_prompts
+                        .iter()
+                        .find(|q| q.admission_id == admission_id)
+                        .map(|q| q.text.clone())
+                });
             let _ = self.cmd_tx.send(AppCommand::SteerQueued {
                 profile: key.profile,
                 session_id: key.session_id,
                 admission_id,
+                text,
             });
             cx.notify();
         }
@@ -6435,6 +6461,81 @@ impl HermesAppView {
                 cx.notify();
                 return;
             }
+            if cmd_head == "/steer" {
+                let attachments = std::mem::take(&mut self.state.attached_files);
+                if cmd_arg.is_empty() && attachments.is_empty() {
+                    if let Some(tr) = self.state.active_transcript_mut() {
+                        tr.messages.push(ChatMessage::system_note(
+                            "Usage: /steer <instruction>".to_string(),
+                        ));
+                        self.sync_transcript_list_len();
+                    }
+                    cx.notify();
+                    return;
+                }
+                if let Some(key) = self.state.active_key().cloned() {
+                    let (is_running, exec_gen) = self
+                        .state
+                        .transcripts
+                        .get(&key)
+                        .map(|t| (t.running, t.execution_generation))
+                        .unwrap_or((false, 0));
+                    let display_text = format_prompt_display_text(cmd_arg, &attachments);
+                    self.state.drafts.remove(&key.session_id);
+                    self.state.touch_session_activity(&key.profile, &key.session_id);
+                    if is_running {
+                        let optimistic_msg_id = self
+                            .state
+                            .transcripts
+                            .entry(key.clone())
+                            .or_default()
+                            .append_steered_user_message(display_text);
+                        self.ensure_spinner_running(cx);
+                        self.sync_transcript_list_len();
+                        self.transcript_list.scroll_to_end();
+                        let _ = self.cmd_tx.send(AppCommand::LiveSteerOrRedirect {
+                            profile: key.profile,
+                            session_id: key.session_id,
+                            execution_generation: exec_gen,
+                            text: cmd_arg.to_string(),
+                            attachments,
+                            redirect: false,
+                            optimistic_msg_id: Some(optimistic_msg_id),
+                        });
+                    } else {
+                        let tr = self.state.transcripts.entry(key.clone()).or_default();
+                        tr.messages.push(ChatMessage::user(display_text));
+                        tr.running = true;
+                        tr.failed = false;
+                        tr.ensure_streaming_assistant();
+                        self.ensure_spinner_running(cx);
+                        self.sync_transcript_list_len();
+                        self.transcript_list.scroll_to_end();
+                        let _ = self.cmd_tx.send(AppCommand::SubmitPrompt {
+                            profile: key.profile,
+                            session_id: key.session_id,
+                            text: cmd_arg.to_string(),
+                            attachments,
+                            queued: false,
+                            reply_to: None,
+                            goal_resume: None,
+                            api_text: None,
+                        });
+                    }
+                    cx.notify();
+                    return;
+                }
+                let _ = self.cmd_tx.send(AppCommand::CreateSession {
+                    profile: self.state.active_profile.clone(),
+                    initial_prompt: Some(cmd_arg.to_string()),
+                    attachments,
+                    reply_to: None,
+                    project_id: None,
+                    cwd: None,
+                });
+                cx.notify();
+                return;
+            }
             if let Some(route) = parse_slash_mutation_route(&trimmed) {
                 match route {
                     SlashMutationRoute::Compress(focus) => {
@@ -6568,6 +6669,18 @@ impl HermesAppView {
             .map(|t| (t.running, t.busy_mode, t.execution_generation))
             .unwrap_or((false, crate::state::BusyInputMode::Queue, 0));
         if is_running && busy_mode != crate::state::BusyInputMode::Queue {
+            let display_text = format_prompt_display_text(&trimmed, &attachments);
+            let optimistic_msg_id = self
+                .state
+                .transcripts
+                .entry(key.clone())
+                .or_default()
+                .append_steered_user_message(display_text);
+            self.state.drafts.remove(&key.session_id);
+            self.state.touch_session_activity(&key.profile, &key.session_id);
+            self.ensure_spinner_running(cx);
+            self.sync_transcript_list_len();
+            self.transcript_list.scroll_to_end();
             let _ = self.cmd_tx.send(AppCommand::LiveSteerOrRedirect {
                 profile: key.profile,
                 session_id: key.session_id,
@@ -6575,26 +6688,14 @@ impl HermesAppView {
                 text: trimmed,
                 attachments,
                 redirect: busy_mode == crate::state::BusyInputMode::Redirect,
+                optimistic_msg_id: Some(optimistic_msg_id),
             });
             cx.notify();
             return;
         }
         if !is_running {
             let tr = self.state.transcripts.entry(key.clone()).or_default();
-            let display_text = if attachments.is_empty() {
-                trimmed.clone()
-            } else {
-                let refs = attachments
-                    .iter()
-                    .map(|a| format!("[Attachment: {}]", a.display_name()))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if trimmed.is_empty() {
-                    refs
-                } else {
-                    format!("{trimmed}\n\n{refs}")
-                }
-            };
+            let display_text = format_prompt_display_text(&trimmed, &attachments);
             tr.messages.push(ChatMessage::user(display_text));
             tr.running = true;
             tr.failed = false;
@@ -7388,6 +7489,23 @@ fn parse_slash_mutation_route(input: &str) -> Option<SlashMutationRoute> {
             Some(SlashMutationRoute::Reasoning(norm.to_string()))
         }
         _ => None,
+    }
+}
+
+fn format_prompt_display_text(text: &str, attachments: &[crate::bridge::PendingAttachment]) -> String {
+    if attachments.is_empty() {
+        text.to_string()
+    } else {
+        let refs = attachments
+            .iter()
+            .map(|a| format!("[Attachment: {}]", a.display_name()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.is_empty() {
+            refs
+        } else {
+            format!("{text}\n\n{refs}")
+        }
     }
 }
 
