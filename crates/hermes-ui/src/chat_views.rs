@@ -4482,6 +4482,50 @@ pub fn render_composer(
         wrapper = wrapper.child(call_bar);
     }
 
+    if let Some(note) = view
+        .state
+        .voice_notice
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let dismiss_hover = to_hsla(p.surface_hover);
+        wrapper = wrapper.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .w_full()
+                .max_w(px(780.0))
+                .mb(px(6.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(10.0))
+                .bg(to_hsla(p.elevated))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
+                .text_size(hermes_theme::ui_px(TYPE_META))
+                .text_color(to_hsla(p.text_secondary))
+                .child(div().flex_1().min_w_0().child(note))
+                .child(
+                    div()
+                        .id("composer-voice-notice-dismiss")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .px(px(4.0))
+                        .rounded(px(4.0))
+                        .text_color(to_hsla(p.text_tertiary))
+                        .hover(move |s| s.bg(dismiss_hover))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.state.voice_notice = None;
+                            cx.notify();
+                        }))
+                        .child("×"),
+                ),
+        );
+    }
+
     // Attached files / pasted images strip.
     if !view.state.attached_files.is_empty() {
         let mut strip = div()

@@ -41,7 +41,7 @@ impl GatewayHttpClient {
     pub fn new(tickets: Arc<TicketBridge>) -> Self {
         Self {
             http: Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
+                .timeout(std::time::Duration::from_secs(50))
                 .build()
                 .unwrap_or_default(),
             tickets,

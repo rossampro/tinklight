@@ -1413,12 +1413,20 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                 let tx = ui_tx.clone();
                 tokio::spawn(async move {
                     let Some(ep) = ep_slot.lock().await.clone() else {
+                        hermes_host::log_line("WARN", "gpt-live: cannot start — not connected to gateway");
                         let _ = tx.send(GatewayUiUpdate::GptLiveClosed {
                             reason: "Not connected to gateway.".to_string(),
                             fallback_to_chained: true,
                         });
                         return;
                     };
+                    hermes_host::log_line(
+                        "INFO",
+                        &format!(
+                            "gpt-live: dispatching start profile={profile} history_items={}",
+                            history.len()
+                        ),
+                    );
                     let tx_ev = tx.clone();
                     match hermes_gateway::GptLiveHandle::start(
                         http,
@@ -1463,11 +1471,13 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                                 });
                             }
                             hermes_gateway::GptLiveEvent::Error(msg) => {
+                                hermes_host::log_line("WARN", &format!("gpt-live: server error: {msg}"));
                                 let _ = tx_ev.send(GatewayUiUpdate::VoiceNotice(format!(
                                     "GPT-Live: {msg}"
                                 )));
                             }
                             hermes_gateway::GptLiveEvent::Closed(reason) => {
+                                hermes_host::log_line("INFO", &format!("gpt-live: closed ({reason})"));
                                 let _ = tx_ev.send(GatewayUiUpdate::GptLiveClosed {
                                     reason,
                                     fallback_to_chained: false,
@@ -1483,6 +1493,7 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                             }
                         }
                         Err(e) => {
+                            hermes_host::log_line("WARN", &format!("gpt-live: start failed: {e}"));
                             let _ = tx.send(GatewayUiUpdate::GptLiveClosed {
                                 reason: e,
                                 fallback_to_chained: true,

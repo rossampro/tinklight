@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hermes_host::LiveDuplexAudio;
+use hermes_host::{LiveDuplexAudio, log_line};
 use hermes_protocol::GatewayEndpoint;
 use rusty_opus::{Application, OpusDecoder, OpusEncoder};
 use serde_json::{Value, json};
@@ -281,6 +281,14 @@ impl GptLiveHandle {
             .ok_or_else(|| "Failed to create WebRTC SDP offer".to_string())?;
         let offer_sdp = normalize_sdp_crlf(&offer.to_sdp_string());
 
+        log_line(
+            "INFO",
+            &format!(
+                "gpt-live: starting session profile={profile} history_items={} local_cand={local_candidate_addr}",
+                history.len()
+            ),
+        );
+
         let resp = http
             .post_json(
                 &endpoint,
@@ -293,7 +301,11 @@ impl GptLiveHandle {
                 }),
             )
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                let msg = e.to_string();
+                log_line("WARN", &format!("gpt-live: session request failed: {msg}"));
+                msg
+            })?;
 
         let release_id = resp
             .get("release_id")
@@ -328,22 +340,37 @@ impl GptLiveHandle {
             .and_then(Value::as_str)
             .map(ToString::to_string);
 
+        log_line(
+            "INFO",
+            &format!(
+                "gpt-live: session negotiated protocol={} session_id={:?} has_release={}",
+                protocol.as_str(),
+                session_id,
+                release_id.is_some()
+            ),
+        );
+
         let answer = SdpAnswer::from_sdp_string(answer_sdp).map_err(|e| {
             if let Some(rid) = release_id.clone() {
                 spawn_release(http.clone(), endpoint.clone(), profile.clone(), rid);
             }
-            format!("Invalid SDP answer from GPT-Live: {e}")
+            let msg = format!("Invalid SDP answer from GPT-Live: {e}");
+            log_line("WARN", &format!("gpt-live: {msg}"));
+            msg
         })?;
         rtc.sdp_api().accept_answer(pending, answer).map_err(|e| {
             if let Some(rid) = release_id.clone() {
                 spawn_release(http.clone(), endpoint.clone(), profile.clone(), rid);
             }
-            format!("Failed applying GPT-Live SDP answer: {e}")
+            let msg = format!("Failed applying GPT-Live SDP answer: {e}");
+            log_line("WARN", &format!("gpt-live: {msg}"));
+            msg
         })?;
 
         let (audio, mic_rx) = match LiveDuplexAudio::start() {
             Ok(pair) => pair,
             Err(e) => {
+                log_line("WARN", &format!("gpt-live: audio init failed: {e}"));
                 if let Some(rid) = release_id {
                     spawn_release(http, endpoint, profile, rid);
                 }
@@ -377,6 +404,8 @@ impl GptLiveHandle {
                 let mut seq: u64 = 0;
                 let mut rolling_transcript = String::new();
                 let mut last_user_utterance = String::new();
+                let started_at = Instant::now();
+                let mut connected_emitted = false;
                 let mut last_level_at = Instant::now();
                 let close_reason: String;
 
@@ -385,15 +414,25 @@ impl GptLiveHandle {
                     format!("{prefix}_{seq}")
                 };
 
-                on_event(GptLiveEvent::Connected {
-                    protocol,
-                    session_id,
-                    auth_fallback,
-                });
+                let emit_connected = |flag: &mut bool| {
+                    if !*flag {
+                        *flag = true;
+                        on_event(GptLiveEvent::Connected {
+                            protocol,
+                            session_id: session_id.clone(),
+                            auth_fallback: auth_fallback.clone(),
+                        });
+                    }
+                };
 
                 'outer: loop {
                     if stop_bg.load(Ordering::Acquire) {
                         close_reason = "closed".to_string();
+                        break;
+                    }
+                    if !connected_emitted && started_at.elapsed() >= Duration::from_secs(20) {
+                        log_line("WARN", "gpt-live: WebRTC connect timed out after 20s");
+                        close_reason = "webrtc_connect_timeout".to_string();
                         break;
                     }
 
@@ -407,7 +446,12 @@ impl GptLiveHandle {
                             Ok(Output::Event(ev)) => match ev {
                                 Event::ChannelOpen(id, label) => {
                                     if id == dc_id || label == "oai-events" {
+                                        log_line(
+                                            "INFO",
+                                            &format!("gpt-live: data channel open ({label})"),
+                                        );
                                         channel_open = true;
+                                        emit_connected(&mut connected_emitted);
                                         if !greeting_sent
                                             && let Some(ref greet) = greeting
                                         {
@@ -531,6 +575,12 @@ impl GptLiveHandle {
                                                     .and_then(|e| e.get("message"))
                                                     .and_then(Value::as_str)
                                                     .unwrap_or("GPT-Live error");
+                                                log_line(
+                                                    "WARN",
+                                                    &format!(
+                                                        "gpt-live: channel error code={code}: {msg}"
+                                                    ),
+                                                );
                                                 on_event(GptLiveEvent::Error(msg.to_string()));
                                             }
                                         }
@@ -557,15 +607,24 @@ impl GptLiveHandle {
                                         audio.play_samples(pcm);
                                     }
                                 }
-                                Event::IceConnectionStateChange(
-                                    str0m::IceConnectionState::Disconnected,
-                                ) => {
-                                    close_reason = "connection_lost".to_string();
-                                    break 'outer;
+                                Event::IceConnectionStateChange(state) => {
+                                    log_line("INFO", &format!("gpt-live: ICE state -> {state:?}"));
+                                    match state {
+                                        str0m::IceConnectionState::Connected
+                                        | str0m::IceConnectionState::Completed => {
+                                            emit_connected(&mut connected_emitted);
+                                        }
+                                        str0m::IceConnectionState::Disconnected => {
+                                            close_reason = "connection_lost".to_string();
+                                            break 'outer;
+                                        }
+                                        _ => {}
+                                    }
                                 }
                                 _ => {}
                             },
                             Err(e) => {
+                                log_line("WARN", &format!("gpt-live: webrtc_error: {e}"));
                                 close_reason = format!("webrtc_error: {e}");
                                 break 'outer;
                             }
@@ -707,26 +766,24 @@ impl GptLiveHandle {
                                 },
                             )
                         }
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                ErrorKind::WouldBlock | ErrorKind::TimedOut
-                            ) =>
-                        {
+                        Err(e) if is_transient_udp_recv_err(e.kind()) => {
                             Input::Timeout(Instant::now())
                         }
                         Err(e) => {
+                            log_line("WARN", &format!("gpt-live: udp_error: {e}"));
                             close_reason = format!("udp_error: {e}");
                             break 'outer;
                         }
                     };
                     if let Err(e) = rtc.handle_input(input) {
+                        log_line("WARN", &format!("gpt-live: rtc_input_error: {e}"));
                         close_reason = format!("rtc_input_error: {e}");
                         break 'outer;
                     }
                 }
 
                 audio.stop();
+                log_line("INFO", &format!("gpt-live: worker exiting reason={close_reason}"));
                 if let Some(rid) = release_id
                     && let Some(rt) = rt_handle
                 {
@@ -785,6 +842,17 @@ fn normalize_sdp_crlf(raw: &str) -> String {
         out.push('\n');
     }
     out.replace('\n', "\r\n")
+}
+
+fn is_transient_udp_recv_err(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::WouldBlock
+            | ErrorKind::TimedOut
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::Interrupted
+    )
 }
 
 fn discover_local_ip() -> IpAddr {
@@ -888,6 +956,17 @@ mod tests {
         assert!(sdp.ends_with("\r\n"));
         assert!(sdp.contains("opus/48000"));
         assert!(sdp.contains("webrtc-datachannel"));
+    }
+
+    #[test]
+    fn transient_udp_recv_errors_include_windows_conn_reset() {
+        assert!(is_transient_udp_recv_err(ErrorKind::WouldBlock));
+        assert!(is_transient_udp_recv_err(ErrorKind::TimedOut));
+        assert!(is_transient_udp_recv_err(ErrorKind::ConnectionReset));
+        assert!(is_transient_udp_recv_err(ErrorKind::ConnectionRefused));
+        assert!(is_transient_udp_recv_err(ErrorKind::Interrupted));
+        assert!(!is_transient_udp_recv_err(ErrorKind::PermissionDenied));
+        assert!(!is_transient_udp_recv_err(ErrorKind::InvalidInput));
     }
 
     #[test]

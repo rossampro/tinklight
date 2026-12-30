@@ -5260,36 +5260,10 @@ impl HermesAppView {
             self.state.voice_call_is_gpt_live = true;
             self.state.voice_call_phase = crate::state::VoiceCallPhase::Connecting;
             self.state.voice_notice = Some("Connecting to GPT-Live (pure Rust)…".to_string());
-            let history: Vec<serde_json::Value> = self
+            let history = self
                 .state
                 .active_transcript()
-                .map(|tr| {
-                    tr.messages
-                        .iter()
-                        .filter(|m| {
-                            matches!(
-                                m.role,
-                                crate::state::MessageRole::User
-                                    | crate::state::MessageRole::Assistant
-                            ) && !m.text.trim().is_empty()
-                        })
-                        .rev()
-                        .take(12)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .map(|m| {
-                            serde_json::json!({
-                                "role": if m.role == crate::state::MessageRole::User {
-                                    "user"
-                                } else {
-                                    "assistant"
-                                },
-                                "content": m.text,
-                            })
-                        })
-                        .collect()
-                })
+                .map(|tr| crate::voice_page::build_gpt_live_history(&tr.messages))
                 .unwrap_or_default();
             let _ = self.cmd_tx.send(AppCommand::StartGptLive {
                 profile: self.state.active_profile.clone(),

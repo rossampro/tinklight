@@ -27,6 +27,41 @@ pub fn voice_mode_display_label(mode: &str) -> &'static str {
     }
 }
 
+pub fn build_gpt_live_history(messages: &[crate::state::ChatMessage]) -> Vec<Value> {
+    use crate::state::MessageRole;
+    const MAX_MESSAGES: usize = 24;
+    const MAX_CHARS: usize = 6_000;
+
+    let mut budget = MAX_CHARS;
+    let mut out = Vec::new();
+    for msg in messages.iter().rev() {
+        if out.len() >= MAX_MESSAGES {
+            break;
+        }
+        let (role, content_type) = match msg.role {
+            MessageRole::User => ("user", "input_text"),
+            MessageRole::Assistant => ("assistant", "output_text"),
+            _ => continue,
+        };
+        let text = msg.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let char_len = text.chars().count();
+        if char_len > budget {
+            continue;
+        }
+        budget -= char_len;
+        out.push(serde_json::json!({
+            "type": "message",
+            "role": role,
+            "content": [{ "type": content_type, "text": text }],
+        }));
+    }
+    out.reverse();
+    out
+}
+
 pub fn resolve_voice_chat_summary(status: Option<&Value>) -> (String, String, Vec<LiveEngineRow>) {
     let (selected, rows) = parse_live_voice_engines(status);
     let resolved = status
@@ -758,5 +793,64 @@ mod tests {
         assert!(rows.iter().any(|r| r.id == "gemini-live" && !r.ready));
         assert_eq!(voice_mode_display_label("gpt-live"), "GPT-Live");
         assert_eq!(voice_mode_display_label("chained"), "Voice Chat");
+    }
+
+    #[test]
+    fn build_gpt_live_history_formats_items_and_skips_oversized() {
+        use crate::state::{ChatMessage, MessageRole};
+        let make = |id: &str, role: MessageRole, text: &str| ChatMessage {
+            id: id.to_string(),
+            row_id: None,
+            role,
+            text: text.to_string(),
+            notice_title: None,
+            notice_expanded: false,
+            media_paths: Vec::new(),
+            thinking: String::new(),
+            thinking_expanded: false,
+            tools: Vec::new(),
+            tools_group_expanded: false,
+            streaming: false,
+            error: None,
+            timestamp: None,
+            usage_summary: None,
+            reactions: Vec::new(),
+            created_at: None,
+        };
+        let big = "x".repeat(6_001);
+        let msgs = vec![
+            make("1", MessageRole::User, "Hello"),
+            make("2", MessageRole::System, "ignore me"),
+            make("3", MessageRole::Assistant, "Hi there!"),
+            make("4", MessageRole::User, &big),
+            make("5", MessageRole::Assistant, "   "),
+            make("6", MessageRole::User, "How are you?"),
+        ];
+        let history = build_gpt_live_history(&msgs);
+        assert_eq!(history.len(), 3);
+        assert_eq!(
+            history[0],
+            json!({
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "Hello" }],
+            })
+        );
+        assert_eq!(
+            history[1],
+            json!({
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "Hi there!" }],
+            })
+        );
+        assert_eq!(
+            history[2],
+            json!({
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "How are you?" }],
+            })
+        );
     }
 }
