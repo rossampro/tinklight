@@ -2965,6 +2965,7 @@ impl HermesAppView {
                 });
             }
             ActivePage::Settings => {
+                self.state.ensure_wallpaper_thumbs();
                 let _ = self.cmd_tx.send(AppCommand::FetchAccountStatus);
                 let _ = self.cmd_tx.send(AppCommand::FetchOAuthProviders {
                     profile: self.state.active_profile.clone(),
@@ -4686,6 +4687,34 @@ impl HermesAppView {
         .detach();
     }
 
+    pub fn prompt_upload_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose background image".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(src) = paths.into_iter().next()
+            {
+                let res = hermes_host::import_custom_wallpaper(&src);
+                let _ = this.update(cx, |view, cx| {
+                    match res {
+                        Ok(dst) => {
+                            view.state.add_custom_wallpaper(dst.display().to_string());
+                        }
+                        Err(err) => {
+                            view.state.ops_notice = Some(err);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn prompt_workspace_folder(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
@@ -6352,6 +6381,12 @@ impl Render for HermesAppView {
                     }
                 }),
             )
+            .when(
+                self.state.active_wallpaper_image.is_some()
+                    && self.state.prefs.wallpaper_scope
+                        == hermes_theme::WallpaperScope::ChatOnly,
+                |d| d.children(render_wallpaper_backdrop(self)),
+            )
             .child(render_transcript(self, window, cx))
             .children(server_reqs)
             .children(sel_bar)
@@ -6425,6 +6460,12 @@ impl Render for HermesAppView {
             .bg(bg)
             .text_color(fg)
             .font_family(FONT_BODY)
+            .when(
+                self.state.active_wallpaper_image.is_some()
+                    && self.state.prefs.wallpaper_scope
+                        == hermes_theme::WallpaperScope::FullWindow,
+                |d| d.relative().children(render_wallpaper_backdrop(self)),
+            )
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _win, cx| {
                 let mut added = false;
                 for p in paths.paths() {
@@ -6591,6 +6632,37 @@ impl Render for HermesAppView {
             .children(crate::kanban_page::render_kanban_task_modal(self, window, cx))
             .children(overlay)
     }
+}
+
+pub(crate) fn render_wallpaper_backdrop(view: &HermesAppView) -> Option<gpui::Div> {
+    let src = view.state.active_wallpaper_image.clone()?;
+    let vis = crate::state::clamp_wallpaper_visibility(view.state.prefs.wallpaper_visibility);
+    let veil_alpha = (1.0 - vis).clamp(0.0, 1.0);
+    let veil_color = hermes_theme::with_alpha(view.state.palette.stage, veil_alpha);
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .overflow_hidden()
+            .child(
+                gpui::img(src)
+                    .w_full()
+                    .h_full()
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .bg(to_hsla(veil_color)),
+            ),
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

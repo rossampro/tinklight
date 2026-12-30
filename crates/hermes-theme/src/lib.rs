@@ -1,6 +1,7 @@
 pub mod fonts;
 pub mod metrics;
 pub mod palette;
+pub mod wallpaper;
 
 pub use fonts::register_bundled_fonts;
 pub use metrics::{
@@ -11,6 +12,10 @@ pub use metrics::{
     ui_px,
 };
 pub use palette::{
-    PortalAccent, PortalPalette, ThemeMode, color_mix, contrast_ratio, parse_hex,
+    PortalAccent, PortalPalette, ThemeMode, color_mix, contrast_ratio, from_rgb24, parse_hex,
     relative_luminance, to_hsla, with_alpha,
+};
+pub use wallpaper::{
+    ExtractedTheme, WallpaperBlur, WallpaperPreset, WallpaperScope, WallpaperSource,
+    extract_theme_from_bytes, prepare_wallpaper_image,
 };

@@ -178,6 +178,7 @@ pub fn render_transcript(
 
     let scroll_wrapped = wrap_smooth_scroll(list_el.into_any_element(), scroll_anim, smooth_on);
 
+    let has_wallpaper = view.state.active_wallpaper_image.is_some();
     let hover = to_hsla(p.surface_hover);
     div()
         .relative()
@@ -186,7 +187,7 @@ pub fn render_transcript(
         .flex_1()
         .w_full()
         .overflow_hidden()
-        .bg(to_hsla(p.stage))
+        .when(!has_wallpaper, |d| d.bg(to_hsla(p.stage)))
         .child(
             div()
                 .flex_1()
@@ -299,7 +300,9 @@ fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
         .w_full()
         .gap(px(14.0))
         .px(px(24.0))
-        .bg(to_hsla(p.stage))
+        .when(view.state.active_wallpaper_image.is_none(), |d| {
+            d.bg(to_hsla(p.stage))
+        })
         .child(
             div()
                 .flex()
@@ -2458,7 +2461,9 @@ pub fn render_composer(
         .px(px(24.0))
         .pb(px(18.0))
         .pt(px(6.0))
-        .bg(to_hsla(p.stage));
+        .when(view.state.active_wallpaper_image.is_none(), |d| {
+            d.bg(to_hsla(p.stage))
+        });
 
     // Inline slash autocomplete popover above composer.
     if !slash_matches.is_empty() {
@@ -4858,14 +4863,19 @@ pub fn render_split_pane(
         .is_focused(window);
     let input_fh = view.split_composer_input.read(cx).focus_handle.clone();
 
+    let split_chat_wp = view.state.active_wallpaper_image.is_some()
+        && view.state.prefs.wallpaper_scope == hermes_theme::WallpaperScope::ChatOnly;
     div()
         .id("split-pane-root")
+        .relative()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .h_full()
-        .bg(to_hsla(p.stage))
+        .when(view.state.active_wallpaper_image.is_none(), |d| {
+            d.bg(to_hsla(p.stage))
+        })
         .border_t_2()
         .border_color(to_hsla(if focused {
             p.stroke_brand
@@ -4881,6 +4891,9 @@ pub fn render_split_pane(
                 }
             }),
         )
+        .when(split_chat_wp, |d| {
+            d.children(crate::app_view::render_wallpaper_backdrop(view))
+        })
         .child(
             div()
                 .flex()
@@ -5061,7 +5074,9 @@ pub fn render_split_pane(
                 .py(px(10.0))
                 .border_t_1()
                 .border_color(to_hsla(p.stroke_divider))
-                .bg(to_hsla(p.stage))
+                .when(view.state.active_wallpaper_image.is_none(), |d| {
+                    d.bg(to_hsla(p.stage))
+                })
                 .child(
                     div()
                         .id("split-composer-box")

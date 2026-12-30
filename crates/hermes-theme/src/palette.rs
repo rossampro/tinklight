@@ -355,6 +355,199 @@ impl PortalPalette {
             }
         }
     }
+
+    /// Re-tint the surface ladder and brand accent from an extracted wallpaper theme,
+    /// clamping lightness so `text_on_brand` and `text_brand` always meet WCAG AA (>= 4.5).
+    pub fn apply_image_theme(&mut self, surface_tint: Rgba, accent_raw: Rgba) {
+        let pure_white = rgb(0xffffff);
+        let black = rgb(0x000000);
+        let navy = rgb(0x0b0b24);
+        let white_ink = rgb(0xf2f2f2);
+        let (th, ts, _tl) = rgb_to_hsl(surface_tint);
+        let muted_tint = hsl_to_rgb(th, ts.clamp(0.18, 0.58), 0.36);
+
+        match self.mode {
+            ThemeMode::Dark => {
+                let base_ink = rgb(0xf2f2f2);
+                let ground = hsl_to_rgb(th, ts.clamp(0.16, 0.42), 0.08);
+                let canvas = color_mix(
+                    pure_white,
+                    0.02,
+                    color_mix(black, 0.88, color_mix(muted_tint, 0.28, ground)),
+                );
+                let sidebar = color_mix(
+                    pure_white,
+                    0.02,
+                    color_mix(black, 0.80, color_mix(muted_tint, 0.32, canvas)),
+                );
+                let stage = color_mix(
+                    pure_white,
+                    0.05,
+                    color_mix(black, 0.80, color_mix(muted_tint, 0.36, canvas)),
+                );
+                let composer_fill = color_mix(
+                    pure_white,
+                    0.08,
+                    color_mix(muted_tint, 0.14, color_mix(black, 0.78, stage)),
+                );
+                self.canvas = canvas;
+                self.sidebar = sidebar;
+                self.stage = stage;
+                self.elevated = color_mix(muted_tint, 0.18, rgb(0x0d0d1a));
+                self.floating = color_mix(muted_tint, 0.20, rgb(0x1f1f2c));
+                self.composer_fill = composer_fill;
+                self.user_bubble = color_mix(base_ink, 0.08, stage);
+                self.code_bg = color_mix(black, 0.45, canvas);
+                self.composer_cta_ink = composer_fill;
+            }
+            ThemeMode::Light => {
+                let soft_tint = hsl_to_rgb(th, ts.clamp(0.08, 0.28), 0.94);
+                let canvas = color_mix(soft_tint, 0.45, rgb(0xf2f2f4));
+                let sidebar = color_mix(soft_tint, 0.35, rgb(0xf9f9fb));
+                let stage = color_mix(soft_tint, 0.22, rgb(0xffffff));
+                self.canvas = canvas;
+                self.sidebar = sidebar;
+                self.stage = stage;
+                self.elevated = color_mix(soft_tint, 0.20, rgb(0xffffff));
+                self.floating = color_mix(soft_tint, 0.16, rgb(0xffffff));
+                self.composer_fill = color_mix(soft_tint, 0.20, rgb(0xffffff));
+                self.user_bubble = color_mix(muted_tint, 0.08, rgb(0xededf2));
+                self.code_bg = color_mix(muted_tint, 0.06, rgb(0xf2f2f6));
+            }
+        }
+
+        // Choose WCAG AA-compliant surface_brand + text_on_brand.
+        let (ah, asat, al) = rgb_to_hsl(accent_raw);
+        let sat = asat.clamp(0.35, 0.88);
+        let mut brand_fill = hsl_to_rgb(ah, sat, al.clamp(0.30, 0.72));
+        let on_light = contrast_ratio(white_ink, brand_fill);
+        let on_dark = contrast_ratio(navy, brand_fill);
+        let on_brand = if on_light >= on_dark { white_ink } else { navy };
+        let mut fill_l = al.clamp(0.30, 0.72);
+        for _ in 0..24 {
+            if contrast_ratio(on_brand, brand_fill) >= 4.5 {
+                break;
+            }
+            fill_l = if on_brand == white_ink {
+                (fill_l - 0.03).max(0.12)
+            } else {
+                (fill_l + 0.03).min(0.88)
+            };
+            brand_fill = hsl_to_rgb(ah, sat, fill_l);
+        }
+
+        // Choose WCAG AA-compliant text_brand against stage.
+        let mut brand_ink = match self.mode {
+            ThemeMode::Dark => hsl_to_rgb(ah, sat.min(0.82), al.max(0.66)),
+            ThemeMode::Light => hsl_to_rgb(ah, sat.min(0.85), al.min(0.38)),
+        };
+        let mut ink_l = match self.mode {
+            ThemeMode::Dark => al.max(0.66),
+            ThemeMode::Light => al.min(0.38),
+        };
+        for _ in 0..24 {
+            if contrast_ratio(brand_ink, self.stage) >= 4.5 {
+                break;
+            }
+            ink_l = match self.mode {
+                ThemeMode::Dark => (ink_l + 0.03).min(0.95),
+                ThemeMode::Light => (ink_l - 0.03).max(0.10),
+            };
+            brand_ink = hsl_to_rgb(ah, sat.min(0.85), ink_l);
+        }
+
+        let base_ink = match self.mode {
+            ThemeMode::Dark => rgb(0xf2f2f2),
+            ThemeMode::Light => rgb(0x0b0b24),
+        };
+        self.surface_brand = brand_fill;
+        self.surface_brand_hover = color_mix(brand_fill, 0.86, base_ink);
+        self.surface_brand_selected = with_alpha(
+            brand_fill,
+            if self.mode == ThemeMode::Dark { 0.26 } else { 0.14 },
+        );
+        self.text_on_brand = on_brand;
+        self.text_brand = brand_ink;
+        self.stroke_brand = with_alpha(brand_ink, 0.52);
+    }
+
+    /// Soften chrome alphas when a wallpaper is active so the background peeks subtly through.
+    pub fn apply_wallpaper_translucency(&mut self, full_window: bool) {
+        match self.mode {
+            ThemeMode::Dark => {
+                self.composer_fill = with_alpha(self.composer_fill, 0.82);
+                self.user_bubble = with_alpha(self.user_bubble, 0.78);
+                self.elevated = with_alpha(self.elevated, 0.84);
+                self.surface_machine = with_alpha(self.surface_machine, 0.72);
+                self.surface_machine_header = with_alpha(self.surface_machine_header, 0.78);
+                if full_window {
+                    self.canvas = with_alpha(self.canvas, 0.82);
+                    self.sidebar = with_alpha(self.sidebar, 0.76);
+                }
+            }
+            ThemeMode::Light => {
+                self.composer_fill = with_alpha(self.composer_fill, 0.88);
+                self.user_bubble = with_alpha(self.user_bubble, 0.82);
+                self.elevated = with_alpha(self.elevated, 0.88);
+                self.surface_machine = with_alpha(self.surface_machine, 0.76);
+                self.surface_machine_header = with_alpha(self.surface_machine_header, 0.82);
+                if full_window {
+                    self.canvas = with_alpha(self.canvas, 0.86);
+                    self.sidebar = with_alpha(self.sidebar, 0.82);
+                }
+            }
+        }
+    }
+}
+
+pub fn from_rgb24(hex: u32) -> Rgba {
+    rgb(hex & 0x00ff_ffff)
+}
+
+/// Convert RGB (`0.0..=1.0`) to HSL (`h: 0.0..360.0, s: 0.0..=1.0, l: 0.0..=1.0`).
+pub(crate) fn rgb_to_hsl(c: Rgba) -> (f32, f32, f32) {
+    let r = c.color.red.clamp(0.0, 1.0);
+    let g = c.color.green.clamp(0.0, 1.0);
+    let b = c.color.blue.clamp(0.0, 1.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let l = (max + min) * 0.5;
+    if d <= 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if (max - r).abs() <= 1e-6 {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if (max - g).abs() <= 1e-6 {
+        60.0 * (((b - r) / d) + 2.0)
+    } else {
+        60.0 * (((r - g) / d) + 4.0)
+    };
+    (h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+/// Convert HSL (`h: 0.0..360.0, s: 0.0..=1.0, l: 0.0..=1.0`) to opaque RGB.
+pub(crate) fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Rgba {
+    let h = h.rem_euclid(360.0);
+    let s = s.clamp(0.0, 1.0);
+    let l = l.clamp(0.0, 1.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - (((h / 60.0).rem_euclid(2.0)) - 1.0).abs());
+    let m = l - c * 0.5;
+    let (r1, g1, b1) = match (h / 60.0).floor() as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    Rgba::new(r1 + m, g1 + m, b1 + m, 1.0)
 }
 
 pub fn parse_hex(s: &str) -> Option<Rgba> {
@@ -393,6 +586,33 @@ mod tests {
                 assert!(
                     brand_ink_ratio >= 4.5,
                     "{mode:?} {accent:?} text_brand contrast {brand_ink_ratio:.2} < 4.5"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn apply_image_theme_keeps_wcag_aa_contrast_across_extremes() {
+        let extremes = [
+            (0x0b0b24, 0xf2f200), // neon yellow
+            (0x101820, 0x050814), // very dark navy
+            (0x2a0826, 0xff5fa2), // hot pink
+            (0xedf4f8, 0x8ff7ff), // pale cyan
+            (0x808080, 0x9a9a9a), // pure grey
+        ];
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            for (tint, accent) in extremes {
+                let mut p = PortalPalette::build(mode, PortalAccent::Blue);
+                p.apply_image_theme(from_rgb24(tint), from_rgb24(accent));
+                let on_brand = contrast_ratio(p.text_on_brand, p.surface_brand);
+                let brand_ink = contrast_ratio(p.text_brand, p.stage);
+                assert!(
+                    on_brand >= 4.5,
+                    "{mode:?} tint={tint:#x} accent={accent:#x} on_brand {on_brand:.2} < 4.5"
+                );
+                assert!(
+                    brand_ink >= 4.5,
+                    "{mode:?} tint={tint:#x} accent={accent:#x} brand_ink {brand_ink:.2} < 4.5"
                 );
             }
         }

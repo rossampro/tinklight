@@ -79,6 +79,503 @@ pub(crate) fn page_header(title: &str, subtitle: &str, p: &hermes_theme::PortalP
         )
 }
 
+fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gpui::Div {
+    use hermes_theme::{
+        WallpaperBlur, WallpaperPreset, WallpaperScope, WallpaperSource, from_rgb24,
+    };
+
+    let p = &view.state.palette;
+    let hover = to_hsla(p.surface_hover);
+    let cur_wp = &view.state.prefs.wallpaper;
+    let active_wp = *cur_wp != WallpaperSource::None;
+
+    let none_active = *cur_wp == WallpaperSource::None;
+    let mut gallery = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(8.0))
+        .child(
+            div()
+                .id("set-wp-none")
+                .cursor_pointer()
+                .w(px(108.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .p(px(5.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(if none_active {
+                    p.surface_brand_selected
+                } else {
+                    p.surface_machine
+                }))
+                .border_1()
+                .border_color(to_hsla(if none_active {
+                    p.stroke_brand
+                } else {
+                    p.stroke_hairline
+                }))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(|this, _, _win, cx| {
+                    this.state.set_wallpaper(WallpaperSource::None);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(56.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.stage))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(p.text_quaternary))
+                        .child("Default"),
+                )
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(p.text_primary))
+                        .truncate()
+                        .child("None"),
+                ),
+        );
+
+    for &preset in WallpaperPreset::ALL {
+        let pid = preset.id().to_string();
+        let key = format!("preset:{pid}");
+        let is_active = matches!(cur_wp, WallpaperSource::Preset { id } if id == preset.id());
+        let thumb = view.state.wallpaper_thumbs.get(&key).cloned();
+        let pid_click = pid.clone();
+        gallery = gallery.child(
+            div()
+                .id(SharedString::from(format!("set-wp-{pid}")))
+                .cursor_pointer()
+                .w(px(108.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .p(px(5.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(if is_active {
+                    p.surface_brand_selected
+                } else {
+                    p.surface_machine
+                }))
+                .border_1()
+                .border_color(to_hsla(if is_active {
+                    p.stroke_brand
+                } else {
+                    p.stroke_hairline
+                }))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, _win, cx| {
+                    this.state
+                        .set_wallpaper(WallpaperSource::Preset { id: pid_click.clone() });
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(56.0))
+                        .rounded(px(5.0))
+                        .overflow_hidden()
+                        .bg(to_hsla(p.stage))
+                        .when_some(thumb, |d, src| {
+                            d.child(
+                                gpui::img(src)
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .text_color(to_hsla(p.text_primary))
+                        .truncate()
+                        .child(preset.label()),
+                ),
+        );
+    }
+
+    for (ci, cpath) in view.state.prefs.custom_wallpapers.iter().enumerate() {
+        let key = format!("custom:{cpath}");
+        let is_active = matches!(cur_wp, WallpaperSource::Custom { path } if path == cpath);
+        let thumb = view.state.wallpaper_thumbs.get(&key).cloned();
+        let label = std::path::Path::new(cpath)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| {
+                // Strip the leading "<12hex>_" hash prefix if present.
+                if s.len() > 13 && s.as_bytes()[12] == b'_' {
+                    &s[13..]
+                } else {
+                    s
+                }
+            })
+            .unwrap_or("Custom")
+            .to_string();
+        let cp_select = cpath.clone();
+        let cp_del = cpath.clone();
+        gallery = gallery.child(
+            div()
+                .id(SharedString::from(format!("set-wp-custom-{ci}")))
+                .cursor_pointer()
+                .w(px(108.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .p(px(5.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(if is_active {
+                    p.surface_brand_selected
+                } else {
+                    p.surface_machine
+                }))
+                .border_1()
+                .border_color(to_hsla(if is_active {
+                    p.stroke_brand
+                } else {
+                    p.stroke_hairline
+                }))
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, _win, cx| {
+                    this.state.set_wallpaper(WallpaperSource::Custom {
+                        path: cp_select.clone(),
+                    });
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(56.0))
+                        .rounded(px(5.0))
+                        .overflow_hidden()
+                        .bg(to_hsla(p.stage))
+                        .when_some(thumb, |d, src| {
+                            d.child(
+                                gpui::img(src)
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_color(to_hsla(p.text_primary))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("set-wp-rm-{ci}")))
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .px(px(3.0))
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_color(to_hsla(p.text_quaternary))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    cx.stop_propagation();
+                                    this.state.remove_custom_wallpaper(&cp_del);
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                ),
+        );
+    }
+
+    gallery = gallery.child(
+        div()
+            .id("set-wp-upload")
+            .cursor_pointer()
+            .w(px(108.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .p(px(5.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(p.surface_machine))
+            .border_1()
+            .border_color(to_hsla(p.stroke_hairline))
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(|this, _, _win, cx| {
+                this.prompt_upload_wallpaper(cx);
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(56.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.surface_keycap))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(hermes_theme::ui_px(18.0))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .child("+"),
+            )
+            .child(
+                div()
+                    .text_size(hermes_theme::ui_px(11.0))
+                    .text_color(to_hsla(p.text_secondary))
+                    .truncate()
+                    .child("Upload…"),
+            ),
+    );
+
+    let mut section = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .text_size(hermes_theme::ui_px(TYPE_BODY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Chat background"),
+        )
+        .child(gallery);
+
+    if active_wp {
+        let cur_vis = view.state.prefs.wallpaper_visibility;
+        let vis_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w(px(76.0))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_secondary))
+                    .child("Visibility"),
+            )
+            .children([0.12_f32, 0.22, 0.32, 0.45, 0.60].into_iter().map(|v| {
+                let active = (cur_vis - v).abs() < 0.04;
+                let pct = (v * 100.0).round() as u32;
+                div()
+                    .id(SharedString::from(format!("set-wp-vis-{pct}")))
+                    .cursor_pointer()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(if active {
+                        p.surface_brand_selected
+                    } else {
+                        p.surface_machine
+                    }))
+                    .border_1()
+                    .border_color(to_hsla(if active {
+                        p.stroke_brand
+                    } else {
+                        p.stroke_hairline
+                    }))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_primary))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        this.state.set_wallpaper_visibility(v);
+                        cx.notify();
+                    }))
+                    .child(format!("{pct}%"))
+            }));
+
+        let cur_blur = view.state.prefs.wallpaper_blur;
+        let blur_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w(px(76.0))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_secondary))
+                    .child("Blur"),
+            )
+            .children(WallpaperBlur::ALL.iter().map(|&b| {
+                let active = cur_blur == b;
+                div()
+                    .id(SharedString::from(format!("set-wp-blur-{}", b.label())))
+                    .cursor_pointer()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(if active {
+                        p.surface_brand_selected
+                    } else {
+                        p.surface_machine
+                    }))
+                    .border_1()
+                    .border_color(to_hsla(if active {
+                        p.stroke_brand
+                    } else {
+                        p.stroke_hairline
+                    }))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_primary))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        this.state.set_wallpaper_blur(b);
+                        cx.notify();
+                    }))
+                    .child(b.label())
+            }));
+
+        let cur_scope = view.state.prefs.wallpaper_scope;
+        let scope_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w(px(76.0))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_secondary))
+                    .child("Scope"),
+            )
+            .children(WallpaperScope::ALL.iter().map(|&sc| {
+                let active = cur_scope == sc;
+                div()
+                    .id(SharedString::from(format!("set-wp-scope-{}", sc.label())))
+                    .cursor_pointer()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(if active {
+                        p.surface_brand_selected
+                    } else {
+                        p.surface_machine
+                    }))
+                    .border_1()
+                    .border_color(to_hsla(if active {
+                        p.stroke_brand
+                    } else {
+                        p.stroke_hairline
+                    }))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_primary))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        this.state.set_wallpaper_scope(sc);
+                        cx.notify();
+                    }))
+                    .child(sc.label())
+            }));
+
+        let match_on = view.state.prefs.wallpaper_match_theme;
+        let cur_accent_idx = view.state.prefs.wallpaper_accent_index;
+        let extracted_accents = view
+            .state
+            .active_wallpaper_theme
+            .as_ref()
+            .map(|t| t.accents.clone())
+            .unwrap_or_default();
+
+        let match_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w(px(76.0))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_secondary))
+                    .child("Auto-theme"),
+            )
+            .child(
+                div()
+                    .id("set-wp-match-theme")
+                    .cursor_pointer()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(to_hsla(if match_on {
+                        p.surface_brand_selected
+                    } else {
+                        p.surface_machine
+                    }))
+                    .border_1()
+                    .border_color(to_hsla(if match_on {
+                        p.stroke_brand
+                    } else {
+                        p.stroke_hairline
+                    }))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_primary))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        this.state.set_wallpaper_match_theme(!match_on);
+                        cx.notify();
+                    }))
+                    .child(if match_on { "Match image: On" } else { "Match image: Off" }),
+            )
+            .when(match_on && !extracted_accents.is_empty(), |d| {
+                d.children(extracted_accents.into_iter().enumerate().map(|(idx, hex)| {
+                    let selected = cur_accent_idx == idx;
+                    let swatch = from_rgb24(hex);
+                    div()
+                        .id(SharedString::from(format!("set-wp-swatch-{idx}")))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .rounded_full()
+                        .bg(to_hsla(swatch))
+                        .border_2()
+                        .border_color(to_hsla(if selected {
+                            p.text_primary
+                        } else {
+                            p.stroke_hairline
+                        }))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.state.set_wallpaper_accent_index(idx);
+                            cx.notify();
+                        }))
+                }))
+            });
+
+        section = section
+            .child(vis_row)
+            .child(blur_row)
+            .child(scope_row)
+            .child(match_row);
+    }
+
+    section
+}
+
 fn render_settings(
     view: &HermesAppView,
     window: &mut Window,
@@ -505,6 +1002,7 @@ fn render_settings(
                 )
                 .child(accent_swatches),
         )
+        .child(render_wallpaper_settings(view, cx))
         .child(
             div()
                 .flex()

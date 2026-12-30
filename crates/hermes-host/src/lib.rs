@@ -35,8 +35,9 @@ pub use media_server::{
     video_mime_for_ext,
 };
 pub use paths::{
-    connections_path, desktop_state_dir, migrate_legacy_state, display_hermes_home, hermes_home, hermes_root,
-    log_file_path, preferences_path, profile_avatar_in_dir, profile_avatar_path,
+    connections_path, desktop_state_dir, display_hermes_home, hermes_home, hermes_root,
+    import_custom_wallpaper, log_file_path, migrate_legacy_state, preferences_path,
+    profile_avatar_in_dir, profile_avatar_path, wallpapers_dir,
 };
 pub use pty::{NativePtyManager, TerminalLine, TerminalSpan, ansi_256_to_rgb};
 pub use single_instance::SingleInstanceGuard;

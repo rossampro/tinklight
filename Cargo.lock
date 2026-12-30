@@ -2845,6 +2845,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror 2.0.24",
  "url",
  "windows-sys 0.61.2",
@@ -2865,6 +2866,7 @@ name = "hermes-theme"
 version = "0.1.0"
 dependencies = [
  "gpui-ce",
+ "image",
  "serde",
  "serde_json",
 ]

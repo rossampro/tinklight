@@ -17,7 +17,11 @@ use hermes_protocol::{
     SessionResumeResult, SubagentListResult, TranscriptMessage, filter_desktop_catalog_suggestions,
     offline_slash_suggestions,
 };
-use hermes_theme::{PortalAccent, PortalPalette, SidebarStyle, ThemeMode};
+use hermes_theme::{
+    ExtractedTheme, PortalAccent, PortalPalette, SidebarStyle, ThemeMode, WallpaperBlur,
+    WallpaperPreset, WallpaperScope, WallpaperSource, extract_theme_from_bytes, from_rgb24,
+    prepare_wallpaper_image,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -302,6 +306,33 @@ pub struct UiPreferences {
     pub minimize_to_tray: bool,
     #[serde(default)]
     pub launch_at_login: bool,
+    #[serde(default)]
+    pub wallpaper: WallpaperSource,
+    #[serde(default = "default_wallpaper_visibility")]
+    pub wallpaper_visibility: f32,
+    #[serde(default)]
+    pub wallpaper_blur: WallpaperBlur,
+    #[serde(default)]
+    pub wallpaper_scope: WallpaperScope,
+    #[serde(default = "default_true")]
+    pub wallpaper_match_theme: bool,
+    #[serde(default)]
+    pub wallpaper_accent_index: usize,
+    #[serde(default)]
+    pub custom_wallpapers: Vec<String>,
+    #[serde(default)]
+    pub wallpaper_theme_cache: HashMap<String, ExtractedTheme>,
+}
+
+fn default_wallpaper_visibility() -> f32 {
+    0.28
+}
+
+pub fn clamp_wallpaper_visibility(v: f32) -> f32 {
+    if !v.is_finite() {
+        return default_wallpaper_visibility();
+    }
+    v.clamp(0.08, 0.70)
 }
 
 impl Default for UiPreferences {
@@ -327,6 +358,14 @@ impl Default for UiPreferences {
             smooth_animations: true,
             minimize_to_tray: false,
             launch_at_login: false,
+            wallpaper: WallpaperSource::None,
+            wallpaper_visibility: default_wallpaper_visibility(),
+            wallpaper_blur: WallpaperBlur::Off,
+            wallpaper_scope: WallpaperScope::ChatOnly,
+            wallpaper_match_theme: true,
+            wallpaper_accent_index: 0,
+            custom_wallpapers: Vec::new(),
+            wallpaper_theme_cache: HashMap::new(),
         }
     }
 }
@@ -339,6 +378,7 @@ impl UiPreferences {
         {
             prefs.chat_font_size = clamp_chat_font_size(prefs.chat_font_size);
             prefs.ui_text_scale = clamp_ui_text_scale(prefs.ui_text_scale);
+            prefs.wallpaper_visibility = clamp_wallpaper_visibility(prefs.wallpaper_visibility);
             return prefs;
         }
         Self::default()
@@ -1803,6 +1843,9 @@ pub struct AppState {
     pub machine_collapsed: bool,
     pub profiles: Vec<ProfileRow>,
     pub profile_avatars: HashMap<String, gpui::ImageSource>,
+    pub active_wallpaper_image: Option<gpui::ImageSource>,
+    pub active_wallpaper_theme: Option<ExtractedTheme>,
+    pub wallpaper_thumbs: HashMap<String, gpui::ImageSource>,
     pub remote_images: Rc<HashMap<String, gpui::ImageSource>>,
     pub remote_image_order: VecDeque<String>,
     pub remote_images_requested: HashSet<String>,
@@ -2098,6 +2141,9 @@ impl AppState {
                 ..Default::default()
             }],
             profile_avatars: HashMap::new(),
+            active_wallpaper_image: None,
+            active_wallpaper_theme: None,
+            wallpaper_thumbs: HashMap::new(),
             remote_images: Rc::new(HashMap::new()),
             remote_image_order: VecDeque::new(),
             remote_images_requested: HashSet::new(),
@@ -2351,6 +2397,7 @@ impl AppState {
         };
         st.rebuild_fs_entries();
         st.refresh_saved_token_flags();
+        st.reload_active_wallpaper();
         st
     }
 
@@ -2823,7 +2870,159 @@ impl AppState {
         if let Some(skin) = &self.skin_override {
             p.apply_skin_json(skin);
         }
+        if self.active_wallpaper_image.is_some() {
+            if self.prefs.wallpaper_match_theme
+                && let Some(theme) = &self.active_wallpaper_theme
+            {
+                let accent_hex = theme
+                    .accents
+                    .get(self.prefs.wallpaper_accent_index)
+                    .or_else(|| theme.accents.first())
+                    .copied()
+                    .unwrap_or(theme.surface_tint);
+                p.apply_image_theme(from_rgb24(theme.surface_tint), from_rgb24(accent_hex));
+            }
+            p.apply_wallpaper_translucency(
+                self.prefs.wallpaper_scope == WallpaperScope::FullWindow,
+            );
+        }
         self.palette = p;
+    }
+
+    pub fn ensure_wallpaper_thumbs(&mut self) {
+        for preset in WallpaperPreset::ALL {
+            let key = format!("preset:{}", preset.id());
+            self.wallpaper_thumbs.entry(key).or_insert_with(|| {
+                let img = Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Jpeg,
+                    preset.thumb_bytes().to_vec(),
+                ));
+                gpui::ImageSource::Image(img)
+            });
+        }
+        for path in &self.prefs.custom_wallpapers {
+            let key = format!("custom:{path}");
+            if self.wallpaper_thumbs.contains_key(&key) {
+                continue;
+            }
+            let pb = PathBuf::from(path);
+            if pb.is_file() {
+                self.wallpaper_thumbs
+                    .insert(key, gpui::ImageSource::from(pb));
+            }
+        }
+    }
+
+    pub fn reload_active_wallpaper(&mut self) {
+        let Some(cache_key) = self.prefs.wallpaper.cache_key() else {
+            self.active_wallpaper_image = None;
+            self.active_wallpaper_theme = None;
+            self.refresh_palette();
+            return;
+        };
+
+        let raw_bytes: Option<Vec<u8>> = match &self.prefs.wallpaper {
+            WallpaperSource::None => None,
+            WallpaperSource::Preset { id } => {
+                WallpaperPreset::from_id(id).map(|p| p.image_bytes().to_vec())
+            }
+            WallpaperSource::Custom { path } => fs::read(path).ok(),
+        };
+
+        let Some(bytes) = raw_bytes else {
+            self.active_wallpaper_image = None;
+            self.active_wallpaper_theme = None;
+            self.refresh_palette();
+            return;
+        };
+
+        let theme = if let Some(cached) = self.prefs.wallpaper_theme_cache.get(&cache_key) {
+            Some(cached.clone())
+        } else {
+            let extracted = extract_theme_from_bytes(&bytes);
+            if let Some(ref t) = extracted {
+                self.prefs
+                    .wallpaper_theme_cache
+                    .insert(cache_key.clone(), t.clone());
+            }
+            extracted
+        };
+
+        let prepared = prepare_wallpaper_image(&bytes, self.prefs.wallpaper_blur);
+        self.active_wallpaper_image = prepared.map(|(data, fmt)| {
+            gpui::ImageSource::Image(Arc::new(gpui::Image::from_bytes(fmt, data)))
+        });
+        self.active_wallpaper_theme = theme;
+        if let WallpaperSource::Custom { path } = &self.prefs.wallpaper {
+            self.wallpaper_thumbs
+                .entry(cache_key)
+                .or_insert_with(|| gpui::ImageSource::from(PathBuf::from(path)));
+        }
+        self.refresh_palette();
+    }
+
+    pub fn set_wallpaper(&mut self, source: WallpaperSource) {
+        if self.prefs.wallpaper != source {
+            self.prefs.wallpaper_accent_index = 0;
+        }
+        self.prefs.wallpaper = source;
+        self.reload_active_wallpaper();
+        self.prefs.save();
+    }
+
+    pub fn set_wallpaper_visibility(&mut self, visibility: f32) {
+        self.prefs.wallpaper_visibility = clamp_wallpaper_visibility(visibility);
+        self.prefs.save();
+    }
+
+    pub fn set_wallpaper_blur(&mut self, blur: WallpaperBlur) {
+        if self.prefs.wallpaper_blur == blur {
+            return;
+        }
+        self.prefs.wallpaper_blur = blur;
+        self.reload_active_wallpaper();
+        self.prefs.save();
+    }
+
+    pub fn set_wallpaper_scope(&mut self, scope: WallpaperScope) {
+        self.prefs.wallpaper_scope = scope;
+        self.refresh_palette();
+        self.prefs.save();
+    }
+
+    pub fn set_wallpaper_match_theme(&mut self, enabled: bool) {
+        self.prefs.wallpaper_match_theme = enabled;
+        self.refresh_palette();
+        self.prefs.save();
+    }
+
+    pub fn set_wallpaper_accent_index(&mut self, idx: usize) {
+        self.prefs.wallpaper_accent_index = idx;
+        self.refresh_palette();
+        self.prefs.save();
+    }
+
+    pub fn add_custom_wallpaper(&mut self, path: String) {
+        if !self.prefs.custom_wallpapers.iter().any(|p| p == &path) {
+            self.prefs.custom_wallpapers.insert(0, path.clone());
+        }
+        self.prefs.wallpaper_accent_index = 0;
+        self.prefs.wallpaper = WallpaperSource::Custom { path };
+        self.reload_active_wallpaper();
+        self.prefs.save();
+    }
+
+    pub fn remove_custom_wallpaper(&mut self, path: &str) {
+        self.prefs.custom_wallpapers.retain(|p| p != path);
+        let key = format!("custom:{path}");
+        self.prefs.wallpaper_theme_cache.remove(&key);
+        self.wallpaper_thumbs.remove(&key);
+        if matches!(&self.prefs.wallpaper, WallpaperSource::Custom { path: p } if p == path) {
+            self.prefs.wallpaper = WallpaperSource::None;
+            self.reload_active_wallpaper();
+        }
+        let _ = fs::remove_file(path);
+        self.prefs.save();
     }
 
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {

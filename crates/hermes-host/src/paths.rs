@@ -87,6 +87,67 @@ pub fn connections_path() -> PathBuf {
     desktop_state_dir().join("connections.json")
 }
 
+/// Directory holding user-uploaded custom chat/window background images.
+pub fn wallpapers_dir() -> PathBuf {
+    desktop_state_dir().join("wallpapers")
+}
+
+/// Validate and copy a user-selected image into `%LOCALAPPDATA%\Tinklight\wallpapers\`.
+pub fn import_custom_wallpaper(src: &Path) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+
+    if !src.is_file() {
+        return Err("Selected image file does not exist.".to_string());
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return Err("Unsupported image format. Choose a PNG, JPEG, or WebP file.".to_string());
+    }
+    let meta = std::fs::metadata(src).map_err(|e| format!("Could not read image metadata: {e}"))?;
+    const MAX_BYTES: u64 = 25 * 1024 * 1024;
+    if meta.len() > MAX_BYTES {
+        return Err("Image is larger than 25 MB.".to_string());
+    }
+    let bytes = std::fs::read(src).map_err(|e| format!("Could not read image: {e}"))?;
+    let hash = Sha256::digest(&bytes);
+    let short_hash = format!(
+        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        hash[0], hash[1], hash[2], hash[3], hash[4], hash[5]
+    );
+    let raw_stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("wallpaper");
+    let stem: String = raw_stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(36)
+        .collect();
+    let stem = if stem.trim_matches('_').is_empty() {
+        "wallpaper".to_string()
+    } else {
+        stem
+    };
+    let dir = wallpapers_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create wallpapers directory: {e}"))?;
+    let dst = dir.join(format!("{short_hash}_{stem}.{ext}"));
+    if !dst.exists() {
+        std::fs::write(&dst, &bytes).map_err(|e| format!("Could not save wallpaper: {e}"))?;
+    }
+    Ok(dst)
+}
+
 /// Find a profile's avatar image inside `<profile_dir>/assets/avatar.<ext>`.
 pub fn profile_avatar_in_dir(profile_dir: &Path) -> Option<PathBuf> {
     let assets = profile_dir.join("assets");
