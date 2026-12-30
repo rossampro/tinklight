@@ -46,8 +46,9 @@ pub use webview_win::{
     is_allowed_preview_url, parse_webview_eval_json, slice_preview_read_result,
 };
 pub use win32_os::{
-    TraySignal, Win32TrayHost, apply_window_icon_from_ico, is_window_foreground, pick_ico_entry,
-    raise_window, set_launch_at_login,
+    TraySignal, Win32TrayHost, app_user_model_reg_subkey, apply_window_icon_from_ico,
+    is_window_foreground, pick_ico_entry, raise_window, register_windows_app_identity,
+    set_launch_at_login,
 };
 pub use window_win32::apply_dwm_appearance;
 

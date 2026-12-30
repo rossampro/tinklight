@@ -11,6 +11,11 @@ pub enum TraySignal {
     },
 }
 
+/// Registry subkey under `HKCU` for an explicit `AppUserModelID`.
+pub fn app_user_model_reg_subkey(aumid: &str) -> String {
+    format!(r"Software\Classes\AppUserModelId\{aumid}")
+}
+
 /// Select the best-matching image entry from a Windows `.ico` file buffer.
 /// Returns the raw DIB or PNG payload slice for `CreateIconFromResourceEx`.
 pub fn pick_ico_entry(ico: &[u8], preferred_size: u8) -> Option<&[u8]> {
@@ -111,6 +116,19 @@ mod imp {
     const NIF_TIP: u32 = 0x0000_0004;
     const NIF_INFO: u32 = 0x0000_0010;
     const NIIF_INFO: u32 = 0x0000_0001;
+    const NIIF_USER: u32 = 0x0000_0004;
+    const NIIF_LARGE_ICON: u32 = 0x0000_0020;
+
+    #[cfg(not(test))]
+    type HKEY = usize;
+    #[cfg(not(test))]
+    const HKEY_CURRENT_USER: HKEY = 0x8000_0001;
+    #[cfg(not(test))]
+    const KEY_WRITE: u32 = 0x0002_0006;
+    #[cfg(not(test))]
+    const REG_SZ: u32 = 1;
+    #[cfg(not(test))]
+    const REG_OPTION_NON_VOLATILE: u32 = 0;
 
     const MOD_ALT: u32 = 0x0001;
     const MOD_SHIFT: u32 = 0x0004;
@@ -225,6 +243,104 @@ mod imp {
     #[link(name = "shell32")]
     unsafe extern "system" {
         fn Shell_NotifyIconW(dw_message: u32, lp_data: *const NOTIFYICONDATAW) -> i32;
+        #[cfg(not(test))]
+        fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    }
+
+    #[cfg(not(test))]
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegCreateKeyExW(
+            h_key: HKEY,
+            lp_sub_key: *const u16,
+            reserved: u32,
+            lp_class: *const u16,
+            dw_options: u32,
+            sam_desired: u32,
+            lp_security_attributes: *const std::ffi::c_void,
+            phk_result: *mut HKEY,
+            lpdw_disposition: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            h_key: HKEY,
+            lp_value_name: *const u16,
+            reserved: u32,
+            dw_type: u32,
+            lp_data: *const u8,
+            cb_data: u32,
+        ) -> i32;
+        fn RegCloseKey(h_key: HKEY) -> i32;
+    }
+
+    pub fn register_windows_app_identity(
+        aumid: &str,
+        display_name: &str,
+        icon_png: Option<&[u8]>,
+    ) {
+        #[cfg(test)]
+        {
+            let _ = (aumid, display_name, icon_png);
+        }
+        #[cfg(not(test))]
+        {
+            let aumid_w = encode_wide_nul(aumid);
+            unsafe {
+                let _ = SetCurrentProcessExplicitAppUserModelID(aumid_w.as_ptr());
+            }
+
+            let icon_path = icon_png.and_then(|bytes| {
+                let dir = crate::paths::desktop_state_dir();
+                let path = dir.join("app-icon.png");
+                let needs_write = std::fs::read(&path)
+                    .map(|existing| existing != bytes)
+                    .unwrap_or(true);
+                if needs_write {
+                    let _ = std::fs::create_dir_all(&dir);
+                    std::fs::write(&path, bytes).ok()?;
+                }
+                Some(path)
+            });
+
+            let subkey_w = encode_wide_nul(&super::app_user_model_reg_subkey(aumid));
+            let mut hkey: HKEY = 0;
+            let rc = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    subkey_w.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_WRITE,
+                    std::ptr::null(),
+                    &mut hkey,
+                    std::ptr::null_mut(),
+                )
+            };
+            if rc == 0 && hkey != 0 {
+                let set_sz = |name: &str, val: &str| {
+                    let name_w = encode_wide_nul(name);
+                    let val_w = encode_wide_nul(val);
+                    let byte_len = (val_w.len() * std::mem::size_of::<u16>()) as u32;
+                    unsafe {
+                        let _ = RegSetValueExW(
+                            hkey,
+                            name_w.as_ptr(),
+                            0,
+                            REG_SZ,
+                            val_w.as_ptr() as *const u8,
+                            byte_len,
+                        );
+                    }
+                };
+                set_sz("DisplayName", display_name);
+                if let Some(ref path) = icon_path {
+                    set_sz("IconUri", &path.to_string_lossy());
+                }
+                unsafe {
+                    let _ = RegCloseKey(hkey);
+                }
+            }
+        }
     }
 
     fn create_hicon(ico_bytes: &[u8], size: i32) -> HICON {
@@ -365,6 +481,7 @@ mod imp {
 
     pub struct Win32TrayHost {
         tray_hwnd: HWND,
+        balloon_icon: HICON,
         last_notification_target: NotificationTargetSlot,
         thread: Option<JoinHandle<()>>,
     }
@@ -492,8 +609,10 @@ mod imp {
                 .ok();
 
             let tray_hwnd = ready_rx.recv().unwrap_or(0);
+            let balloon_icon = ico_bytes.map(|b| create_hicon(b, 48)).unwrap_or(0);
             Self {
                 tray_hwnd,
+                balloon_icon,
                 last_notification_target,
                 thread: handle,
             }
@@ -527,7 +646,12 @@ mod imp {
             nid.h_wnd = self.tray_hwnd;
             nid.u_id = TRAY_ICON_ID;
             nid.u_flags = NIF_INFO;
-            nid.dw_info_flags = NIIF_INFO;
+            if self.balloon_icon != 0 {
+                nid.dw_info_flags = NIIF_USER | NIIF_LARGE_ICON;
+                nid.h_balloon_icon = self.balloon_icon;
+            } else {
+                nid.dw_info_flags = NIIF_INFO;
+            }
             copy_wide_trunc(&mut nid.sz_info_title, title);
             copy_wide_trunc(&mut nid.sz_info, body);
             unsafe {
@@ -546,6 +670,11 @@ mod imp {
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
+            if self.balloon_icon != 0 {
+                unsafe {
+                    let _ = DestroyIcon(self.balloon_icon);
+                }
+            }
         }
     }
 }
@@ -558,6 +687,12 @@ mod imp {
     pub fn raise_window(_hwnd: isize) {}
     pub fn is_window_foreground(_hwnd: isize) -> bool {
         true
+    }
+    pub fn register_windows_app_identity(
+        _aumid: &str,
+        _display_name: &str,
+        _icon_png: Option<&[u8]>,
+    ) {
     }
 
     pub struct Win32TrayHost;
@@ -585,7 +720,10 @@ mod imp {
     }
 }
 
-pub use imp::{Win32TrayHost, apply_window_icon_from_ico, is_window_foreground, raise_window};
+pub use imp::{
+    Win32TrayHost, apply_window_icon_from_ico, is_window_foreground, raise_window,
+    register_windows_app_identity,
+};
 
 /// Enable or disable launching Tinklight at OS login.
 pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
@@ -677,5 +815,13 @@ mod tests {
         bad.truncate(44);
         // Entry 1 truncated (42..46), entry 0 still valid (38..42)
         assert_eq!(pick_ico_entry(&bad, 32), Some(&[0x16u8; 4][..]));
+    }
+
+    #[test]
+    fn app_user_model_reg_subkey_formats_expected_path() {
+        assert_eq!(
+            app_user_model_reg_subkey("Tinklight.Desktop"),
+            r"Software\Classes\AppUserModelId\Tinklight.Desktop"
+        );
     }
 }

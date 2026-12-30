@@ -56,6 +56,37 @@ $Shortcut.IconLocation = "$DstExe,0"
 $Shortcut.Description = "Tinklight, an unofficial native client for Hermes Agent"
 $Shortcut.Save()
 
+# Clean up any stale Windows auto-generated NotifyIconGeneratedAumid_* entries for Tinklight
+# (so Windows 11 stops serving an old cached Hermes toast icon from %TEMP%).
+$AumidRoot = "HKCU:\Software\Classes\AppUserModelId"
+$NotifRoot = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings"
+if (Test-Path $AumidRoot) {
+    Get-ChildItem -Path $AumidRoot -ErrorAction SilentlyContinue | Where-Object {
+        $_.PSChildName -like "NotifyIconGeneratedAumid_*"
+    } | ForEach-Object {
+        try {
+            $Props = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
+            if ($Props.DisplayName -match "^Tinklight") {
+                if ($Props.IconUri -and (Test-Path $Props.IconUri)) {
+                    $TempDir = [System.IO.Path]::GetFullPath($env:TEMP)
+                    $IconFull = [System.IO.Path]::GetFullPath($Props.IconUri)
+                    if ($IconFull.StartsWith($TempDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        Remove-Item -Force -Path $IconFull -ErrorAction SilentlyContinue
+                    }
+                }
+                $ChildName = $_.PSChildName
+                Remove-Item -Recurse -Force -Path $_.PSPath -ErrorAction SilentlyContinue
+                $NotifKey = Join-Path $NotifRoot $ChildName
+                if (Test-Path $NotifKey) {
+                    Remove-Item -Recurse -Force -Path $NotifKey -ErrorAction SilentlyContinue
+                }
+            }
+        } catch {
+            # Best-effort cleanup only.
+        }
+    }
+}
+
 Write-Host "Installed $DstExe"
 Write-Host "Created Start Menu shortcut $ShortcutPath"
 

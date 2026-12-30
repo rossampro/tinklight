@@ -29,6 +29,7 @@ mod supervisor;
 use supervisor::{connect_canonical, run_gateway_supervisor};
 
 static HERMES_ICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
+static TINKLIGHT_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 struct CliArgs {
     profile: String,
@@ -110,6 +111,11 @@ fn main() {
         log_line("PANIC", &format!("{msg} at {loc}"));
     }));
     hermes_host::migrate_legacy_state();
+    hermes_host::register_windows_app_identity(
+        "Tinklight.Desktop",
+        "Tinklight",
+        Some(TINKLIGHT_ICON_PNG),
+    );
     let boot_start = Instant::now();
     let args = parse_args();
 
