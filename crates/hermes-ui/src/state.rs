@@ -1877,6 +1877,7 @@ pub struct TranscriptState {
     pub context_breakdown: Option<ContextBreakdownState>,
     pub bg_processes: Vec<BgProcessItem>,
     pub bg_processes_collapsed: bool,
+    pub dismissed_bg_processes: HashSet<String>,
     pub last_event_at: Option<std::time::Instant>,
     pub turn_started_at: Option<f64>,
     pub compressing: Option<CompressingState>,
@@ -5671,6 +5672,24 @@ impl AppState {
         }
     }
 
+    pub fn dismiss_bg_process(&mut self, key: &SessionKey, process_id: &str) {
+        if let Some(tr) = self.transcripts.get_mut(key) {
+            tr.dismissed_bg_processes.insert(process_id.to_string());
+            tr.bg_processes.retain(|bp| bp.id != process_id);
+        }
+    }
+
+    pub fn clear_finished_bg_processes(&mut self, key: &SessionKey) {
+        if let Some(tr) = self.transcripts.get_mut(key) {
+            for bp in &tr.bg_processes {
+                if !bp.is_running() {
+                    tr.dismissed_bg_processes.insert(bp.id.clone());
+                }
+            }
+            tr.bg_processes.retain(BgProcessItem::is_running);
+        }
+    }
+
     pub fn apply_bg_processes(
         &mut self,
         profile: &str,
@@ -5691,55 +5710,59 @@ impl AppState {
             .filter(|p| p.expanded)
             .map(|p| p.id.clone())
             .collect();
+        let mut server_ids: HashSet<String> = HashSet::new();
         let mut newly_finished = Vec::new();
-        let items: Vec<BgProcessItem> = procs
-            .into_iter()
-            .enumerate()
-            .map(|(i, v)| {
-                let id = v
-                    .get("session_id")
-                    .or_else(|| v.get("id"))
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("proc-{i}"));
-                let command = v
-                    .get("command")
-                    .or_else(|| v.get("cmd"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("process")
-                    .to_string();
-                let status = v
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("running")
-                    .to_string();
-                let exit_code = v.get("exit_code").and_then(Value::as_i64);
-                let output_tail = v
-                    .get("output_tail")
-                    .or_else(|| v.get("output_preview"))
-                    .or_else(|| v.get("output"))
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim_end().to_string())
-                    .filter(|s| !s.is_empty());
-                let uptime_seconds = v
-                    .get("uptime_seconds")
-                    .or_else(|| v.get("uptime"))
-                    .and_then(Value::as_u64);
-                let item = BgProcessItem {
-                    expanded: prev_expanded.contains(&id),
-                    id,
-                    command,
-                    status,
-                    exit_code,
-                    output_tail,
-                    uptime_seconds,
-                };
-                if !item.is_running() && prev_running.contains(&item.id) {
-                    newly_finished.push(item.clone());
-                }
-                item
-            })
-            .collect();
+        let mut items: Vec<BgProcessItem> = Vec::new();
+        for (i, v) in procs.into_iter().enumerate() {
+            let id = v
+                .get("session_id")
+                .or_else(|| v.get("id"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("proc-{i}"));
+            server_ids.insert(id.clone());
+            let command = v
+                .get("command")
+                .or_else(|| v.get("cmd"))
+                .and_then(Value::as_str)
+                .unwrap_or("process")
+                .to_string();
+            let status = v
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("running")
+                .to_string();
+            let exit_code = v.get("exit_code").and_then(Value::as_i64);
+            let output_tail = v
+                .get("output_tail")
+                .or_else(|| v.get("output_preview"))
+                .or_else(|| v.get("output"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim_end().to_string())
+                .filter(|s| !s.is_empty());
+            let uptime_seconds = v
+                .get("uptime_seconds")
+                .or_else(|| v.get("uptime"))
+                .and_then(Value::as_u64);
+            let item = BgProcessItem {
+                expanded: prev_expanded.contains(&id),
+                id,
+                command,
+                status,
+                exit_code,
+                output_tail,
+                uptime_seconds,
+            };
+            if !item.is_running() && tr.dismissed_bg_processes.contains(&item.id) {
+                continue;
+            }
+            if !item.is_running() && prev_running.contains(&item.id) {
+                newly_finished.push(item.clone());
+            }
+            items.push(item);
+        }
+        tr.dismissed_bg_processes
+            .retain(|id| server_ids.contains(id));
         tr.bg_processes = items;
         newly_finished
     }
@@ -8070,5 +8093,59 @@ mod tests {
             "op-99"
         );
         assert_eq!(st.session_attention("default", "s-conn"), AttentionLevel::Input);
+    }
+
+    #[test]
+    fn bg_process_dismiss_and_clear_persist_across_refreshes_and_prune() {
+        use serde_json::json;
+        let mut st = AppState::new(UiPreferences::default(), "default".to_string());
+        let key = SessionKey::new(st.connection_id.clone(), "default", "s-bg");
+
+        let finished = st.apply_bg_processes(
+            "default",
+            "s-bg",
+            vec![
+                json!({ "session_id": "p1", "command": "cargo watch", "status": "running" }),
+                json!({ "session_id": "p2", "command": "echo done", "status": "exited", "exit_code": 0 }),
+                json!({ "session_id": "p3", "command": "false", "status": "exited", "exit_code": 1 }),
+            ],
+        );
+        assert!(finished.is_empty());
+        assert_eq!(st.transcripts[&key].bg_processes.len(), 3);
+        assert_eq!(st.session_attention("default", "s-bg"), AttentionLevel::Running);
+
+        // Dismiss one finished row; clear remaining finished rows while running row stays.
+        st.dismiss_bg_process(&key, "p2");
+        assert_eq!(st.transcripts[&key].bg_processes.len(), 2);
+        st.clear_finished_bg_processes(&key);
+        assert_eq!(st.transcripts[&key].bg_processes.len(), 1);
+        assert_eq!(st.transcripts[&key].bg_processes[0].id, "p1");
+
+        // Re-applying the same server list keeps p2 and p3 hidden.
+        st.apply_bg_processes(
+            "default",
+            "s-bg",
+            vec![
+                json!({ "session_id": "p1", "command": "cargo watch", "status": "running" }),
+                json!({ "session_id": "p2", "command": "echo done", "status": "exited", "exit_code": 0 }),
+                json!({ "session_id": "p3", "command": "false", "status": "exited", "exit_code": 1 }),
+            ],
+        );
+        assert_eq!(st.transcripts[&key].bg_processes.len(), 1);
+        assert_eq!(st.transcripts[&key].bg_processes[0].id, "p1");
+
+        // Once p2 drops off the server list, its dismissal is pruned.
+        let newly = st.apply_bg_processes(
+            "default",
+            "s-bg",
+            vec![json!({ "session_id": "p1", "command": "cargo watch", "status": "exited", "exit_code": 0 })],
+        );
+        assert_eq!(newly.len(), 1);
+        assert_eq!(newly[0].id, "p1");
+        assert!(st.transcripts[&key].dismissed_bg_processes.is_empty());
+
+        st.clear_finished_bg_processes(&key);
+        assert!(st.transcripts[&key].bg_processes.is_empty());
+        assert_eq!(st.session_attention("default", "s-bg"), AttentionLevel::None);
     }
 }

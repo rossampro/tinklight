@@ -4526,6 +4526,7 @@ pub fn render_composer(
         })
     }) {
         let running_count = bg_procs.iter().filter(|bp| bp.is_running()).count();
+        let finished_count = bg_procs.len().saturating_sub(running_count);
         let header_meta = if running_count > 0 {
             format!("{running_count} running")
         } else {
@@ -4533,6 +4534,7 @@ pub fn render_composer(
         };
         let key_toggle = active_key.clone();
         let key_refresh = active_key.clone();
+        let key_clear = active_key.clone();
         let mut bg_card = div()
             .flex()
             .flex_col()
@@ -4593,21 +4595,53 @@ pub fn render_composer(
                     )
                     .child(
                         div()
-                            .id("bg-procs-refresh")
-                            .cursor_pointer()
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .text_size(hermes_theme::ui_px(10.5))
-                            .text_color(to_hsla(p.text_tertiary))
-                            .hover(move |s| s.bg(hover))
-                            .on_click(cx.listener(move |this, _, _win, _cx| {
-                                let _ = this.cmd_tx.send(crate::bridge::AppCommand::FetchBgProcesses {
-                                    profile: key_refresh.profile.clone(),
-                                    session_id: key_refresh.session_id.clone(),
-                                });
-                            }))
-                            .child("Refresh"),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .when(finished_count > 0, |d| {
+                                let label = if running_count == 0 {
+                                    "Clear"
+                                } else {
+                                    "Clear done"
+                                };
+                                d.child(
+                                    div()
+                                        .id("bg-procs-clear")
+                                        .cursor_pointer()
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .text_size(hermes_theme::ui_px(10.5))
+                                        .text_color(to_hsla(p.text_secondary))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.state.clear_finished_bg_processes(&key_clear);
+                                            cx.notify();
+                                        }))
+                                        .child(label),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("bg-procs-refresh")
+                                    .cursor_pointer()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .text_size(hermes_theme::ui_px(10.5))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(cx.listener(move |this, _, _win, _cx| {
+                                        let _ = this.cmd_tx.send(
+                                            crate::bridge::AppCommand::FetchBgProcesses {
+                                                profile: key_refresh.profile.clone(),
+                                                session_id: key_refresh.session_id.clone(),
+                                            },
+                                        );
+                                    }))
+                                    .child("Refresh"),
+                            ),
                     ),
             );
         if !bg_collapsed {
@@ -4803,12 +4837,8 @@ pub fn render_composer(
                                                 .text_size(hermes_theme::ui_px(11.0))
                                                 .text_color(to_hsla(p.text_tertiary))
                                                 .on_click(cx.listener(move |this, _, _win, cx| {
-                                                    if let Some(tr) =
-                                                        this.state.transcripts.get_mut(&key_dim)
-                                                    {
-                                                        tr.bg_processes
-                                                            .retain(|bp| bp.id != pid_dim);
-                                                    }
+                                                    this.state
+                                                        .dismiss_bg_process(&key_dim, &pid_dim);
                                                     cx.notify();
                                                 }))
                                                 .child("×"),
