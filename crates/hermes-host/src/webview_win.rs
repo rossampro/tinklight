@@ -31,6 +31,7 @@ pub fn preview_page_origin(raw: &str) -> Option<String> {
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
+#[cfg(windows)]
 fn strip_url_fragment(raw: &str) -> &str {
     raw.split('#').next().unwrap_or(raw)
 }
