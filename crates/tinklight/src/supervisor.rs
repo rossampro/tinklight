@@ -1327,6 +1327,7 @@ async fn check_tinklight_github_update(
     Ok(best.map(|(_, info)| info))
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn verify_sha256_manifest(
     manifest: &str,
     asset_name: &str,
