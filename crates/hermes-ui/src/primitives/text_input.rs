@@ -425,10 +425,19 @@ impl TextInput {
                             } else {
                                 pasted.replace(['\r', '\n'], " ")
                             };
-                            self.insert_replacing_selection(&cleaned);
-                            cx.emit(TextInputAction::Changed(self.text.clone()));
-                            cx.notify();
+                            if !cleaned.is_empty() {
+                                self.insert_replacing_selection(&cleaned);
+                                cx.emit(TextInputAction::Changed(self.text.clone()));
+                                cx.notify();
+                                return;
+                            }
                         }
+                    }
+                    if let Some((bytes, ext)) = hermes_host::read_wayland_clipboard_image() {
+                        cx.emit(TextInputAction::PasteImage {
+                            bytes,
+                            ext: ext.to_string(),
+                        });
                     }
                     return;
                 }

@@ -14,6 +14,8 @@ pub struct AppUpdateInfo {
     pub version: String,
     pub tag: String,
     pub html_url: String,
+    pub linux_tarball_url: Option<String>,
+    pub sha256sums_url: Option<String>,
 }
 
 /// Pending composer attachment: either a local path or raw pasted clipboard image bytes.
@@ -1020,6 +1022,11 @@ pub enum AppCommand {
         request_seq: u64,
     },
     CheckAppUpdate,
+    InstallLinuxUpdate {
+        tarball_url: String,
+        sha256sums_url: Option<String>,
+        tag: String,
+    },
     SetTrayAttention {
         pending_approvals: usize,
         unread_count: usize,

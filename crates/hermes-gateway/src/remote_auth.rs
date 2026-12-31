@@ -29,6 +29,116 @@ struct StoredTokenSet {
     base_url: String,
 }
 
+fn oauth_keyring_target(conn_id: &str) -> String {
+    format!("{}:oauth", hermes_host::credential_target(conn_id))
+}
+
+#[cfg(not(test))]
+fn serialize_token_set(set: &StoredTokenSet) -> Result<String, String> {
+    let mut entry = json!({
+        "accessToken": set.access_token,
+        "refreshToken": set.refresh_token,
+        "expiresAt": set.expires_at,
+        "provider": set.provider,
+        "userId": set.user_id,
+        "baseUrl": set.base_url,
+    });
+    if let Some(login_id) = &set.login_id {
+        entry["loginId"] = json!(login_id);
+    }
+    serde_json::to_string(&entry).map_err(|e| format!("failed to serialize token set: {e}"))
+}
+
+#[cfg(not(test))]
+fn deserialize_token_set(raw: &str, expected_base_url: &str) -> Option<StoredTokenSet> {
+    let entry: Value = serde_json::from_str(raw).ok()?;
+    let access_token = entry
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let stored_base = entry
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim_end_matches('/');
+    let expected_norm = expected_base_url.trim_end_matches('/');
+    if !stored_base.is_empty() && !expected_norm.is_empty() && stored_base != expected_norm {
+        return None;
+    }
+    Some(StoredTokenSet {
+        access_token,
+        refresh_token: entry
+            .get("refreshToken")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        expires_at: entry
+            .get("expiresAt")
+            .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+            .unwrap_or(0),
+        provider: entry
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        user_id: entry
+            .get("userId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        login_id: entry
+            .get("loginId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        base_url: stored_base.to_string(),
+    })
+}
+
+fn read_oauth_token_for_conn(
+    conn: &SavedConnection,
+    tokens_path: &Path,
+    raw_id: &str,
+    base_url: &str,
+) -> Option<StoredTokenSet> {
+    #[cfg(not(test))]
+    if shared_connection_id(conn).is_none()
+        && let Some(raw) = hermes_host::load_secret(&oauth_keyring_target(&conn.id))
+        && let Some(tok) = deserialize_token_set(&raw, base_url)
+    {
+        return Some(tok);
+    }
+    let _ = conn;
+    read_stored_token_from_path(tokens_path, raw_id, base_url)
+}
+
+fn write_oauth_token_for_conn(
+    conn: &SavedConnection,
+    tokens_path: &Path,
+    raw_id: &str,
+    token_set: &StoredTokenSet,
+) -> Result<(), String> {
+    #[cfg(not(test))]
+    if shared_connection_id(conn).is_none() {
+        let encoded = serialize_token_set(token_set)?;
+        if hermes_host::store_secret(&oauth_keyring_target(&conn.id), &encoded).is_ok() {
+            return Ok(());
+        }
+        hermes_host::log_line(
+            "WARN",
+            &format!(
+                "keyring write failed for {}; falling back to token file",
+                conn.id
+            ),
+        );
+    }
+    let _ = conn;
+    write_stored_token_to_path(tokens_path, raw_id, token_set)
+}
+
 fn now_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -395,7 +505,7 @@ async fn refresh_oauth_token(
         login_id: header_login_id.or(body_login_id).or_else(|| old.login_id.clone()),
         base_url: base_url.to_string(),
     };
-    if let Err(e) = write_stored_token_to_path(tokens_path, raw_id, &updated) {
+    if let Err(e) = write_oauth_token_for_conn(conn, tokens_path, raw_id, &updated) {
         hermes_host::log_line(
             "WARN",
             &format!("failed to persist refreshed OAuth token for {raw_id}: {e}"),
@@ -432,7 +542,20 @@ async fn mint_cloud_machine_pass(
     let resp = http
         .post_json(&local_ep, None, &path, body)
         .await
-        .map_err(|e| format!("failed to mint cloud machine pass for '{}': {e}", conn.label))?;
+        .map_err(|e| {
+            let lower = e.to_string().to_ascii_lowercase();
+            if lower.contains("insufficient_scope")
+                || lower.contains("403")
+                || lower.contains("401")
+            {
+                format!(
+                    "Nous Cloud sign-in expired or missing scope for '{}' — Sign in to Nous again ({e})",
+                    conn.label
+                )
+            } else {
+                format!("failed to mint cloud machine pass for '{}': {e}", conn.label)
+            }
+        })?;
     resp.get("access_token")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -464,7 +587,7 @@ async fn obtain_bearer_token(
 
     let raw_id = shared_connection_id(conn).unwrap_or(conn.id.as_str());
     let tokens_path = hermes_host::hermes_root().join(TOKENS_FILENAME);
-    let stored = read_stored_token_from_path(&tokens_path, raw_id, base_url).ok_or_else(|| {
+    let stored = read_oauth_token_for_conn(conn, &tokens_path, raw_id, base_url).ok_or_else(|| {
         format!(
             "Not signed in to {}; click Sign in first",
             conn.label
@@ -830,7 +953,7 @@ pub async fn sign_in_remote_gateway(conn: &SavedConnection) -> Result<String, St
         base_url: base_url.clone(),
     };
     let tokens_path = hermes_host::hermes_root().join(TOKENS_FILENAME);
-    write_stored_token_to_path(&tokens_path, raw_id, &token_set)?;
+    write_oauth_token_for_conn(conn, &tokens_path, raw_id, &token_set)?;
     Ok(format!("Signed in to {}", conn.label))
 }
 
@@ -893,7 +1016,7 @@ pub fn inspect_connection_auth_status_at(
             return RemoteAuthStatus::OAuthNeedsSignIn;
         };
         let raw_id = shared_connection_id(conn).unwrap_or(conn.id.as_str());
-        let Some(stored) = read_stored_token_from_path(tokens_path, raw_id, &base_url) else {
+        let Some(stored) = read_oauth_token_for_conn(conn, tokens_path, raw_id, &base_url) else {
             return RemoteAuthStatus::OAuthNeedsSignIn;
         };
         if !token_needs_refresh(stored.expires_at, now_unix_secs()) {
@@ -969,6 +1092,7 @@ pub fn sign_out_remote_gateway(conn: &SavedConnection) -> Result<(), String> {
     let tokens_path = hermes_host::hermes_root().join(TOKENS_FILENAME);
     sign_out_remote_gateway_at(conn, &tokens_path)?;
     hermes_host::delete_secret(&hermes_host::credential_target(&conn.id));
+    hermes_host::delete_secret(&oauth_keyring_target(&conn.id));
     Ok(())
 }
 

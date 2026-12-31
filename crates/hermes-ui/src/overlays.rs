@@ -35,23 +35,33 @@ pub fn model_picker_scroll_index(
     selected + headers
 }
 
+pub(crate) fn is_nous_reauth_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("insufficient_scope")
+        || lower.contains("sign in to nous")
+        || (lower.contains("cloud machine pass")
+            && (lower.contains("401") || lower.contains("403")))
+}
+
 pub fn render_status_banner(
     view: &HermesAppView,
     cx: &mut Context<HermesAppView>,
 ) -> Option<gpui::Div> {
     let p = &view.state.palette;
-    let (label, bg, ink, show_retry) = match &view.state.connection {
+    let (label, bg, ink, show_retry, show_nous_reauth) = match &view.state.connection {
         ConnectionBanner::Connected => return None,
         ConnectionBanner::Booting => (
             "Starting Hermes gateway…".to_string(),
             p.surface_brand_selected,
             p.text_primary,
             false,
+            false,
         ),
         ConnectionBanner::Connecting => (
             "Connecting to Hermes gateway…".to_string(),
             p.surface_brand_selected,
             p.text_primary,
+            false,
             false,
         ),
         ConnectionBanner::Reconnecting {
@@ -65,18 +75,21 @@ pub fn render_status_banner(
             p.badge_amber_fill,
             p.badge_amber_ink,
             true,
+            false,
         ),
         ConnectionBanner::Degraded(msg) => (
             format!("Degraded: {msg}"),
             p.danger_tint,
             p.text_danger,
             true,
+            is_nous_reauth_error(msg),
         ),
         ConnectionBanner::Exhausted(msg) => (
             format!("Could not connect to gateway: {msg}"),
             p.danger_tint,
             p.text_danger,
             true,
+            is_nous_reauth_error(msg),
         ),
     };
 
@@ -107,6 +120,54 @@ pub fn render_status_banner(
                     .flex_row()
                     .flex_shrink_0()
                     .gap(px(8.0))
+                    .when(show_nous_reauth, |d| {
+                        d.child(
+                            div()
+                                .id("banner-nous-reauth")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_brand))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(to_hsla(p.text_on_brand))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.active_page = crate::state::ActivePage::Settings;
+                                    this.state.settings_tab = crate::state::SettingsTab::General;
+                                    if this.state.connection_id != "local" {
+                                        if let Some(local_conn) = this
+                                            .state
+                                            .connection_registry
+                                            .connections
+                                            .iter()
+                                            .find(|c| {
+                                                c.kind == hermes_gateway::ConnectionKind::Local
+                                            })
+                                            .cloned()
+                                        {
+                                            this.switch_connection(local_conn, None, cx);
+                                        }
+                                        this.state.oauth_notice = Some(
+                                            "Switched to This PC — click Re-auth on Nous Portal below."
+                                                .to_string(),
+                                        );
+                                    } else {
+                                        let _ = this.cmd_tx.send(
+                                            crate::bridge::AppCommand::StartOAuthLogin {
+                                                profile: "default".to_string(),
+                                                provider_id: "nous".to_string(),
+                                            },
+                                        );
+                                        this.state.oauth_notice = Some(
+                                            "Opening Nous Portal sign-in…".to_string(),
+                                        );
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("Re-sign in to Nous"),
+                        )
+                    })
                     .when(show_retry, |d| {
                         d.child(
                             div()
@@ -902,6 +963,42 @@ pub fn video_modal_rect(vp_w: f32, vp_h: f32) -> (f32, f32, f32, f32) {
     (x, y, w, h)
 }
 
+fn unique_download_path(dir: &std::path::Path, raw_name: &str) -> std::path::PathBuf {
+    let base_name = std::path::Path::new(raw_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("image.png");
+    let sanitized: String = base_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean = if sanitized.trim_matches('.').is_empty() {
+        "image.png".to_string()
+    } else {
+        sanitized
+    };
+    let candidate = dir.join(&clean);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let p = std::path::Path::new(&clean);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("png");
+    for i in 1..1000u32 {
+        let next = dir.join(format!("{stem}-{i}.{ext}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem}-copy.{ext}"))
+}
+
 fn render_image_lightbox(
     view: &HermesAppView,
     _window: &mut Window,
@@ -917,6 +1014,10 @@ fn render_image_lightbox(
     let local_ext = lb.local_path.clone();
     let remote_ext = lb.remote_url.clone();
     let has_ext = local_ext.is_some() || remote_ext.is_some();
+    let save_local = lb.local_path.clone();
+    let save_remote = lb.remote_url.clone();
+    let save_label = lb.label.clone();
+    let save_source = lb.source.clone();
 
     let stage = if zoom <= 0.0 {
         div()
@@ -929,6 +1030,17 @@ fn render_image_lightbox(
             .justify_center()
             .overflow_hidden()
             .cursor_pointer()
+            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _win, cx| {
+                let dy = ev.delta.pixel_delta(px(20.0)).y;
+                if let Some(ref mut s) = this.state.image_lightbox {
+                    if dy > px(0.0) {
+                        s.step_zoom_in();
+                    } else if dy < px(0.0) {
+                        s.step_zoom_out();
+                    }
+                }
+                cx.notify();
+            }))
             .on_click(cx.listener(|this, _, _win, cx| {
                 cx.stop_propagation();
                 if let Some(ref mut s) = this.state.image_lightbox {
@@ -955,6 +1067,17 @@ fn render_image_lightbox(
             .items_center()
             .justify_center()
             .cursor_pointer()
+            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _win, cx| {
+                let dy = ev.delta.pixel_delta(px(20.0)).y;
+                if let Some(ref mut s) = this.state.image_lightbox {
+                    if dy > px(0.0) {
+                        s.step_zoom_in();
+                    } else if dy < px(0.0) {
+                        s.step_zoom_out();
+                    }
+                }
+                cx.notify();
+            }))
             .on_click(cx.listener(|this, _, _win, cx| {
                 cx.stop_propagation();
                 if let Some(ref mut s) = this.state.image_lightbox {
@@ -1134,6 +1257,47 @@ fn render_image_lightbox(
                                     .child("Open"),
                             )
                         })
+                        .child(
+                            div()
+                                .id("img-lb-save")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    let Some(dir) = dirs::download_dir().or_else(dirs::home_dir)
+                                    else {
+                                        return;
+                                    };
+                                    let dest = unique_download_path(&dir, &save_label);
+                                    let saved = if let Some(ref lp) = save_local {
+                                        std::fs::copy(lp, &dest).is_ok()
+                                    } else if let Some(ref rurl) = save_remote
+                                        && let Some(gpui::ImageSource::Image(img)) =
+                                            this.state.remote_images.get(rurl)
+                                    {
+                                        std::fs::write(&dest, img.bytes()).is_ok()
+                                    } else if let gpui::ImageSource::Image(img) = &save_source {
+                                        std::fs::write(&dest, img.bytes()).is_ok()
+                                    } else {
+                                        false
+                                    };
+                                    if saved {
+                                        let name = dest
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or("image");
+                                        this.state.copied_feedback =
+                                            Some(format!("Saved {name}"));
+                                        cx.notify();
+                                    }
+                                }))
+                                .child("Save"),
+                        )
                         .child(
                             div()
                                 .id("img-lb-close")
@@ -1817,5 +1981,26 @@ mod tests {
         assert!((260.0..=760.0).contains(&h));
         assert!((x + w * 0.5 - 640.0).abs() < 1.0);
         assert!((y + h * 0.5 - 360.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn nous_reauth_error_detection_matches_scope_and_cloud_pass_errors() {
+        assert!(is_nous_reauth_error("HTTP 403 insufficient_scope"));
+        assert!(is_nous_reauth_error("Sign in to Nous again to open machines"));
+        assert!(is_nous_reauth_error("failed to mint cloud machine pass for 'Lifeboat': HTTP 403"));
+        assert!(!is_nous_reauth_error("connection refused"));
+        assert!(!is_nous_reauth_error("failed to mint cloud machine pass: timeout"));
+    }
+
+    #[test]
+    fn unique_download_path_sanitizes_and_dedupes() {
+        let dir = std::env::temp_dir().join(format!("tinklight_dl_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let first = unique_download_path(&dir, "my photo (1).png");
+        assert_eq!(first.file_name().unwrap().to_str().unwrap(), "my_photo__1_.png");
+        std::fs::write(&first, b"img").unwrap();
+        let second = unique_download_path(&dir, "my photo (1).png");
+        assert_eq!(second.file_name().unwrap().to_str().unwrap(), "my_photo__1_-1.png");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

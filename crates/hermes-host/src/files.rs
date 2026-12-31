@@ -110,6 +110,45 @@ pub fn open_local_file(path: &std::path::Path) -> std::io::Result<()> {
     spawn_open_detached(path.as_os_str().to_os_string())
 }
 
+/// Read image bytes from the Wayland clipboard via `wl-paste` when GPUI's
+/// native clipboard does not expose image entries.
+#[cfg(target_os = "linux")]
+pub fn read_wayland_clipboard_image() -> Option<(Vec<u8>, &'static str)> {
+    const MAX_CLIPBOARD_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+    std::env::var_os("WAYLAND_DISPLAY")?;
+    let types_out = std::process::Command::new("wl-paste")
+        .arg("--list-types")
+        .output()
+        .ok()?;
+    if !types_out.status.success() {
+        return None;
+    }
+    let types_text = String::from_utf8_lossy(&types_out.stdout);
+    let (mime, ext) = [
+        ("image/png", "png"),
+        ("image/jpeg", "jpg"),
+        ("image/webp", "webp"),
+    ]
+    .into_iter()
+    .find(|(m, _)| types_text.lines().any(|line| line.trim() == *m))?;
+    let out = std::process::Command::new("wl-paste")
+        .args(["--no-newline", "--type", mime])
+        .output()
+        .ok()?;
+    if !out.status.success()
+        || out.stdout.is_empty()
+        || out.stdout.len() > MAX_CLIPBOARD_IMAGE_BYTES
+    {
+        return None;
+    }
+    Some((out.stdout, ext))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_wayland_clipboard_image() -> Option<(Vec<u8>, &'static str)> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

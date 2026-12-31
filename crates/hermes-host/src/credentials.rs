@@ -152,12 +152,21 @@ mod imp {
                 let _ = stdin.write_all(secret.as_bytes());
             }
             if child.wait().is_ok_and(|s| s.success()) {
+                let stale = fallback_secret_path(target);
+                if stale.exists() {
+                    let _ = fs::remove_file(stale);
+                }
                 return Ok(());
             }
         }
         let path = fallback_secret_path(target);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
         }
         fs::write(&path, secret.as_bytes()).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -174,13 +183,17 @@ mod imp {
             .output()
             && out.status.success()
         {
-            let s = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+            let s = String::from_utf8_lossy(&out.stdout)
+                .trim_end_matches(['\r', '\n'])
+                .to_string();
             if !s.is_empty() {
                 return Some(s);
             }
         }
         let path = fallback_secret_path(target);
-        fs::read_to_string(path).ok().map(|s| s.trim_end().to_string())
+        fs::read_to_string(path)
+            .ok()
+            .map(|s| s.trim_end_matches(['\r', '\n']).to_string())
     }
 
     pub fn delete_secret(target: &str) {
@@ -197,6 +210,22 @@ mod imp {
 }
 
 pub use imp::{delete_secret, load_secret, store_secret};
+
+/// Human-readable name of the active OS credential backend.
+pub fn credential_backend_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        "Windows Credential Manager"
+    }
+    #[cfg(not(windows))]
+    {
+        if which::which("secret-tool").is_ok() {
+            "GNOME Keyring (secret-tool)"
+        } else {
+            "Local file (0600)"
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

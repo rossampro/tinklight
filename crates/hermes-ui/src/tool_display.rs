@@ -9,6 +9,7 @@ use crate::state::ToolCallItem;
 pub struct ToolDisplayInfo {
     pub verb: String,
     pub target: Option<String>,
+    pub device_badge: Option<String>,
     pub duration_label: Option<String>,
     pub formatted_args: Option<String>,
     pub copy_text: Option<String>,
@@ -388,10 +389,34 @@ fn format_args(tool: &ToolCallItem) -> Option<String> {
         .map(ToString::to_string)
 }
 
+fn extract_device_badge(tool: &ToolCallItem) -> Option<String> {
+    let dev = tool
+        .args_json
+        .as_ref()
+        .and_then(|v| v.get("device"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            tool.args_preview.as_deref().and_then(|raw| {
+                let parsed: Value = serde_json::from_str(raw).ok()?;
+                let d = parsed.get("device").and_then(Value::as_str)?;
+                if matches!(d, "user" | "client") {
+                    Some("user")
+                } else {
+                    None
+                }
+            })
+        });
+    match dev.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("user" | "client") => Some("Your computer".to_string()),
+        _ => None,
+    }
+}
+
 /// Convert a `ToolCallItem` into Hermes Desktop-style display fields.
 pub fn describe_tool(tool: &ToolCallItem) -> ToolDisplayInfo {
     let verb = verb_for_tool(&tool.name, tool.done);
     let target = extract_target(tool);
+    let device_badge = extract_device_badge(tool);
     let duration_label = if tool.done {
         format_duration(tool.duration_s)
     } else {
@@ -415,6 +440,7 @@ pub fn describe_tool(tool: &ToolCallItem) -> ToolDisplayInfo {
     ToolDisplayInfo {
         verb,
         target,
+        device_badge,
         duration_label,
         formatted_args,
         copy_text,
@@ -617,5 +643,27 @@ mod tests {
         t.image_path = Some("C:/tmp/shot.png".into());
         let info = describe_tool(&t);
         assert!(info.has_details);
+    }
+
+    #[test]
+    fn describe_tool_detects_user_device_badge() {
+        let t = make_tool(
+            "terminal",
+            Some(json!({ "command": "hostname", "device": "user" })),
+            true,
+            Some(0.2),
+        );
+        assert_eq!(
+            describe_tool(&t).device_badge.as_deref(),
+            Some("Your computer")
+        );
+
+        let agent = make_tool(
+            "terminal",
+            Some(json!({ "command": "hostname", "device": "agent" })),
+            true,
+            Some(0.2),
+        );
+        assert_eq!(describe_tool(&agent).device_badge, None);
     }
 }

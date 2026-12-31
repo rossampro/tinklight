@@ -2959,6 +2959,18 @@ impl HermesAppView {
                 notice,
             } => {
                 if let Some(c) = config {
+                    if let Some(mode) = c
+                        .get("approvals")
+                        .and_then(|a| a.get("mode"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.state.approval_mode_by_profile.insert(
+                            self.state.active_profile.clone(),
+                            mode.to_ascii_lowercase(),
+                        );
+                    }
                     self.state.config_data = Some(c);
                 }
                 if let Some(d) = delegation {
@@ -3569,10 +3581,13 @@ impl HermesAppView {
             return;
         };
         let text = self.composer_input.read(cx).text.clone();
-        if text.is_empty() {
-            self.state.drafts.remove(&sid);
+        let changed = if text.is_empty() {
+            self.state.drafts.remove(&sid).is_some()
         } else {
-            self.state.drafts.insert(sid, text);
+            self.state.drafts.insert(sid, text.clone()).as_deref() != Some(text.as_str())
+        };
+        if changed {
+            self.state.save_persisted_drafts();
         }
     }
 
@@ -7577,7 +7592,9 @@ impl HermesAppView {
                         .map(|t| (t.running, t.execution_generation))
                         .unwrap_or((false, 0));
                     let display_text = format_prompt_display_text(cmd_arg, &attachments);
-                    self.state.drafts.remove(&key.session_id);
+                    if self.state.drafts.remove(&key.session_id).is_some() {
+                        self.state.save_persisted_drafts();
+                    }
                     self.state.touch_session_activity(&key.profile, &key.session_id);
                     if is_running {
                         let optimistic_msg_id = self
@@ -7772,7 +7789,9 @@ impl HermesAppView {
                 .entry(key.clone())
                 .or_default()
                 .append_steered_user_message(display_text);
-            self.state.drafts.remove(&key.session_id);
+            if self.state.drafts.remove(&key.session_id).is_some() {
+                self.state.save_persisted_drafts();
+            }
             self.state.touch_session_activity(&key.profile, &key.session_id);
             self.ensure_spinner_running(cx);
             self.sync_transcript_list_len();
@@ -7800,7 +7819,9 @@ impl HermesAppView {
             self.sync_transcript_list_len();
             self.transcript_list.scroll_to_end();
         }
-        self.state.drafts.remove(&key.session_id);
+        if self.state.drafts.remove(&key.session_id).is_some() {
+            self.state.save_persisted_drafts();
+        }
 
         // Optimistic title from first user prompt until the gateway emits session.title.
         let needs_title = self

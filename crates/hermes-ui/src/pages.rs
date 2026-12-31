@@ -1647,6 +1647,43 @@ fn render_settings(
                         .flex()
                         .flex_row()
                         .gap(px(6.0))
+                        .when_some(
+                            if cfg!(target_os = "linux") {
+                                view.state.app_update_available.as_ref().and_then(|u| {
+                                    u.linux_tarball_url.clone().map(|tar| {
+                                        (tar, u.sha256sums_url.clone(), u.tag.clone())
+                                    })
+                                })
+                            } else {
+                                None
+                            },
+                            |row, (tar, sums, tag)| {
+                                row.child(
+                                    div()
+                                        .id("set-upd-install")
+                                        .cursor_pointer()
+                                        .px(px(10.0))
+                                        .py(px(4.0))
+                                        .rounded(px(5.0))
+                                        .bg(to_hsla(p.surface_brand))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
+                                        .text_color(to_hsla(p.text_on_brand))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.state.app_update_notice =
+                                                Some(format!("Starting install for {tag}…"));
+                                            let _ = this.cmd_tx.send(
+                                                AppCommand::InstallLinuxUpdate {
+                                                    tarball_url: tar.clone(),
+                                                    sha256sums_url: sums.clone(),
+                                                    tag: tag.clone(),
+                                                },
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .child("Install update"),
+                                )
+                            },
+                        )
                         .child(
                             div()
                                 .id("set-upd-check")

@@ -6765,10 +6765,30 @@ pub fn render_composer(
                                         .child(ws_lbl)
                                 })
                                 .child({
-                                    let yolo_on = view
-                                        .state
-                                        .active_transcript()
-                                        .is_some_and(|t| t.yolo_enabled);
+                                    let appr_mode = view.state.effective_approval_mode();
+                                    let (label, bg, border, ink, next_mode) = match appr_mode {
+                                        "smart" => (
+                                            "Smart",
+                                            p.surface_brand_selected,
+                                            p.stroke_brand,
+                                            p.text_brand,
+                                            "off",
+                                        ),
+                                        "off" => (
+                                            "No approval",
+                                            p.badge_amber_fill,
+                                            p.status_attention,
+                                            p.badge_amber_ink,
+                                            "manual",
+                                        ),
+                                        _ => (
+                                            "Ask",
+                                            p.surface_keycap,
+                                            p.stroke_hairline,
+                                            p.text_tertiary,
+                                            "smart",
+                                        ),
+                                    };
                                     div()
                                         .id("composer-yolo")
                                         .cursor_pointer()
@@ -6777,47 +6797,51 @@ pub fn render_composer(
                                         .h(px(26.0))
                                         .px(px(8.0))
                                         .rounded(px(8.0))
-                                        .bg(to_hsla(if yolo_on {
-                                            p.badge_amber_fill
-                                        } else {
-                                            p.surface_keycap
-                                        }))
+                                        .bg(to_hsla(bg))
                                         .border_1()
-                                        .border_color(to_hsla(if yolo_on {
-                                            p.status_attention
-                                        } else {
-                                            p.stroke_hairline
-                                        }))
+                                        .border_color(to_hsla(border))
                                         .text_size(hermes_theme::ui_px(TYPE_META))
-                                        .text_color(to_hsla(if yolo_on {
-                                            p.badge_amber_ink
-                                        } else {
-                                            p.text_tertiary
-                                        }))
+                                        .text_color(to_hsla(ink))
                                         .hover(move |s| s.bg(hover))
                                         .tooltip(make_tooltip(
-                                            Some("Toggle Safe / YOLO approvals".into()),
+                                            Some(
+                                                "Approval mode: Ask / Smart / No approval (click to cycle)"
+                                                    .into(),
+                                            ),
                                             vec![],
                                             *p,
                                         ))
                                         .on_click(cx.listener(move |this, _, _win, cx| {
+                                            let profile = this.state.active_profile.clone();
+                                            this.state
+                                                .approval_mode_by_profile
+                                                .insert(profile.clone(), next_mode.to_string());
+                                            let _ = this.cmd_tx.send(
+                                                crate::bridge::AppCommand::UpdateConfigPatch {
+                                                    profile: profile.clone(),
+                                                    patch: serde_json::json!({
+                                                        "approvals": { "mode": next_mode }
+                                                    }),
+                                                },
+                                            );
+                                            let yolo_next = next_mode == "off";
                                             if let Some(key) = this.state.active_key().cloned() {
                                                 if let Some(tr) =
                                                     this.state.transcripts.get_mut(&key)
                                                 {
-                                                    tr.yolo_enabled = !yolo_on;
+                                                    tr.yolo_enabled = yolo_next;
                                                 }
                                                 let _ = this.cmd_tx.send(
                                                     crate::bridge::AppCommand::SetYoloMode {
                                                         profile: key.profile,
                                                         session_id: key.session_id,
-                                                        enabled: !yolo_on,
+                                                        enabled: yolo_next,
                                                     },
                                                 );
-                                                cx.notify();
                                             }
+                                            cx.notify();
                                         }))
-                                        .child(if yolo_on { "YOLO" } else { "Safe" })
+                                        .child(label)
                                 })
                                 .when(is_streaming, |d| {
                                     let bm = view
@@ -8048,6 +8072,21 @@ fn render_tool_row(
                     .child(target),
             )
         })
+        .when_some(info.device_badge, |d, badge| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(999.0))
+                    .bg(to_hsla(p.surface_keycap))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .text_size(hermes_theme::ui_px(10.0))
+                    .text_color(to_hsla(p.text_secondary))
+                    .child(badge),
+            )
+        })
         .when(tool.expanded, |d| {
             d.when_some(info.copy_text.clone(), |d, copy_payload| {
                 let on_copy = on_copy.clone();
@@ -8228,11 +8267,16 @@ fn render_tool_row(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        let res_lower = res.to_ascii_lowercase();
+        let show_enable_device = tool.error
+            && (res_lower.contains("execution on this computer")
+                || res_lower.contains("user's computer is not connected"));
+        let ve_dev = view_entity.clone();
         drawer_body = drawer_body.child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(px(4.0))
                 .w_full()
                 .min_w_0()
                 .child(
@@ -8261,7 +8305,35 @@ fn render_tool_row(
                             p.text_secondary
                         }))
                         .child(res.to_string()),
-                ),
+                )
+                .when(show_enable_device, |col| {
+                    col.child(
+                        div().pt(px(4.0)).child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "tool-enable-device-{msg_id}-{t_idx}"
+                                )))
+                                .cursor_pointer()
+                                .px(px(9.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_brand))
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(to_hsla(p.text_on_brand))
+                                .on_click(move |_, _, cx| {
+                                    ve_dev.update(cx, |v, cx| {
+                                        v.state.prefs.device_bridge_mode =
+                                            hermes_host::DeviceBridgeDefaultMode::Ask;
+                                        v.state.prefs.save();
+                                        v.sync_device_bridge_config();
+                                        cx.notify();
+                                    });
+                                })
+                                .child("Enable Execution on this computer (Ask)"),
+                        ),
+                    )
+                }),
         );
     }
 
@@ -8274,7 +8346,11 @@ fn render_tool_row(
         .rounded(px(6.0))
         .bg(to_hsla(p.surface_machine))
         .border_1()
-        .border_color(to_hsla(p.stroke_hairline))
+        .border_color(to_hsla(if tool.error {
+            p.status_error
+        } else {
+            p.stroke_hairline
+        }))
         .child(header)
         .child(drawer_body.with_animation(
             SharedString::from(format!("tool-expand-{msg_id}-{t_idx}")),

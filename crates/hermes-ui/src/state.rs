@@ -2522,6 +2522,7 @@ pub struct AppState {
     pub vibe_hearts_until: Option<std::time::Instant>,
     pub device_bridge_remote: bool,
     pub device_bridge_supported: bool,
+    pub approval_mode_by_profile: HashMap<String, String>,
     pub app_update_available: Option<crate::bridge::AppUpdateInfo>,
     pub app_update_notice: Option<String>,
     pub app_update_checking: bool,
@@ -2608,6 +2609,7 @@ pub struct AppState {
     pub kanban_task_detail_loading: bool,
     pub kanban_task_detail_error: Option<String>,
     pub kanban_detail_tab: KanbanDetailTab,
+    pub kanban_desc_preview: bool,
     pub kanban_confirm_delete_task: Option<String>,
     pub kanban_confirm_delete_board: Option<String>,
     pub ops_diag_kind: Option<String>,
@@ -2854,6 +2856,7 @@ impl AppState {
             vibe_hearts_until: None,
             device_bridge_remote: false,
             device_bridge_supported: false,
+            approval_mode_by_profile: HashMap::new(),
             app_update_available: None,
             app_update_notice: None,
             app_update_checking: false,
@@ -2935,6 +2938,7 @@ impl AppState {
             kanban_task_detail_loading: false,
             kanban_task_detail_error: None,
             kanban_detail_tab: KanbanDetailTab::default(),
+            kanban_desc_preview: true,
             kanban_confirm_delete_task: None,
             kanban_confirm_delete_board: None,
             ops_diag_kind: None,
@@ -2964,7 +2968,50 @@ impl AppState {
         st.rebuild_fs_entries();
         st.refresh_saved_token_flags();
         st.reload_active_wallpaper();
+        st.load_persisted_drafts();
         st
+    }
+
+    pub fn effective_approval_mode(&self) -> &'static str {
+        if self.active_transcript().is_some_and(|t| t.yolo_enabled) {
+            return "off";
+        }
+        let raw = self
+            .approval_mode_by_profile
+            .get(&self.active_profile)
+            .map(String::as_str)
+            .or_else(|| {
+                self.config_data
+                    .as_ref()
+                    .and_then(|v| v.get("approvals"))
+                    .and_then(|a| a.get("mode"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("manual");
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "smart" => "smart",
+            "off" | "yolo" => "off",
+            _ => "manual",
+        }
+    }
+
+    pub fn load_persisted_drafts(&mut self) {
+        #[cfg(not(test))]
+        {
+            let path = hermes_host::desktop_state_dir().join("drafts.json");
+            let loaded = load_drafts_from_path(&path);
+            for (k, v) in loaded {
+                self.drafts.entry(k).or_insert(v);
+            }
+        }
+    }
+
+    pub fn save_persisted_drafts(&self) {
+        #[cfg(not(test))]
+        {
+            let path = hermes_host::desktop_state_dir().join("drafts.json");
+            save_drafts_to_path(&path, &self.drafts);
+        }
     }
 
     /// Cache Windows Credential Manager token presence so `render_connections`
@@ -4530,7 +4577,11 @@ impl AppState {
                         .map(|s| truncate_chars(&s, 4000));
                     let text_err = text.as_deref().is_some_and(|t| {
                         let l = t.trim_start();
-                        l.starts_with("Error:") || l.starts_with("error:")
+                        let lower = l.to_ascii_lowercase();
+                        l.starts_with("Error:")
+                            || l.starts_with("error:")
+                            || lower.contains("user's computer is not connected")
+                            || lower.contains("execution on this computer")
                     });
                     let is_err = result_err || text_err;
                     if name == "image_generate"
@@ -4541,6 +4592,9 @@ impl AppState {
                     {
                         msg.media_paths.push(img_p.clone());
                     }
+                    if is_err {
+                        msg.tools_group_expanded = true;
+                    }
                     if let Some(item) = msg
                         .tools
                         .iter_mut()
@@ -4549,6 +4603,9 @@ impl AppState {
                     {
                         item.done = true;
                         item.error = is_err;
+                        if is_err {
+                            item.expanded = true;
+                        }
                         item.progress = None;
                         item.duration_s = duration_s;
                         item.result_text = text;
@@ -6416,6 +6473,47 @@ pub fn parse_review_summary_text(raw: &str) -> (String, String) {
     ("Self-improvement review".to_string(), cleaned.to_string())
 }
 
+const MAX_PERSISTED_DRAFTS: usize = 100;
+const MAX_DRAFT_BYTES: usize = 64 * 1024;
+
+pub fn load_drafts_from_path(path: &std::path::Path) -> HashMap<String, String> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw) else {
+        return HashMap::new();
+    };
+    map.into_iter()
+        .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty() && v.len() <= MAX_DRAFT_BYTES)
+        .take(MAX_PERSISTED_DRAFTS)
+        .collect()
+}
+
+pub fn save_drafts_to_path(path: &std::path::Path, drafts: &HashMap<String, String>) {
+    let mut entries: Vec<(&String, &String)> = drafts
+        .iter()
+        .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty() && v.len() <= MAX_DRAFT_BYTES)
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    entries.truncate(MAX_PERSISTED_DRAFTS);
+    let filtered: HashMap<&str, &str> = entries
+        .into_iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let Ok(json) = serde_json::to_string(&filtered) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, json.as_bytes()).is_ok() {
+        let _ = fs::rename(&tmp, path);
+    } else {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8190,5 +8288,44 @@ mod tests {
         st.clear_finished_bg_processes(&key);
         assert!(st.transcripts[&key].bg_processes.is_empty());
         assert_eq!(st.session_attention("default", "s-bg"), AttentionLevel::None);
+    }
+
+    #[test]
+    fn drafts_persistence_round_trips_and_enforces_limits() {
+        let dir = std::env::temp_dir().join(format!("tinklight_drafts_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("drafts.json");
+
+        let mut map = HashMap::new();
+        map.insert("s1".to_string(), "hello world".to_string());
+        map.insert("empty".to_string(), "   ".to_string());
+        map.insert("huge".to_string(), "a".repeat(MAX_DRAFT_BYTES + 100));
+        for i in 0..(MAX_PERSISTED_DRAFTS + 15) {
+            map.insert(format!("k-{i:03}"), format!("draft {i}"));
+        }
+
+        save_drafts_to_path(&path, &map);
+        let loaded = load_drafts_from_path(&path);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(!loaded.contains_key("empty"));
+        assert!(!loaded.contains_key("huge"));
+        assert_eq!(loaded.len(), MAX_PERSISTED_DRAFTS);
+        assert!(loaded.contains_key("s1") || loaded.values().any(|v| v == "draft 0"));
+    }
+
+    #[test]
+    fn effective_approval_mode_prefers_yolo_then_profile_then_config() {
+        let mut st = AppState::new(UiPreferences::default(), "default".to_string());
+        assert_eq!(st.effective_approval_mode(), "manual");
+        st.config_data = Some(serde_json::json!({ "approvals": { "mode": "smart" } }));
+        assert_eq!(st.effective_approval_mode(), "smart");
+        st.approval_mode_by_profile
+            .insert(st.active_profile.clone(), "manual".to_string());
+        assert_eq!(st.effective_approval_mode(), "manual");
+        if let Some(key) = st.active_key().cloned() {
+            st.transcripts.entry(key).or_default().yolo_enabled = true;
+            assert_eq!(st.effective_approval_mode(), "off");
+        }
     }
 }

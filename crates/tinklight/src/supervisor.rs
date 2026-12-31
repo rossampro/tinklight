@@ -620,6 +620,21 @@ pub(crate) async fn run_gateway_supervisor(
                     }
                 });
             }
+            AppCommand::InstallLinuxUpdate {
+                tarball_url,
+                sha256sums_url,
+                tag,
+            } => {
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let msg = install_linux_update(&tarball_url, sha256sums_url.as_deref(), &tag, &tx)
+                        .await;
+                    let _ = tx.send(GatewayUiUpdate::AppUpdateStatus {
+                        update: None,
+                        notice: Some(msg),
+                    });
+                });
+            }
             AppCommand::SetTrayAttention {
                 pending_approvals,
                 unread_count,
@@ -1279,11 +1294,31 @@ async fn check_tinklight_github_update(
         if hermes_host::validate_external_url(url).is_err() {
             continue;
         }
+        let (mut linux_tarball_url, mut sha256sums_url) = (None, None);
+        if let Some(assets) = rel.get("assets").and_then(Value::as_array) {
+            for asset in assets {
+                let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
+                let dl = asset
+                    .get("browser_download_url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if hermes_host::validate_external_url(dl).is_err() {
+                    continue;
+                }
+                if name == "tinklight-linux-x86_64.tar.gz" {
+                    linux_tarball_url = Some(dl.to_string());
+                } else if name == "SHA256SUMS.txt" {
+                    sha256sums_url = Some(dl.to_string());
+                }
+            }
+        }
         let clean_ver = format!("{}.{}.{}", ver.0, ver.1, ver.2);
         let candidate = hermes_ui::bridge::AppUpdateInfo {
             version: clean_ver,
             tag: tag.to_string(),
             html_url: url.to_string(),
+            linux_tarball_url,
+            sha256sums_url,
         };
         if best.as_ref().is_none_or(|(bver, _)| ver > *bver) {
             best = Some((ver, candidate));
@@ -1292,9 +1327,154 @@ async fn check_tinklight_github_update(
     Ok(best.map(|(_, info)| info))
 }
 
+pub(crate) fn verify_sha256_manifest(
+    manifest: &str,
+    asset_name: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let expected = manifest
+        .lines()
+        .find_map(|line| {
+            let mut parts = line.split_whitespace();
+            let hash = parts.next()?;
+            let file = parts.next()?.trim_start_matches('*');
+            (file == asset_name || file.ends_with(&format!("/{asset_name}")))
+                .then(|| hash.to_ascii_lowercase())
+        })
+        .ok_or_else(|| format!("SHA256SUMS.txt missing entry for {asset_name}"))?;
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn install_linux_update(
+    tarball_url: &str,
+    sha256sums_url: Option<&str>,
+    tag: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) -> String {
+    if let Err(e) = hermes_host::validate_external_url(tarball_url) {
+        return format!("Refused update URL: {e}");
+    }
+    if let Some(sum_url) = sha256sums_url
+        && let Err(e) = hermes_host::validate_external_url(sum_url)
+    {
+        return format!("Refused checksum URL: {e}");
+    }
+    let _ = ui_tx.send(GatewayUiUpdate::AppUpdateStatus {
+        update: None,
+        notice: Some(format!("Downloading Tinklight {tag}…")),
+    });
+    let http = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .user_agent(format!("Tinklight/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return format!("Update HTTP client error: {e}"),
+    };
+    let bytes = match http.get(tarball_url).send().await {
+        Ok(r) if r.status().is_success() => match r.bytes().await {
+            Ok(b) => b.to_vec(),
+            Err(e) => return format!("Failed to read update tarball: {e}"),
+        },
+        Ok(r) => return format!("Update download failed: HTTP {}", r.status()),
+        Err(e) => return format!("Update download failed: {e}"),
+    };
+    if let Some(sum_url) = sha256sums_url {
+        let manifest = match http.get(sum_url).send().await {
+            Ok(r) if r.status().is_success() => match r.text().await {
+                Ok(t) => t,
+                Err(e) => return format!("Failed to read SHA256SUMS.txt: {e}"),
+            },
+            Ok(r) => return format!("SHA256SUMS.txt download failed: HTTP {}", r.status()),
+            Err(e) => return format!("SHA256SUMS.txt download failed: {e}"),
+        };
+        if let Err(e) = verify_sha256_manifest(&manifest, "tinklight-linux-x86_64.tar.gz", &bytes) {
+            return format!("Update verification failed: {e}");
+        }
+    }
+    let updates_dir = hermes_host::desktop_state_dir().join("updates");
+    if let Err(e) = std::fs::create_dir_all(&updates_dir) {
+        return format!("Failed to create updates dir: {e}");
+    }
+    let tarball_path = updates_dir.join("tinklight-linux-x86_64.tar.gz");
+    if let Err(e) = std::fs::write(&tarball_path, &bytes) {
+        return format!("Failed to write tarball: {e}");
+    }
+    let extract_dir = updates_dir.join("extracted");
+    let _ = std::fs::remove_dir_all(&extract_dir);
+    if let Err(e) = std::fs::create_dir_all(&extract_dir) {
+        return format!("Failed to create extract dir: {e}");
+    }
+    let status = std::process::Command::new("tar")
+        .args([
+            "-xzf",
+            tarball_path.to_string_lossy().as_ref(),
+            "-C",
+            extract_dir.to_string_lossy().as_ref(),
+        ])
+        .status();
+    if !matches!(status, Ok(s) if s.success()) {
+        return format!(
+            "Downloaded {tag} to {}, but tar extraction failed.",
+            tarball_path.display()
+        );
+    }
+    let new_bin = extract_dir.join("tinklight");
+    if !new_bin.is_file() {
+        return format!(
+            "Verified {tag} in {} — run ./scripts/install-arch.sh -f to install.",
+            updates_dir.display()
+        );
+    }
+    if let Ok(cur_exe) = std::env::current_exe()
+        && let Some(parent) = cur_exe.parent()
+    {
+        let staged = parent.join(".tinklight.update.new");
+        if std::fs::copy(&new_bin, &staged).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755));
+            }
+            if std::fs::rename(&staged, &cur_exe).is_ok() {
+                return format!("Installed {tag} — restart Tinklight to apply.");
+            }
+            let _ = std::fs::remove_file(&staged);
+        }
+    }
+    format!(
+        "Verified {tag} in {} — run ./scripts/install-arch.sh -f to install.",
+        updates_dir.display()
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn install_linux_update(
+    _tarball_url: &str,
+    _sha256sums_url: Option<&str>,
+    _tag: &str,
+    _ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) -> String {
+    "In-app tarball install is Linux-only; use the Releases link.".to_string()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_newer_semver;
+    use super::{is_newer_semver, verify_sha256_manifest};
 
     #[test]
     fn semver_comparison_ignores_latest_and_handles_v_prefix() {
@@ -1304,5 +1484,27 @@ mod tests {
         assert!(!is_newer_semver("0.2.0", "v0.1.9"));
         assert!(!is_newer_semver("0.1.0", "latest"));
         assert!(!is_newer_semver("0.1.0", "v0.2.0-rc1"));
+    }
+
+    #[test]
+    fn verify_sha256_manifest_accepts_match_and_rejects_mismatch_or_missing() {
+        let data = b"hello tinklight";
+        let hash = "40fa4ad931b6d5b61b5f9d49f3b8650e685a74bcd74f1dbd224e20dc9ca44f04";
+        let manifest = format!("{hash}  tinklight-linux-x86_64.tar.gz\n");
+        assert!(verify_sha256_manifest(&manifest, "tinklight-linux-x86_64.tar.gz", data).is_ok());
+        assert!(
+            verify_sha256_manifest(
+                "0000000000000000000000000000000000000000000000000000000000000000  tinklight-linux-x86_64.tar.gz\n",
+                "tinklight-linux-x86_64.tar.gz",
+                data
+            )
+            .unwrap_err()
+            .contains("SHA-256 mismatch")
+        );
+        assert!(
+            verify_sha256_manifest(&manifest, "other.tar.gz", data)
+                .unwrap_err()
+                .contains("missing entry")
+        );
     }
 }

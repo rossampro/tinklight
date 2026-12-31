@@ -95,6 +95,18 @@ pub fn render_connections(
                 .gap(px(6.0))
                 .child(
                     div()
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .text_size(hermes_theme::ui_px(10.5))
+                        .text_color(to_hsla(p.text_quaternary))
+                        .child(format!("Keyring: {}", hermes_host::credential_backend_name())),
+                )
+                .child(
+                    div()
                         .id("conn-refresh-all")
                         .cursor_pointer()
                         .px(px(10.0))

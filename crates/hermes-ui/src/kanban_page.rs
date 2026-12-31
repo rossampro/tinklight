@@ -262,6 +262,52 @@ pub fn filter_kanban_tasks<'a>(
         .collect()
 }
 
+/// Extract a linked `(profile, session_id)` from a Kanban task or its latest run.
+pub(crate) fn extract_kanban_session_ref(
+    task: Option<&Value>,
+    runs: &[Value],
+) -> Option<(String, String)> {
+    let task_profile = task
+        .and_then(|t| t.get("assignee").or_else(|| t.get("profile")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+
+    if let Some(t) = task {
+        for key in ["session_id", "child_session_id", "last_session_id"] {
+            if let Some(sid) = t
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some((task_profile.to_string(), sid.to_string()));
+            }
+        }
+    }
+
+    for run in runs.iter().rev() {
+        for key in ["session_id", "child_session_id"] {
+            if let Some(sid) = run
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let prof = run
+                    .get("profile")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(task_profile);
+                return Some((prof.to_string(), sid.to_string()));
+            }
+        }
+    }
+    None
+}
+
 /// Format a backend `task_events` row into `(label, optional_detail)`.
 pub fn format_kanban_event(event: &Value) -> (String, Option<String>) {
     let kind = event.get("kind").and_then(Value::as_str).unwrap_or("event");
@@ -1722,6 +1768,8 @@ pub fn render_kanban_task_modal(
         .unwrap_or("")
         .to_string();
 
+    let linked_session = extract_kanban_session_ref(task, &runs);
+    let desc_preview = view.state.kanban_desc_preview;
     let tab = view.state.kanban_detail_tab;
     let tab_btn = |id: &'static str, lbl: String, t: KanbanDetailTab, cx: &mut Context<HermesAppView>| {
         let active = tab == t;
@@ -1883,6 +1931,14 @@ pub fn render_kanban_task_modal(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let run_sid = r
+                    .get("session_id")
+                    .or_else(|| r.get("child_session_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let run_ref = run_sid.map(|sid| format!("{prof}/{sid}"));
                 div()
                     .w_full()
                     .min_w_0()
@@ -1914,7 +1970,21 @@ pub fn render_kanban_task_modal(
                                     .text_size(hermes_theme::ui_px(10.0))
                                     .text_color(to_hsla(p.text_brand))
                                     .child(format!("@{prof}")),
-                            ),
+                            )
+                            .when_some(run_ref, |row, sref| {
+                                row.child(div().flex_1()).child(
+                                    div()
+                                        .id(SharedString::from(format!("kb-run-open-{sref}")))
+                                        .cursor_pointer()
+                                        .text_size(hermes_theme::ui_px(10.0))
+                                        .text_color(to_hsla(p.text_brand))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.state.kanban_selected_task_id = None;
+                                            this.open_session_ref(&sref, cx);
+                                        }))
+                                        .child("Open session →"),
+                                )
+                            }),
                     )
                     .when(!summary.is_empty(), |d| {
                         d.child(
@@ -2201,82 +2271,189 @@ pub fn render_kanban_task_modal(
                                     ),
                             )
                         })
-                        .child(
+                        .child({
+                            let preview_title = view
+                                .kanban_edit_title_input
+                                .read(cx)
+                                .text
+                                .trim()
+                                .to_string();
+                            let preview_body = view.kanban_edit_desc_input.read(cx).text.clone();
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap(px(6.0))
                                 .child(
                                     div()
-                                        .text_size(hermes_theme::ui_px(10.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(to_hsla(p.text_quaternary))
-                                        .child("TITLE & DESCRIPTION"),
-                                )
-                                .child(input_field(
-                                    "kb-edit-title",
-                                    &view.kanban_edit_title_input,
-                                    window,
-                                    p,
-                                    false,
-                                    cx,
-                                ))
-                                .child(input_field(
-                                    "kb-edit-desc",
-                                    &view.kanban_edit_desc_input,
-                                    window,
-                                    p,
-                                    true,
-                                    cx,
-                                ))
-                                .child(
-                                    div()
                                         .flex()
                                         .flex_row()
-                                        .justify_end()
+                                        .items_center()
+                                        .justify_between()
                                         .child(
                                             div()
-                                                .id("kb-edit-save")
-                                                .cursor_pointer()
-                                                .px(px(12.0))
-                                                .py(px(5.0))
-                                                .rounded(px(5.0))
-                                                .bg(to_hsla(p.surface_brand))
-                                                .text_size(hermes_theme::ui_px(11.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(to_hsla(p.text_on_brand))
-                                                .on_click(cx.listener(move |this, _, _win, cx| {
-                                                    let title = this
-                                                        .kanban_edit_title_input
-                                                        .read(cx)
-                                                        .text
-                                                        .trim()
-                                                        .to_string();
-                                                    let body = this
-                                                        .kanban_edit_desc_input
-                                                        .read(cx)
-                                                        .text
-                                                        .clone();
-                                                    if title.is_empty() {
-                                                        return;
-                                                    }
-                                                    let _ = this.cmd_tx.send(
-                                                        AppCommand::UpdateKanbanTask {
-                                                            board: sl_save.clone(),
-                                                            task_id: tid_save.clone(),
-                                                            title: Some(title),
-                                                            body: Some(body),
-                                                            assignee: None,
-                                                            status: None,
-                                                            priority: None,
-                                                        },
-                                                    );
-                                                    cx.notify();
-                                                }))
-                                                .child("Save changes"),
+                                                .text_size(hermes_theme::ui_px(10.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(to_hsla(p.text_quaternary))
+                                                .child("TITLE & DESCRIPTION"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .id("kb-desc-mode-preview")
+                                                        .cursor_pointer()
+                                                        .px(px(7.0))
+                                                        .py(px(2.0))
+                                                        .rounded(px(4.0))
+                                                        .bg(to_hsla(if desc_preview {
+                                                            p.surface_brand_selected
+                                                        } else {
+                                                            p.surface_keycap
+                                                        }))
+                                                        .text_size(hermes_theme::ui_px(10.0))
+                                                        .text_color(to_hsla(if desc_preview {
+                                                            p.text_brand
+                                                        } else {
+                                                            p.text_secondary
+                                                        }))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.state.kanban_desc_preview = true;
+                                                            cx.notify();
+                                                        }))
+                                                        .child("Preview"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("kb-desc-mode-edit")
+                                                        .cursor_pointer()
+                                                        .px(px(7.0))
+                                                        .py(px(2.0))
+                                                        .rounded(px(4.0))
+                                                        .bg(to_hsla(if !desc_preview {
+                                                            p.surface_brand_selected
+                                                        } else {
+                                                            p.surface_keycap
+                                                        }))
+                                                        .text_size(hermes_theme::ui_px(10.0))
+                                                        .text_color(to_hsla(if !desc_preview {
+                                                            p.text_brand
+                                                        } else {
+                                                            p.text_secondary
+                                                        }))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.state.kanban_desc_preview = false;
+                                                            cx.notify();
+                                                        }))
+                                                        .child("Edit"),
+                                                ),
                                         ),
-                                ),
-                        )
+                                )
+                                .when(desc_preview, |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(hermes_theme::ui_px(15.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(to_hsla(p.text_primary))
+                                            .child(if preview_title.is_empty() {
+                                                "Untitled task".to_string()
+                                            } else {
+                                                preview_title
+                                            }),
+                                    )
+                                    .child(if preview_body.trim().is_empty() {
+                                        div()
+                                            .text_size(hermes_theme::ui_px(TYPE_META))
+                                            .text_color(to_hsla(p.text_quaternary))
+                                            .child("No description — switch to Edit to add one.")
+                                    } else {
+                                        div().w_full().min_w_0().overflow_hidden().child(
+                                            render_markdown(
+                                                &preview_body,
+                                                p,
+                                                12.5 * view.state.prefs.ui_text_scale,
+                                                &format!("kb-desc-{task_id}"),
+                                                &view.state.remote_images,
+                                                view.state.copied_feedback.as_deref(),
+                                                None,
+                                                None,
+                                                None,
+                                                None,
+                                            ),
+                                        )
+                                    })
+                                })
+                                .when(!desc_preview, |d| {
+                                    d.child(input_field(
+                                        "kb-edit-title",
+                                        &view.kanban_edit_title_input,
+                                        window,
+                                        p,
+                                        false,
+                                        cx,
+                                    ))
+                                    .child(input_field(
+                                        "kb-edit-desc",
+                                        &view.kanban_edit_desc_input,
+                                        window,
+                                        p,
+                                        true,
+                                        cx,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .justify_end()
+                                            .child(
+                                                div()
+                                                    .id("kb-edit-save")
+                                                    .cursor_pointer()
+                                                    .px(px(12.0))
+                                                    .py(px(5.0))
+                                                    .rounded(px(5.0))
+                                                    .bg(to_hsla(p.surface_brand))
+                                                    .text_size(hermes_theme::ui_px(11.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(to_hsla(p.text_on_brand))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _win, cx| {
+                                                            let title = this
+                                                                .kanban_edit_title_input
+                                                                .read(cx)
+                                                                .text
+                                                                .trim()
+                                                                .to_string();
+                                                            let body = this
+                                                                .kanban_edit_desc_input
+                                                                .read(cx)
+                                                                .text
+                                                                .clone();
+                                                            if title.is_empty() {
+                                                                return;
+                                                            }
+                                                            let _ = this.cmd_tx.send(
+                                                                AppCommand::UpdateKanbanTask {
+                                                                    board: sl_save.clone(),
+                                                                    task_id: tid_save.clone(),
+                                                                    title: Some(title),
+                                                                    body: Some(body),
+                                                                    assignee: None,
+                                                                    status: None,
+                                                                    priority: None,
+                                                                },
+                                                            );
+                                                            this.state.kanban_desc_preview = true;
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .child("Save changes"),
+                                            ),
+                                    )
+                                })
+                        })
                         .when_some(result_text, |d, res| {
                             d.child(
                                 div()
@@ -2594,6 +2771,26 @@ pub fn render_kanban_task_modal(
                                 .flex()
                                 .flex_col()
                                 .gap(px(5.0))
+                                .when_some(linked_session, |col, (prof, sid)| {
+                                    let sref = format!("{prof}/{sid}");
+                                    col.child(
+                                        div()
+                                            .id("kb-m-open-session")
+                                            .cursor_pointer()
+                                            .px(px(8.0))
+                                            .py(px(5.0))
+                                            .rounded(px(5.0))
+                                            .bg(to_hsla(p.surface_brand))
+                                            .text_size(hermes_theme::ui_px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(to_hsla(p.text_on_brand))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.state.kanban_selected_task_id = None;
+                                                this.open_session_ref(&sref, cx);
+                                            }))
+                                            .child("Open Agent Session"),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id("kb-m-ready")
@@ -2815,5 +3012,26 @@ mod tests {
         }));
         assert_eq!(lbl2, "Worker started");
         assert_eq!(det2.as_deref(), Some("pid 4321"));
+    }
+
+    #[test]
+    fn extract_kanban_session_ref_prefers_task_then_latest_run() {
+        let task = json!({ "assignee": "miri", "session_id": "s-task" });
+        let runs = vec![json!({ "profile": "echo", "session_id": "s-run-1" })];
+        assert_eq!(
+            extract_kanban_session_ref(Some(&task), &runs),
+            Some(("miri".to_string(), "s-task".to_string()))
+        );
+
+        let task_no_sid = json!({ "assignee": "miri" });
+        let runs_multi = vec![
+            json!({ "profile": "echo", "session_id": "s-old" }),
+            json!({ "profile": "lyra", "child_session_id": "s-new" }),
+        ];
+        assert_eq!(
+            extract_kanban_session_ref(Some(&task_no_sid), &runs_multi),
+            Some(("lyra".to_string(), "s-new".to_string()))
+        );
+        assert_eq!(extract_kanban_session_ref(None, &[]), None);
     }
 }
