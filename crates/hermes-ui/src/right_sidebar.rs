@@ -265,12 +265,176 @@ fn render_terminal_tab(
         }
     }
 
+    let mut terminal_subtabs: Option<gpui::Div> = None;
+    if !view.state.agent_terminals.is_empty() {
+        let mut subtabs = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(to_hsla(p.stroke_hairline))
+            .bg(to_hsla(p.canvas));
+        let shell_active = view.state.selected_terminal_tab.is_none();
+        subtabs = subtabs.child(
+            div()
+                .id("term-subtab-shell")
+                .cursor_pointer()
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .bg(to_hsla(if shell_active {
+                    p.surface_brand_selected
+                } else {
+                    p.surface_keycap
+                }))
+                .text_size(hermes_theme::ui_px(10.5))
+                .text_color(to_hsla(if shell_active {
+                    p.text_brand
+                } else {
+                    p.text_secondary
+                }))
+                .on_click(cx.listener(|this, _, _win, cx| {
+                    this.state.selected_terminal_tab = None;
+                    cx.notify();
+                }))
+                .child("Shell"),
+        );
+        for (ti, buf) in view.state.agent_terminals.iter().enumerate() {
+            let pid_sel = buf.process_id.clone();
+            let pid_close = buf.process_id.clone();
+            let active = view.state.selected_terminal_tab.as_deref() == Some(buf.process_id.as_str());
+            let short = if buf.process_id.len() > 14 {
+                format!("{}…", &buf.process_id[..14])
+            } else {
+                buf.process_id.clone()
+            };
+            subtabs = subtabs.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(to_hsla(if active {
+                        p.surface_brand_selected
+                    } else {
+                        p.surface_keycap
+                    }))
+                    .text_size(hermes_theme::ui_px(10.5))
+                    .text_color(to_hsla(if active {
+                        p.text_brand
+                    } else {
+                        p.text_secondary
+                    }))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("term-agent-{ti}")))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.state.selected_terminal_tab = Some(pid_sel.clone());
+                                cx.notify();
+                            }))
+                            .child(short),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("term-agent-x-{ti}")))
+                            .cursor_pointer()
+                            .text_color(to_hsla(p.text_tertiary))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.state
+                                    .agent_terminals
+                                    .retain(|b| b.process_id != pid_close);
+                                if this.state.selected_terminal_tab.as_deref()
+                                    == Some(pid_close.as_str())
+                                {
+                                    this.state.selected_terminal_tab = None;
+                                }
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    ),
+            );
+        }
+        if let Some(sel_id) = view.state.selected_terminal_tab.as_deref()
+            && let Some(buf) = view
+                .state
+                .agent_terminals
+                .iter()
+                .find(|b| b.process_id == sel_id)
+        {
+            let copy_text = buf.text.clone();
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .w_full()
+                .overflow_hidden()
+                .child(subtabs)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .border_b_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child(format!("Agent process: {}", buf.process_id)),
+                        )
+                        .child(
+                            div()
+                                .id("term-agent-copy")
+                                .cursor_pointer()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(move |_, _win, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                })
+                                .child("Copy"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("term-agent-screen")
+                        .flex_1()
+                        .w_full()
+                        .p(px(10.0))
+                        .bg(to_hsla(p.code_bg))
+                        .overflow_y_scroll()
+                        .font_family(FONT_MONO)
+                        .text_size(hermes_theme::ui_px(11.5))
+                        .text_color(to_hsla(p.text_primary))
+                        .child(buf.text.clone()),
+                );
+        }
+        terminal_subtabs = Some(subtabs);
+    }
+
     div()
         .flex()
         .flex_col()
         .flex_1()
         .w_full()
         .overflow_hidden()
+        .when_some(terminal_subtabs, |d, st| d.child(st))
         .child(
             div()
                 .flex()
@@ -2442,6 +2606,31 @@ fn render_screen_tab(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                     .child(note),
             )
         })
+        .when_some(
+            view.state
+                .display_install_logs
+                .get(&view.state.active_profile)
+                .filter(|l| !l.is_empty())
+                .cloned(),
+            |d, lines| {
+                d.child(
+                    div()
+                        .id("scr-install-logs")
+                        .w_full()
+                        .max_h(px(140.0))
+                        .overflow_y_scroll()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .bg(to_hsla(p.code_bg))
+                        .border_b_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .font_family(FONT_MONO)
+                        .text_size(hermes_theme::ui_px(10.5))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(lines.join("\n")),
+                )
+            },
+        )
         .child(
             div()
                 .flex_1()

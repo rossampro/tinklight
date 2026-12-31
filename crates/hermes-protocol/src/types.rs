@@ -50,6 +50,47 @@ pub struct CanonicalClientIdentity {
     pub kind: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct UserDeviceDescriptor {
+    pub device_id: String,
+    pub mode: String,
+    pub os: String,
+    pub os_version: String,
+    pub arch: String,
+    pub hostname: String,
+    pub username: String,
+    pub home: String,
+    pub shell: String,
+    pub shell_available: bool,
+    pub cwd: String,
+    pub temp_dir: String,
+    #[serde(default)]
+    pub computer_use: bool,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off_profiles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_profiles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connection_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct UserDeviceOff {
+    pub device_id: String,
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connection_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum UserDeviceCapability {
+    Descriptor(Box<UserDeviceDescriptor>),
+    Off(UserDeviceOff),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ClientCapabilitiesParams {
     pub server_requests: bool,
@@ -57,6 +98,8 @@ pub struct ClientCapabilitiesParams {
     pub desktop_local: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<CanonicalClientIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<UserDeviceCapability>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]

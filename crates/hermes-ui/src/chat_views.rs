@@ -3067,6 +3067,426 @@ fn render_single_request(
                     ),
             )
         }
+        ServerRequestKind::DeviceAuthorize(da) => {
+            let rid_allow_agent = req.id.clone();
+            let rid_allow_once = req.id.clone();
+            let rid_deny = req.id.clone();
+            let prof_label = da
+                .profile
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("agent")
+                .to_string();
+            let tool_label = da.tool.clone();
+            let summary = da.summary.clone();
+            let detail = da
+                .detail
+                .clone()
+                .filter(|s| !s.trim().is_empty());
+            card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(to_hsla(p.status_attention))
+                            .child("Remote agent wants to use this computer"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(hermes_theme::ui_px(10.0))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .child(prof_label),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .font_family(FONT_MONO)
+                                    .text_size(hermes_theme::ui_px(10.0))
+                                    .text_color(to_hsla(p.text_brand))
+                                    .child(tool_label),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(hermes_theme::ui_px(TYPE_BODY))
+                    .text_color(to_hsla(p.text_primary))
+                    .child(summary),
+            )
+            .when_some(detail, |d, det| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("dev-det-{idx}")))
+                        .w_full()
+                        .max_h(px(140.0))
+                        .overflow_y_scroll()
+                        .p(px(8.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.code_bg))
+                        .font_family(FONT_MONO)
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(p.text_primary))
+                        .child(det),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("dev-allow-agent-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.answer_device_authorize(
+                                    &rid_allow_agent,
+                                    "session",
+                                    Some("on"),
+                                    cx,
+                                );
+                            }))
+                            .child("Allow for this agent"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("dev-allow-once-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_selected))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_primary))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.answer_device_authorize(
+                                    &rid_allow_once,
+                                    "once",
+                                    None,
+                                    cx,
+                                );
+                            }))
+                            .child("Allow once"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("dev-deny-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.danger_fill))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.badge_red_ink))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.answer_device_authorize(
+                                    &rid_deny,
+                                    "deny",
+                                    Some("off"),
+                                    cx,
+                                );
+                            }))
+                            .child("Don't allow"),
+                    ),
+            )
+        }
+        ServerRequestKind::ThemePick(tp) => {
+            let h_cancel = req.handle.clone();
+            let rid_cancel = req.id.clone();
+            let is_layout = tp.picker.eq_ignore_ascii_case("layout");
+            let mut row = div().flex().flex_row().flex_wrap().gap(px(6.0));
+            if is_layout {
+                for (li, (id_str, label, style)) in [
+                    ("cards", "Cards", hermes_theme::SidebarStyle::Cards),
+                    ("slim", "Slim", hermes_theme::SidebarStyle::Slim),
+                    ("rows", "Rows", hermes_theme::SidebarStyle::Rows),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let h = req.handle.clone();
+                    let rid = req.id.clone();
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("tp-lay-{idx}-{li}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_primary))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.state.prefs.sidebar_style = style;
+                                this.state.prefs.save();
+                                if let Some(h) = &h {
+                                    let _ = h.respond(json!({ "picked": { "layout": id_str } }));
+                                }
+                                this.remove_pending_request(&rid);
+                                cx.notify();
+                            }))
+                            .child(label),
+                    );
+                }
+            } else {
+                for (mi, (m_id, m_label, mode)) in [
+                    ("dark", "Dark", hermes_theme::ThemeMode::Dark),
+                    ("light", "Light", hermes_theme::ThemeMode::Light),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let h = req.handle.clone();
+                    let rid = req.id.clone();
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("tp-mode-{idx}-{mi}")))
+                            .cursor_pointer()
+                            .px(px(9.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_primary))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.state.set_theme_mode(mode);
+                                let accent = format!("{:?}", this.state.prefs.accent).to_ascii_lowercase();
+                                if let Some(h) = &h {
+                                    let _ = h.respond(json!({ "picked": { "mode": m_id, "accent": accent } }));
+                                }
+                                this.remove_pending_request(&rid);
+                                cx.notify();
+                            }))
+                            .child(m_label),
+                    );
+                }
+                for (ai, (a_id, a_label, acc)) in [
+                    ("blue", "Blue", hermes_theme::PortalAccent::Blue),
+                    ("violet", "Violet", hermes_theme::PortalAccent::Violet),
+                    ("pink", "Pink", hermes_theme::PortalAccent::Pink),
+                    ("red", "Red", hermes_theme::PortalAccent::Red),
+                    ("orange", "Orange", hermes_theme::PortalAccent::Orange),
+                    ("yellow", "Yellow", hermes_theme::PortalAccent::Yellow),
+                    ("green", "Green", hermes_theme::PortalAccent::Green),
+                    ("cyan", "Cyan", hermes_theme::PortalAccent::Cyan),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let h = req.handle.clone();
+                    let rid = req.id.clone();
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("tp-acc-{idx}-{ai}")))
+                            .cursor_pointer()
+                            .px(px(9.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_selected))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_primary))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                this.state.set_accent(acc);
+                                let mode = format!("{:?}", this.state.prefs.mode).to_ascii_lowercase();
+                                if let Some(h) = &h {
+                                    let _ = h.respond(json!({ "picked": { "accent": a_id, "mode": mode } }));
+                                }
+                                this.remove_pending_request(&rid);
+                                cx.notify();
+                            }))
+                            .child(a_label),
+                    );
+                }
+            }
+            card.child(
+                div()
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(to_hsla(p.text_primary))
+                    .child(if is_layout {
+                        "Choose a chat layout"
+                    } else {
+                        "Choose a theme accent or mode"
+                    }),
+            )
+            .child(row)
+            .child(
+                div()
+                    .id(SharedString::from(format!("tp-cancel-{idx}")))
+                    .cursor_pointer()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        if let Some(h) = &h_cancel {
+                            let _ = h.respond(json!({ "cancelled": true }));
+                        }
+                        this.remove_pending_request(&rid_cancel);
+                        cx.notify();
+                    }))
+                    .child("Cancel"),
+            )
+        }
+        ServerRequestKind::SetupBeat(sb) => {
+            let h_skip = req.handle.clone();
+            let rid_skip = req.id.clone();
+            let title = sb
+                .question
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("Setup: {}", sb.beat));
+            let mut opts_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
+            if let Some(opts) = sb.card.get("options").and_then(serde_json::Value::as_array) {
+                for (oi, opt) in opts.iter().enumerate() {
+                    let oid = opt
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let olabel = opt
+                        .get("label")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&oid)
+                        .to_string();
+                    let beat_key = sb.beat.clone();
+                    let h = req.handle.clone();
+                    let rid = req.id.clone();
+                    let olabel_resp = olabel.clone();
+                    opts_row = opts_row.child(
+                        div()
+                            .id(SharedString::from(format!("sb-opt-{idx}-{oi}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                if let Some(h) = &h {
+                                    let _ = h.respond(json!({
+                                        "answer": {
+                                            beat_key.clone(): oid,
+                                            "label": olabel_resp,
+                                        }
+                                    }));
+                                }
+                                this.remove_pending_request(&rid);
+                                cx.notify();
+                            }))
+                            .child(olabel),
+                    );
+                }
+            } else if sb.beat == "name" {
+                let h_ok = req.handle.clone();
+                let rid_ok = req.id.clone();
+                let fh = view.vault_identifier_input.read(cx).focus_handle.clone();
+                let focused = fh.is_focused(window);
+                opts_row = opts_row
+                    .w_full()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("sb-name-{idx}")))
+                            .flex_1()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .border_1()
+                            .border_color(to_hsla(p.stroke_field))
+                            .track_focus(&fh)
+                            .on_key_down(cx.listener(|this, ev, win, cx| {
+                                this.vault_identifier_input
+                                    .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                            }))
+                            .on_click(cx.listener(|this, _, win, cx| {
+                                let fh = this.vault_identifier_input.read(cx).focus_handle.clone();
+                                win.focus(&fh, cx);
+                            }))
+                            .child(crate::primitives::TextInput::interactive_box(
+                                &view.vault_identifier_input,
+                                p,
+                                focused,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("sb-name-ok-{idx}")))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_size(hermes_theme::ui_px(TYPE_META))
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                let name = this.vault_identifier_input.read(cx).text.trim().to_string();
+                                this.vault_identifier_input
+                                    .update(cx, |inp, cx| inp.clear(cx));
+                                if let Some(h) = &h_ok {
+                                    let _ = h.respond(json!({ "answer": { "name": name } }));
+                                }
+                                this.remove_pending_request(&rid_ok);
+                                cx.notify();
+                            }))
+                            .child("Continue"),
+                    );
+            }
+            card.child(
+                div()
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(to_hsla(p.text_primary))
+                    .child(title),
+            )
+            .child(opts_row)
+            .child(
+                div()
+                    .id(SharedString::from(format!("sb-skip-{idx}")))
+                    .cursor_pointer()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .on_click(cx.listener(move |this, _, _win, cx| {
+                        if let Some(h) = &h_skip {
+                            let _ = h.respond(json!({}));
+                        }
+                        this.remove_pending_request(&rid_skip);
+                        cx.notify();
+                    }))
+                    .child("Skip"),
+            )
+        }
         ServerRequestKind::Connection(val) => {
             let service = val
                 .get("provider")
@@ -4083,6 +4503,26 @@ pub fn render_composer(
             }
         }
         wrapper = wrapper.child(card);
+    }
+
+    // Vibe hearts indicator on detected affection reaction.
+    if view
+        .state
+        .vibe_hearts_until
+        .is_some_and(|t| t > std::time::Instant::now())
+    {
+        wrapper = wrapper.child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_center()
+                .w_full()
+                .max_w(px(780.0))
+                .mb(px(4.0))
+                .text_size(hermes_theme::ui_px(14.0))
+                .text_color(to_hsla(p.text_brand))
+                .child("♥   ♡   ♥"),
+        );
     }
 
     // Agent notices strip (credits, disk, model refusals, billing step-up).

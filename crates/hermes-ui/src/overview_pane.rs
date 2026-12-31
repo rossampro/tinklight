@@ -328,6 +328,16 @@ fn pending_request_summary(req: &PendingRequest) -> String {
                 .map(|s| format!(": {s}"))
                 .unwrap_or_default()
         ),
+        ServerRequestKind::ThemePick(tp) => format!("Pick {} theme", tp.picker),
+        ServerRequestKind::SetupBeat(sb) => sb
+            .question
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Setup: {}", sb.beat)),
+        ServerRequestKind::DeviceAuthorize(da) => format!("Device access: {}", da.summary),
+        ServerRequestKind::DeviceExec(de) => format!("Device exec: {}", de.exec_id),
+        ServerRequestKind::DeviceCancel(dc) => format!("Device cancel: {}", dc.exec_id),
+        ServerRequestKind::DeviceRelease(_) => "Device grant release".to_string(),
         ServerRequestKind::Connection(_) => "Connection request".to_string(),
         ServerRequestKind::Other { method, .. } => format!("Request: {method}"),
     }

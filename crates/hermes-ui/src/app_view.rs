@@ -2503,6 +2503,17 @@ impl HermesAppView {
                                         .unwrap_or_default()
                                 )
                             }
+                            hermes_protocol::ServerRequestKind::ThemePick(tp) => {
+                                format!("Pick a {} theme option", tp.picker)
+                            }
+                            hermes_protocol::ServerRequestKind::SetupBeat(sb) => sb
+                                .question
+                                .clone()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| format!("Setup step: {}", sb.beat)),
+                            hermes_protocol::ServerRequestKind::DeviceAuthorize(da) => {
+                                format!("Remote agent requests access: {}", da.summary)
+                            }
                             _ => format!("Action requested ({})", interactive.method),
                         };
                         let title = format!("Input needed in {thread_name}");
@@ -2519,6 +2530,9 @@ impl HermesAppView {
             GatewayUiUpdate::FocusQuickEntry => {
                 self.state.active_page = ActivePage::Chat;
                 self.state.overlay = ActiveOverlay::None;
+            }
+            GatewayUiUpdate::DeviceBridgeFacts(facts) => {
+                self.state.device_facts = Some(facts);
             }
             GatewayUiUpdate::Projects {
                 profile,
@@ -4531,18 +4545,6 @@ impl HermesAppView {
                 }));
                 None
             }
-            "theme.pick" => {
-                let payload = serde_json::json!({
-                    "mode": format!("{:?}", self.state.prefs.mode).to_ascii_lowercase(),
-                    "accent": format!("{:?}", self.state.prefs.accent).to_ascii_lowercase(),
-                    "available_modes": ["light", "dark"],
-                    "available_accents": ["blue", "violet", "pink", "red", "orange", "yellow", "green", "cyan"],
-                });
-                let _ = req.handle.respond(serde_json::json!({
-                    "value": serde_json::to_string(&payload).unwrap_or_default()
-                }));
-                None
-            }
             "tour" => {
                 let payload = serde_json::json!({
                     "completed": true,
@@ -6491,6 +6493,61 @@ impl HermesAppView {
             });
             cx.notify();
         }
+    }
+
+    pub fn sync_device_bridge_config(&self) {
+        let _ = self.cmd_tx.send(AppCommand::UpdateDeviceBridgeConfig {
+            mode: self.state.prefs.device_bridge_mode,
+            agent_modes: self.state.prefs.device_agent_modes.clone(),
+        });
+    }
+
+    pub fn answer_device_authorize(
+        &mut self,
+        req_id: &str,
+        decision: &str,
+        save_agent_mode: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.state.transcripts.iter().find_map(|(key, tr)| {
+            tr.pending_requests.iter().find(|r| r.id == req_id).and_then(|r| {
+                let handle = r.handle.clone()?;
+                let profile = match &r.kind {
+                    hermes_protocol::ServerRequestKind::DeviceAuthorize(p) => p.profile.clone(),
+                    _ => Some(key.profile.clone()),
+                };
+                let sid = r
+                    .session_id
+                    .clone()
+                    .unwrap_or_else(|| key.session_id.clone());
+                Some((handle, profile, sid))
+            })
+        });
+        if let Some((handle, profile, session_id)) = found {
+            let conn_id = self.state.connection_id.clone();
+            if let Some(m) = save_agent_mode {
+                let key = hermes_host::DeviceAuthority::agent_key(&conn_id, profile.as_deref());
+                if m == "reset" {
+                    self.state.prefs.device_agent_modes.remove(&key);
+                } else {
+                    self.state
+                        .prefs
+                        .device_agent_modes
+                        .insert(key, m.to_string());
+                }
+                self.state.prefs.save();
+            }
+            let _ = self.cmd_tx.send(AppCommand::AnswerDeviceAuthorize {
+                handle,
+                connection_id: conn_id,
+                profile,
+                session_id,
+                decision: decision.to_string(),
+                save_agent_mode: save_agent_mode.map(ToString::to_string),
+            });
+        }
+        self.remove_pending_request(req_id);
+        cx.notify();
     }
 
     pub fn toggle_approval_job(

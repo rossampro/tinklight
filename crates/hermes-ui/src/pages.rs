@@ -1411,6 +1411,187 @@ fn render_settings(
                         }),
                 ),
         )
+        .child({
+            let facts_line = view
+                .state
+                .device_facts
+                .as_ref()
+                .map(|f| {
+                    let shell_note = if f.shell_available {
+                        f.shell.clone()
+                    } else {
+                        format!("{} (install Git for Windows to enable commands)", f.shell)
+                    };
+                    format!("{} · {} · {}", f.hostname, f.os_version, shell_note)
+                })
+                .unwrap_or_else(|| "Detecting local device…".to_string());
+            let cur_mode = view.state.prefs.device_bridge_mode;
+            let mut mode_btns = div().flex().flex_row().gap(px(4.0));
+            for (mi, (label, mode)) in [
+                ("Off", hermes_host::DeviceBridgeDefaultMode::Off),
+                ("Ask", hermes_host::DeviceBridgeDefaultMode::Ask),
+                ("Always", hermes_host::DeviceBridgeDefaultMode::Always),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let active = cur_mode == mode;
+                mode_btns = mode_btns.child(
+                    div()
+                        .id(SharedString::from(format!("set-dev-mode-{mi}")))
+                        .cursor_pointer()
+                        .px(px(9.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(if active {
+                            p.surface_brand
+                        } else {
+                            p.surface_keycap
+                        }))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(if active {
+                            p.text_on_brand
+                        } else {
+                            p.text_secondary
+                        }))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.state.prefs.device_bridge_mode = mode;
+                            this.state.prefs.save();
+                            this.sync_device_bridge_config();
+                            cx.notify();
+                        }))
+                        .child(label),
+                );
+            }
+            let overrides: Vec<(String, String)> = view
+                .state
+                .prefs
+                .device_agent_modes
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let mut box_el = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(hermes_theme::ui_px(TYPE_BODY))
+                                        .child("Remote device execution"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(hermes_theme::ui_px(11.0))
+                                        .text_color(to_hsla(p.text_tertiary))
+                                        .child("Let remote Hermes agents run commands on this PC."),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(hermes_theme::ui_px(10.5))
+                                        .text_color(to_hsla(p.text_tertiary))
+                                        .child(facts_line),
+                                ),
+                        )
+                        .child(mode_btns),
+                );
+            if !overrides.is_empty() {
+                let mut ov_col = div().flex().flex_col().gap(px(4.0));
+                for (oi, (key, val)) in overrides.into_iter().enumerate() {
+                    let k_tog = key.clone();
+                    let k_del = key.clone();
+                    let next_val = if val == "on" { "off" } else { "on" };
+                    ov_col = ov_col.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(to_hsla(p.surface_keycap))
+                            .text_size(hermes_theme::ui_px(11.0))
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .child(key),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("set-dev-ov-tog-{oi}")))
+                                            .cursor_pointer()
+                                            .px(px(7.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .bg(to_hsla(if val == "on" {
+                                                p.surface_brand
+                                            } else {
+                                                p.danger_fill
+                                            }))
+                                            .text_color(to_hsla(if val == "on" {
+                                                p.text_on_brand
+                                            } else {
+                                                p.badge_red_ink
+                                            }))
+                                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                                this.state
+                                                    .prefs
+                                                    .device_agent_modes
+                                                    .insert(k_tog.clone(), next_val.to_string());
+                                                this.state.prefs.save();
+                                                this.sync_device_bridge_config();
+                                                cx.notify();
+                                            }))
+                                            .child(if val == "on" { "On" } else { "Off" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("set-dev-ov-del-{oi}")))
+                                            .cursor_pointer()
+                                            .px(px(7.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .text_color(to_hsla(p.text_tertiary))
+                                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                                this.state
+                                                    .prefs
+                                                    .device_agent_modes
+                                                    .remove(&k_del);
+                                                this.state.prefs.save();
+                                                this.sync_device_bridge_config();
+                                                cx.notify();
+                                            }))
+                                            .child("Reset"),
+                                    ),
+                            ),
+                    );
+                }
+                box_el = box_el.child(ov_col);
+            }
+            box_el
+        })
         .child(
             div()
                 .flex()

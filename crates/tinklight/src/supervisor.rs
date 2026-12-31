@@ -7,10 +7,11 @@ use hermes_gateway::{
     SavedConnection, SshGatewaySession, SshTunnelGuard, TicketBridge, TicketPurpose,
     ensure_local_gateway, find_hermes_binary, remote_api_origin, resolve_remote_ws_url,
 };
-use hermes_host::{Win32TrayHost, hermes_home, log_line};
+use hermes_host::{DeviceAuthDecision, DeviceAuthority, Win32TrayHost, hermes_home, log_line};
 use hermes_protocol::{
     ActiveSessionsResult, CommandsCatalogResult, GatewayEndpoint, ModelOptionsResult,
-    ProfilesListResult, SessionResumeParams, SessionResumeResult, decode_base64,
+    ProfilesListResult, ServerRequestKind, SessionResumeParams, SessionResumeResult,
+    decode_base64,
 };
 use hermes_ui::{AppCommand, GatewayUiUpdate};
 use serde_json::{Value, json};
@@ -151,10 +152,101 @@ pub(crate) async fn run_gateway_supervisor(
             }
         }
     });
+    let prefs_init = hermes_ui::UiPreferences::load();
+    let device_authority = DeviceAuthority::new(
+        prefs_init.device_id.clone(),
+        prefs_init.device_bridge_mode,
+        prefs_init.device_agent_modes.clone(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let _ = ui_tx.send(GatewayUiUpdate::DeviceBridgeFacts(device_authority.facts()));
+    let active_conn_id = Arc::new(tokio::sync::Mutex::new(
+        ConnectionRegistry::load().active().id.clone(),
+    ));
+    let active_is_local = Arc::new(AtomicBool::new(true));
+    let device_bridge_caps = Arc::new(tokio::sync::Mutex::new((false, false, false)));
+
     let ui_srq = ui_tx.clone();
+    let da_srq = device_authority.clone();
+    let cid_srq = active_conn_id.clone();
     tokio::spawn(async move {
         while let Some(req) = srq_rx.recv().await {
-            let _ = ui_srq.send(GatewayUiUpdate::ServerRequest(req));
+            match &req.kind {
+                ServerRequestKind::DeviceExec(p) => {
+                    let params = p.as_ref().clone();
+                    let auth = da_srq.clone();
+                    let cid = cid_srq.lock().await.clone();
+                    let handle = req.handle.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let res = auth.exec_blocking(
+                            &params.device_id,
+                            &cid,
+                            params.profile.as_deref(),
+                            &params.session_id,
+                            &params.exec_id,
+                            &params.grant,
+                            &params.command,
+                            params.login,
+                            params.timeout_s,
+                            params.stdin.as_deref(),
+                            params.cwd.as_deref(),
+                        );
+                        match res {
+                            Ok(val) => {
+                                handle.respond(val);
+                            }
+                            Err((code, msg)) => {
+                                handle.fail(code, msg);
+                            }
+                        }
+                    });
+                }
+                ServerRequestKind::DeviceCancel(p) => {
+                    match da_srq.cancel_exec(&p.device_id, &p.exec_id) {
+                        Ok(cancelled) => {
+                            req.handle.respond(json!({ "cancelled": cancelled }));
+                        }
+                        Err((code, msg)) => {
+                            req.handle.fail(code, msg);
+                        }
+                    }
+                }
+                ServerRequestKind::DeviceRelease(p) => {
+                    match da_srq.release_grant(&p.device_id, &p.grant) {
+                        Ok(released) => {
+                            req.handle.respond(json!({ "released": released }));
+                        }
+                        Err((code, msg)) => {
+                            req.handle.fail(code, msg);
+                        }
+                    }
+                }
+                ServerRequestKind::DeviceAuthorize(p) => {
+                    let cid = cid_srq.lock().await.clone();
+                    match da_srq.authorize_auto(
+                        &p.device_id,
+                        &cid,
+                        p.profile.as_deref(),
+                        &p.session_id,
+                    ) {
+                        Err((code, msg)) => {
+                            req.handle.fail(code, msg);
+                        }
+                        Ok(DeviceAuthDecision::Denied(reason)) => {
+                            req.handle.respond(json!({ "denied": true, "reason": reason }));
+                        }
+                        Ok(DeviceAuthDecision::Granted(val)) => {
+                            req.handle.respond(val);
+                        }
+                        Ok(DeviceAuthDecision::NeedsConsent) => {
+                            let _ = ui_srq.send(GatewayUiUpdate::ServerRequest(req));
+                        }
+                    }
+                }
+                _ => {
+                    let _ = ui_srq.send(GatewayUiUpdate::ServerRequest(req));
+                }
+            }
         }
     });
 
@@ -189,6 +281,20 @@ pub(crate) async fn run_gateway_supervisor(
         .build()
         .ok();
 
+    let da_tc = device_authority.clone();
+    let caps_tc = device_bridge_caps.clone();
+    let active_is_local_tc = active_is_local.clone();
+    #[derive(Clone)]
+    struct DeviceBridgeCtx {
+        authority: DeviceAuthority,
+        caps: Arc<tokio::sync::Mutex<(bool, bool, bool)>>,
+        is_local: Arc<AtomicBool>,
+    }
+    let db_ctx = DeviceBridgeCtx {
+        authority: da_tc,
+        caps: caps_tc,
+        is_local: active_is_local_tc,
+    };
     let try_connect = |prof: String,
                        ws_ovr: Option<String>,
                        bearer: Option<String>,
@@ -199,9 +305,15 @@ pub(crate) async fn run_gateway_supervisor(
                        http: Arc<GatewayHttpClient>,
                        ep_slot: Arc<tokio::sync::Mutex<Option<GatewayEndpoint>>>,
                        ic: Arc<AtomicBool>,
-                       tx: mpsc::UnboundedSender<GatewayUiUpdate>| async move {
+                       tx: mpsc::UnboundedSender<GatewayUiUpdate>,
+                       db: DeviceBridgeCtx| async move {
         ic.store(false, Ordering::Release);
         let is_local = remote_conn.is_none() && pre_ep.is_none() && ws_ovr.is_none();
+        let conn_id_for_dev = remote_conn
+            .as_ref()
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| "remote".to_string());
+        db.is_local.store(is_local, Ordering::Release);
         let mut attempt = 0u32;
         loop {
             let _ = tx.send(GatewayUiUpdate::State(ConnectionState::Connecting));
@@ -220,6 +332,14 @@ pub(crate) async fn run_gateway_supervisor(
                     *ep_slot.lock().await = ep;
                     let _ = tx.send(GatewayUiUpdate::AttachTimingMs(attach_ms));
                     let _ = tx.send(GatewayUiUpdate::State(ConnectionState::Open));
+                    declare_device_if_remote(
+                        &cl,
+                        is_local,
+                        &conn_id_for_dev,
+                        &db.authority,
+                        &db.caps,
+                    )
+                    .await;
                     hydrate_initial(&cl, &prof, is_local, &tx).await;
                     refresh_cron(&cl, &http, &ep_slot, &tx).await;
                     return;
@@ -299,6 +419,7 @@ pub(crate) async fn run_gateway_supervisor(
             active_endpoint.clone(),
             intentional_close.clone(),
             ui_tx.clone(),
+            db_ctx.clone(),
         )
         .await;
     }
@@ -401,8 +522,9 @@ pub(crate) async fn run_gateway_supervisor(
                 let remote_conn = (active_conn.kind == ConnectionKind::RemoteUrl)
                     .then(|| active_conn.clone());
                 let http_rc = http_client.clone();
+                let db = db_ctx.clone();
                 connect_task = Some(tokio::spawn(async move {
-                    try_connect(prof, ws_ovr, tok, remote_conn, pre_ep, cl, tk, http_rc, ep_slot, ic, tx).await;
+                    try_connect(prof, ws_ovr, tok, remote_conn, pre_ep, cl, tk, http_rc, ep_slot, ic, tx, db).await;
                 }));
                 continue;
             }
@@ -451,11 +573,88 @@ pub(crate) async fn run_gateway_supervisor(
                 let remote_conn = (active_conn.kind == ConnectionKind::RemoteUrl)
                     .then(|| active_conn.clone());
                 let http_rc = http_client.clone();
+                let db = db_ctx.clone();
                 connect_task = Some(tokio::spawn(async move {
-                    try_connect(prof, ws_ovr, tok, remote_conn, pre_ep, cl, tk, http_rc, ep_slot, ic, tx).await;
+                    try_connect(prof, ws_ovr, tok, remote_conn, pre_ep, cl, tk, http_rc, ep_slot, ic, tx, db).await;
                 }));
             }
+            AppCommand::UpdateDeviceBridgeConfig { mode, agent_modes } => {
+                device_authority.update_policy(mode, agent_modes);
+                let is_local = active_is_local.load(Ordering::Acquire);
+                let cid = active_conn_id.lock().await.clone();
+                let caps = *device_bridge_caps.lock().await;
+                if !is_local && caps.0 && client.is_connected() {
+                    let decl = device_authority.build_declaration_json(&cid, caps.1, caps.2);
+                    let cl = client.clone();
+                    tokio::spawn(async move {
+                        let _ = cl
+                            .call_raw(
+                                "client.capabilities",
+                                json!({
+                                    "server_requests": true,
+                                    "desktop_local": false,
+                                    "device": decl,
+                                }),
+                                10_000,
+                            )
+                            .await;
+                    });
+                }
+            }
+            AppCommand::AnswerDeviceAuthorize {
+                handle,
+                connection_id,
+                profile,
+                session_id,
+                decision,
+                save_agent_mode,
+            } => {
+                if let Some(m) = save_agent_mode {
+                    let prefs_now = hermes_ui::UiPreferences::load();
+                    let mut overrides = prefs_now.device_agent_modes;
+                    let key = DeviceAuthority::agent_key(&connection_id, profile.as_deref());
+                    if m == "reset" {
+                        overrides.remove(&key);
+                    } else {
+                        overrides.insert(key, m);
+                    }
+                    device_authority.update_policy(prefs_now.device_bridge_mode, overrides);
+                    let is_local = active_is_local.load(Ordering::Acquire);
+                    let caps = *device_bridge_caps.lock().await;
+                    if !is_local && caps.0 && client.is_connected() {
+                        let decl =
+                            device_authority.build_declaration_json(&connection_id, caps.1, caps.2);
+                        let cl = client.clone();
+                        tokio::spawn(async move {
+                            let _ = cl
+                                .call_raw(
+                                    "client.capabilities",
+                                    json!({
+                                        "server_requests": true,
+                                        "desktop_local": false,
+                                        "device": decl,
+                                    }),
+                                    10_000,
+                                )
+                                .await;
+                        });
+                    }
+                }
+                if decision == "deny" {
+                    handle.respond(json!({ "denied": true, "reason": "denied" }));
+                } else {
+                    let scope = if decision == "once" { "once" } else { "session" };
+                    let grant = device_authority.mint_grant(
+                        &connection_id,
+                        profile.as_deref(),
+                        &session_id,
+                        scope,
+                    );
+                    handle.respond(grant);
+                }
+            }
             AppCommand::SwitchConnection { connection, token } => {
+                *active_conn_id.lock().await = connection.id.clone();
                 if let Some(prev) = connect_task.take() {
                     prev.abort();
                 }
@@ -516,8 +715,9 @@ pub(crate) async fn run_gateway_supervisor(
                 let remote_conn = (active_conn.kind == ConnectionKind::RemoteUrl)
                     .then(|| active_conn.clone());
                 let http_rc = http_client.clone();
+                let db = db_ctx.clone();
                 connect_task = Some(tokio::spawn(async move {
-                    try_connect(prof, ws_ovr, tok, remote_conn, pre_ep, cl, tk, http_rc, ep_slot, ic, tx).await;
+                    try_connect(prof, ws_ovr, tok, remote_conn, pre_ep, cl, tk, http_rc, ep_slot, ic, tx, db).await;
                 }));
             }
             AppCommand::SignInRemoteGateway { connection } => {
@@ -887,4 +1087,67 @@ async fn hydrate_initial(
         }
     }
     fetch_groups(client, ui_tx).await;
+}
+
+async fn declare_device_if_remote(
+    client: &GatewayWsClient,
+    is_local: bool,
+    connection_id: &str,
+    authority: &DeviceAuthority,
+    caps_slot: &tokio::sync::Mutex<(bool, bool, bool)>,
+) {
+    if is_local {
+        *caps_slot.lock().await = (false, false, false);
+        return;
+    }
+    let probe = client
+        .call_raw(
+            "client.capabilities",
+            json!({
+                "server_requests": true,
+                "desktop_local": false,
+                "client": {
+                    "name": "tinklight",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "kind": "desktop",
+                },
+            }),
+            10_000,
+        )
+        .await;
+    let Ok(res) = probe else {
+        *caps_slot.lock().await = (false, false, false);
+        return;
+    };
+    let has_bridge = res
+        .get("device_bridge")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_profiles = res
+        .get("device_bridge_profiles")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_conns = res
+        .get("device_bridge_connections")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    *caps_slot.lock().await = (has_bridge, has_profiles, has_conns);
+    if !has_bridge {
+        return;
+    }
+    let decl = authority.build_declaration_json(connection_id, has_profiles, has_conns);
+    if let Err(e) = client
+        .call_raw(
+            "client.capabilities",
+            json!({
+                "server_requests": true,
+                "desktop_local": false,
+                "device": decl,
+            }),
+            10_000,
+        )
+        .await
+    {
+        log_line("WARN", &format!("device capability declaration failed: {e}"));
+    }
 }

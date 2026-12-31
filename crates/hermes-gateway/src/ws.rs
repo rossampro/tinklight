@@ -60,6 +60,15 @@ pub struct ServerRequestHandle {
     answered: AtomicBool,
 }
 
+impl std::fmt::Debug for ServerRequestHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerRequestHandle")
+            .field("id", &self.id)
+            .field("answered", &self.answered.load(Ordering::Relaxed))
+            .finish()
+    }
+}
+
 impl ServerRequestHandle {
     pub fn respond(&self, result: Value) -> bool {
         if self.answered.swap(true, Ordering::AcqRel) {
@@ -467,6 +476,7 @@ async fn handle_inbound_text(
                         version: Some(env!("CARGO_PKG_VERSION").to_string()),
                         kind: Some("desktop".to_string()),
                     }),
+                    device: None,
                 };
                 if let Ok(params) = serde_json::to_value(caps) {
                     let frame = RpcRequestFrame::new(id, "client.capabilities", params);

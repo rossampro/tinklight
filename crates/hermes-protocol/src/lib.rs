@@ -16,9 +16,10 @@ pub use rpc::{
     is_undelivered_correction_refusal,
 };
 pub use server_requests::{
-    ApprovalChoice, ApprovalParams, ClarifyParams, ClarifyQuestion, DisplayInstallSudoParams,
-    SecretParams, ServerRequestKind, SudoParams, VaultCodeParams, VaultSaveLoginParams,
-    VaultUnlockParams,
+    ApprovalChoice, ApprovalParams, ClarifyParams, ClarifyQuestion, DeviceAuthorizeParams,
+    DeviceCancelParams, DeviceExecParams, DeviceReleaseParams, DisplayInstallSudoParams,
+    SecretParams, ServerRequestKind, SetupBeatParams, SudoParams, ThemePickParams,
+    VaultCodeParams, VaultSaveLoginParams, VaultUnlockParams,
 };
 pub use slash::{
     CommandCatalogMeta, CommandsCatalogResult, DesktopActionId, DesktopCommandSurface,

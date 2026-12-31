@@ -983,6 +983,18 @@ pub enum AppCommand {
         subagent_id: String,
         text: String,
     },
+    UpdateDeviceBridgeConfig {
+        mode: hermes_host::DeviceBridgeDefaultMode,
+        agent_modes: std::collections::HashMap<String, String>,
+    },
+    AnswerDeviceAuthorize {
+        handle: std::sync::Arc<hermes_gateway::ServerRequestHandle>,
+        connection_id: String,
+        profile: Option<String>,
+        session_id: String,
+        decision: String,
+        save_agent_mode: Option<String>,
+    },
 }
 
 /// Updates pushed from the background Tokio gateway supervisor into the GPUI view.
@@ -1394,6 +1406,7 @@ pub enum GatewayUiUpdate {
         notice: Option<String>,
         done: bool,
     },
+    DeviceBridgeFacts(hermes_host::DeviceFacts),
     ProviderUsageNotice(String),
     FocusQuickEntry,
     FocusSession {

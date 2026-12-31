@@ -131,6 +131,94 @@ pub struct VaultCodeParams {
     pub hint: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct ThemePickParams {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub picker: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct SetupBeatParams {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub beat: String,
+    #[serde(default)]
+    pub question: Option<String>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub card: Value,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct DeviceAuthorizeParams {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct DeviceExecParams {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub exec_id: String,
+    #[serde(default)]
+    pub grant: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub login: bool,
+    #[serde(default)]
+    pub timeout_s: u64,
+    #[serde(default)]
+    pub stdin: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct DeviceCancelParams {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub exec_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct DeviceReleaseParams {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub grant: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum ServerRequestKind {
     Approval(Box<ApprovalParams>),
@@ -141,6 +229,12 @@ pub enum ServerRequestKind {
     VaultUnlock(VaultUnlockParams),
     VaultSaveLogin(VaultSaveLoginParams),
     VaultCode(VaultCodeParams),
+    ThemePick(ThemePickParams),
+    SetupBeat(Box<SetupBeatParams>),
+    DeviceAuthorize(Box<DeviceAuthorizeParams>),
+    DeviceExec(Box<DeviceExecParams>),
+    DeviceCancel(DeviceCancelParams),
+    DeviceRelease(DeviceReleaseParams),
     Connection(Value),
     Other { method: String, params: Value },
 }
@@ -162,6 +256,22 @@ impl ServerRequestKind {
                 Self::VaultSaveLogin(serde_json::from_value(params).unwrap_or_default())
             }
             "vault.code" => Self::VaultCode(serde_json::from_value(params).unwrap_or_default()),
+            "theme.pick" => Self::ThemePick(serde_json::from_value(params).unwrap_or_default()),
+            "setup_beat" => {
+                Self::SetupBeat(Box::new(serde_json::from_value(params).unwrap_or_default()))
+            }
+            "device.authorize" => Self::DeviceAuthorize(Box::new(
+                serde_json::from_value(params).unwrap_or_default(),
+            )),
+            "device.exec" => {
+                Self::DeviceExec(Box::new(serde_json::from_value(params).unwrap_or_default()))
+            }
+            "device.cancel" => {
+                Self::DeviceCancel(serde_json::from_value(params).unwrap_or_default())
+            }
+            "device.release" => {
+                Self::DeviceRelease(serde_json::from_value(params).unwrap_or_default())
+            }
             "connection" | "connection.request" => Self::Connection(params),
             other => Self::Other {
                 method: other.to_string(),
@@ -180,6 +290,12 @@ impl ServerRequestKind {
             Self::VaultUnlock(p) => p.session_id.as_str(),
             Self::VaultSaveLogin(p) => p.session_id.as_str(),
             Self::VaultCode(p) => p.session_id.as_str(),
+            Self::ThemePick(p) => p.session_id.as_str(),
+            Self::SetupBeat(p) => p.session_id.as_str(),
+            Self::DeviceAuthorize(p) => p.session_id.as_str(),
+            Self::DeviceExec(p) => p.session_id.as_str(),
+            Self::DeviceCancel(p) => p.session_id.as_str(),
+            Self::DeviceRelease(p) => p.session_id.as_str(),
             Self::Connection(v) | Self::Other { params: v, .. } => {
                 v.get("session_id").and_then(Value::as_str).unwrap_or("")
             }
@@ -264,6 +380,76 @@ mod tests {
                 assert_eq!(p.effect.as_ref().and_then(|e| e.get("action")).and_then(Value::as_str), Some("send"));
             }
             other => panic!("expected Approval, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_device_theme_pick_and_setup_beat_requests() {
+        match ServerRequestKind::from_wire(
+            "theme.pick",
+            json!({ "session_id": "s1", "picker": "accent" }),
+        ) {
+            ServerRequestKind::ThemePick(p) => {
+                assert_eq!(p.session_id, "s1");
+                assert_eq!(p.picker, "accent");
+            }
+            other => panic!("expected ThemePick, got {other:?}"),
+        }
+
+        match ServerRequestKind::from_wire(
+            "setup_beat",
+            json!({
+                "session_id": "s1",
+                "beat": "layout",
+                "question": "Pick a layout",
+                "card": { "options": [{ "id": "cards", "label": "Cards" }] }
+            }),
+        ) {
+            ServerRequestKind::SetupBeat(p) => {
+                assert_eq!(p.beat, "layout");
+                assert_eq!(p.question.as_deref(), Some("Pick a layout"));
+            }
+            other => panic!("expected SetupBeat, got {other:?}"),
+        }
+
+        match ServerRequestKind::from_wire(
+            "device.authorize",
+            json!({
+                "session_id": "s1",
+                "device_id": "tink-12345678",
+                "profile": "worker",
+                "tool": "terminal",
+                "summary": "Run cargo test",
+                "detail": "cargo test --workspace"
+            }),
+        ) {
+            ServerRequestKind::DeviceAuthorize(p) => {
+                assert_eq!(p.device_id, "tink-12345678");
+                assert_eq!(p.profile.as_deref(), Some("worker"));
+                assert_eq!(p.tool, "terminal");
+                assert_eq!(p.summary, "Run cargo test");
+            }
+            other => panic!("expected DeviceAuthorize, got {other:?}"),
+        }
+
+        match ServerRequestKind::from_wire(
+            "device.exec",
+            json!({
+                "session_id": "s1",
+                "device_id": "tink-12345678",
+                "exec_id": "ex-1",
+                "grant": "g-1",
+                "command": "echo hi",
+                "login": true,
+                "timeout_s": 30
+            }),
+        ) {
+            ServerRequestKind::DeviceExec(p) => {
+                assert_eq!(p.exec_id, "ex-1");
+                assert!(p.login);
+                assert_eq!(p.timeout_s, 30);
+            }
+            other => panic!("expected DeviceExec, got {other:?}"),
         }
     }
 }

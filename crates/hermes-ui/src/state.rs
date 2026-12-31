@@ -322,6 +322,12 @@ pub struct UiPreferences {
     pub custom_wallpapers: Vec<String>,
     #[serde(default)]
     pub wallpaper_theme_cache: HashMap<String, ExtractedTheme>,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub device_bridge_mode: hermes_host::DeviceBridgeDefaultMode,
+    #[serde(default)]
+    pub device_agent_modes: HashMap<String, String>,
 }
 
 fn default_wallpaper_visibility() -> f32 {
@@ -366,6 +372,9 @@ impl Default for UiPreferences {
             wallpaper_accent_index: 0,
             custom_wallpapers: Vec::new(),
             wallpaper_theme_cache: HashMap::new(),
+            device_id: String::new(),
+            device_bridge_mode: hermes_host::DeviceBridgeDefaultMode::default(),
+            device_agent_modes: HashMap::new(),
         }
     }
 }
@@ -379,6 +388,11 @@ impl UiPreferences {
                     prefs.ui_text_scale = clamp_ui_text_scale(prefs.ui_text_scale);
                     prefs.wallpaper_visibility =
                         clamp_wallpaper_visibility(prefs.wallpaper_visibility);
+                    if prefs.device_id.trim().is_empty() {
+                        prefs.device_id = hermes_host::generate_device_id();
+                        #[cfg(not(test))]
+                        prefs.save_to_path(path);
+                    }
                     return prefs;
                 }
                 Err(e) => {
@@ -395,7 +409,13 @@ impl UiPreferences {
                 }
             }
         }
-        Self::default()
+        let mut p = Self::default();
+        if p.device_id.trim().is_empty() {
+            p.device_id = hermes_host::generate_device_id();
+            #[cfg(not(test))]
+            p.save_to_path(path);
+        }
+        p
     }
 
     pub fn save_to_path(&self, path: &std::path::Path) {
@@ -985,6 +1005,12 @@ fn disarm_pending_requests(reqs: &mut Vec<PendingRequest>, keep_sandbox: bool) {
         }
         keep
     });
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentTerminalBuffer {
+    pub process_id: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -2429,6 +2455,11 @@ pub struct AppState {
     pub voice_hands_free: bool,
     pub voice_notice: Option<String>,
     pub agent_notices: Vec<AgentNotice>,
+    pub device_facts: Option<hermes_host::DeviceFacts>,
+    pub agent_terminals: Vec<AgentTerminalBuffer>,
+    pub selected_terminal_tab: Option<String>,
+    pub display_install_logs: HashMap<String, Vec<String>>,
+    pub vibe_hearts_until: Option<std::time::Instant>,
     pub screen_status_by_profile: HashMap<String, Value>,
     pub screen_unavailable: HashSet<String>,
     pub screen_error: Option<String>,
@@ -2750,6 +2781,11 @@ impl AppState {
             voice_hands_free: false,
             voice_notice: None,
             agent_notices: Vec::new(),
+            device_facts: None,
+            agent_terminals: Vec::new(),
+            selected_terminal_tab: None,
+            display_install_logs: HashMap::new(),
+            vibe_hearts_until: None,
             screen_status_by_profile: HashMap::new(),
             screen_unavailable: HashSet::new(),
             screen_error: None,
@@ -5124,6 +5160,186 @@ impl AppState {
                     if let Some(tr) = self.transcripts.get_mut(&key) {
                         tr.status_text = Some(message);
                     }
+                }
+            }
+            GatewayEvent::AgentTerminalOutput { process_id, chunk } => {
+                if !process_id.trim().is_empty() && !chunk.is_empty() {
+                    const CAP: usize = 64 * 1024;
+                    let entry = if let Some(buf) = self
+                        .agent_terminals
+                        .iter_mut()
+                        .find(|b| b.process_id == process_id)
+                    {
+                        buf
+                    } else {
+                        self.agent_terminals.push(AgentTerminalBuffer {
+                            process_id: process_id.clone(),
+                            text: String::new(),
+                        });
+                        self.agent_terminals.last_mut().unwrap()
+                    };
+                    entry.text.push_str(&chunk);
+                    if entry.text.len() > CAP {
+                        let mut cut = entry.text.len() - CAP;
+                        while cut < entry.text.len() && !entry.text.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        entry.text.drain(0..cut);
+                    }
+                }
+            }
+            GatewayEvent::TerminalClose { process_id } => {
+                self.agent_terminals.retain(|b| b.process_id != process_id);
+                if self.selected_terminal_tab.as_deref() == Some(process_id.as_str()) {
+                    self.selected_terminal_tab = None;
+                }
+            }
+            GatewayEvent::SkinChanged { skin } => {
+                let skin_profile = skin.get("profile").and_then(Value::as_str);
+                let matches_profile = skin_profile
+                    .is_none_or(|p| p.trim().is_empty() || p == self.active_profile);
+                if matches_profile
+                    && skin.as_object().is_some_and(|o| !o.is_empty())
+                {
+                    self.skin_override = Some(skin);
+                    self.refresh_palette();
+                }
+            }
+            GatewayEvent::DisplayInstallLog { profile_key, line } => {
+                let key = if profile_key.trim().is_empty() {
+                    self.active_profile.clone()
+                } else {
+                    profile_key
+                };
+                let logs = self.display_install_logs.entry(key).or_default();
+                logs.push(line);
+                if logs.len() > 200 {
+                    let excess = logs.len() - 200;
+                    logs.drain(0..excess);
+                }
+            }
+            GatewayEvent::DisplayInstallDone {
+                profile_key,
+                code,
+                status,
+            } => {
+                let key = if profile_key.trim().is_empty() {
+                    self.active_profile.clone()
+                } else {
+                    profile_key
+                };
+                if status.is_object() {
+                    self.screen_status_by_profile.insert(key.clone(), status);
+                }
+                let (level, text) = if code == 0 {
+                    ("info", format!("Bot Screen dependencies installed ({key})."))
+                } else {
+                    (
+                        "warn",
+                        format!("Bot Screen install finished with exit code {code} ({key})."),
+                    )
+                };
+                self.upsert_agent_notice(AgentNotice {
+                    key: format!("display.install:{key}"),
+                    text,
+                    detail: None,
+                    level: level.to_string(),
+                    action_url: None,
+                    action_label: None,
+                });
+            }
+            GatewayEvent::PreviewRestartProgress { text, .. } => {
+                if let Some(sid) = env.session_id
+                    && !text.trim().is_empty()
+                {
+                    let key = self.find_or_default_key(&sid);
+                    if let Some(tr) = self.transcripts.get_mut(&key) {
+                        tr.status_text = Some(text);
+                    }
+                }
+            }
+            GatewayEvent::PreviewRestartComplete { text, .. } => {
+                if let Some(sid) = env.session_id {
+                    let key = self.find_or_default_key(&sid);
+                    if let Some(tr) = self.transcripts.get_mut(&key) {
+                        tr.status_text = None;
+                        if !text.trim().is_empty() {
+                            tr.messages.push(ChatMessage::system_note(text));
+                        }
+                    }
+                }
+            }
+            GatewayEvent::OnboardingEnded {
+                stored_session_id, ..
+            } => {
+                for (key, tr) in &mut self.transcripts {
+                    if !stored_session_id.is_empty()
+                        && key.session_id != stored_session_id
+                        && env.session_id.as_deref() != Some(key.session_id.as_str())
+                    {
+                        continue;
+                    }
+                    tr.pending_requests.retain(|r| {
+                        let drop = matches!(r.kind, ServerRequestKind::SetupBeat(_));
+                        if drop && let Some(h) = &r.handle {
+                            h.disarm();
+                        }
+                        !drop
+                    });
+                }
+            }
+            GatewayEvent::SetupReady { error, .. } => {
+                if !error.trim().is_empty() {
+                    self.upsert_agent_notice(AgentNotice {
+                        key: "setup.ready".to_string(),
+                        text: format!("Setup warning: {error}"),
+                        detail: None,
+                        level: "warn".to_string(),
+                        action_url: None,
+                        action_label: None,
+                    });
+                }
+            }
+            GatewayEvent::FreeTierChallenge { url, .. } => {
+                if let Some(u) = url.filter(|s| !s.trim().is_empty()) {
+                    self.upsert_agent_notice(AgentNotice {
+                        key: "free_tier.challenge".to_string(),
+                        text: "Browser verification required to finish free-tier setup.".to_string(),
+                        detail: None,
+                        level: "warn".to_string(),
+                        action_url: Some(u),
+                        action_label: Some("Open verification".to_string()),
+                    });
+                }
+            }
+            GatewayEvent::TipShow {
+                selector,
+                text,
+                title,
+                ..
+            } => {
+                if !text.trim().is_empty() {
+                    let msg = match title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(t) => format!("{t}: {text}"),
+                        None => text,
+                    };
+                    self.upsert_agent_notice(AgentNotice {
+                        key: format!("tip:{selector}"),
+                        text: msg,
+                        detail: None,
+                        level: "info".to_string(),
+                        action_url: None,
+                        action_label: None,
+                    });
+                }
+            }
+            GatewayEvent::Reaction { .. } => {
+                let is_active = env.session_id.is_none()
+                    || env.session_id.as_deref() == self.active_session_id();
+                if is_active {
+                    self.vibe_hearts_until = Some(
+                        std::time::Instant::now() + std::time::Duration::from_millis(2600),
+                    );
                 }
             }
             GatewayEvent::Subagent { kind, raw } => {

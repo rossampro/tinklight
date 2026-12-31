@@ -1,5 +1,6 @@
 pub mod audio_win;
 pub mod credentials;
+pub mod device_bridge;
 pub mod external;
 pub mod files;
 pub mod fs_tree;
@@ -17,6 +18,12 @@ pub use audio_win::{
     play_audio_bytes, play_audio_bytes_with_done, stop_audio_playback,
 };
 pub use credentials::{credential_target, delete_secret, load_secret, store_secret};
+pub use device_bridge::{
+    DEVICE_CANNOT_RUN, DEVICE_EXEC_CANCEL_EXIT, DEVICE_EXEC_OUTPUT_CAP, DEVICE_EXEC_TIMEOUT_EXIT,
+    DEVICE_GRANT_TTL_SECS, DEVICE_NOT_THIS, DEVICE_REFUSED, DeviceAuthDecision, DeviceAuthority,
+    DeviceBridgeDefaultMode, DeviceEffectiveMode, DeviceFacts, TailBuffer, detect_device_facts,
+    find_posix_shell, generate_device_id, shell_path,
+};
 pub use external::{ExternalUrlError, open_external_url, validate_external_url};
 pub use files::{is_safe_open_local_path, log_line, open_local_file, open_logs_dir, recent_logs};
 pub use fs_tree::{

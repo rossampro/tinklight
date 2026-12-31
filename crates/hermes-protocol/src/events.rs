@@ -261,6 +261,58 @@ pub enum GatewayEvent {
         verification_url: String,
         user_code: String,
     },
+    AgentTerminalOutput {
+        process_id: String,
+        chunk: String,
+    },
+    TerminalClose {
+        process_id: String,
+    },
+    SkinChanged {
+        skin: Value,
+    },
+    DisplayInstallLog {
+        profile_key: String,
+        line: String,
+    },
+    DisplayInstallDone {
+        profile_key: String,
+        code: i32,
+        status: Value,
+    },
+    PreviewRestartProgress {
+        task_id: String,
+        text: String,
+        level: Option<String>,
+    },
+    PreviewRestartComplete {
+        task_id: String,
+        text: String,
+    },
+    OnboardingEnded {
+        run_id: String,
+        stored_session_id: String,
+        outcome: String,
+    },
+    SetupReady {
+        provider_configured: bool,
+        inference_provider: String,
+        error: String,
+        raw: Value,
+    },
+    FreeTierChallenge {
+        url: Option<String>,
+        raw: Value,
+    },
+    TipShow {
+        selector: String,
+        text: String,
+        title: Option<String>,
+        side: Option<String>,
+    },
+    Reaction {
+        kind: String,
+    },
     Unknown {
         event_type: String,
         raw: Value,
@@ -528,6 +580,59 @@ fn parse_event(event_type: &str, p: Value) -> GatewayEvent {
             verification_url: opt_str(&p, "verification_url").unwrap_or_default(),
             user_code: opt_str(&p, "user_code").unwrap_or_default(),
         },
+        "agent.terminal.output" => GatewayEvent::AgentTerminalOutput {
+            process_id: opt_str(&p, "process_id").unwrap_or_default(),
+            chunk: opt_str(&p, "chunk").unwrap_or_default(),
+        },
+        "terminal.close" => GatewayEvent::TerminalClose {
+            process_id: opt_str(&p, "process_id").unwrap_or_default(),
+        },
+        "skin.changed" => GatewayEvent::SkinChanged { skin: p },
+        "display.install.log" => GatewayEvent::DisplayInstallLog {
+            profile_key: opt_str(&p, "profile_key").unwrap_or_default(),
+            line: opt_str(&p, "line").unwrap_or_default(),
+        },
+        "display.install.done" => GatewayEvent::DisplayInstallDone {
+            profile_key: opt_str(&p, "profile_key").unwrap_or_default(),
+            code: p.get("code").and_then(Value::as_i64).unwrap_or(-1) as i32,
+            status: p.get("status").cloned().unwrap_or(Value::Null),
+        },
+        "preview.restart.progress" => GatewayEvent::PreviewRestartProgress {
+            task_id: opt_str(&p, "task_id").unwrap_or_default(),
+            text: opt_str(&p, "text").unwrap_or_default(),
+            level: opt_str(&p, "level"),
+        },
+        "preview.restart.complete" => GatewayEvent::PreviewRestartComplete {
+            task_id: opt_str(&p, "task_id").unwrap_or_default(),
+            text: opt_str(&p, "text").unwrap_or_default(),
+        },
+        "onboarding.ended" => GatewayEvent::OnboardingEnded {
+            run_id: opt_str(&p, "run_id").unwrap_or_default(),
+            stored_session_id: opt_str(&p, "stored_session_id").unwrap_or_default(),
+            outcome: opt_str(&p, "outcome").unwrap_or_default(),
+        },
+        "setup.ready" => GatewayEvent::SetupReady {
+            provider_configured: p
+                .get("provider_configured")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            inference_provider: opt_str(&p, "inference_provider").unwrap_or_default(),
+            error: opt_str(&p, "error").unwrap_or_default(),
+            raw: p,
+        },
+        "free_tier.challenge" => GatewayEvent::FreeTierChallenge {
+            url: opt_str(&p, "url"),
+            raw: p,
+        },
+        "tip.show" => GatewayEvent::TipShow {
+            selector: opt_str(&p, "selector").unwrap_or_default(),
+            text: opt_str(&p, "text").unwrap_or_default(),
+            title: opt_str(&p, "title"),
+            side: opt_str(&p, "side"),
+        },
+        "reaction" => GatewayEvent::Reaction {
+            kind: opt_str(&p, "kind").unwrap_or_else(|| "vibe".to_string()),
+        },
         t if t.starts_with("subagent.") => GatewayEvent::Subagent {
             kind: t.to_string(),
             raw: p,
@@ -624,5 +729,46 @@ mod tests {
             "payload": { "verification_url": "https://example.com", "user_code": "ABCD-1234" }
         }));
         assert!(matches!(stepup.event, GatewayEvent::BillingStepUp { ref user_code, .. } if user_code == "ABCD-1234"));
+
+        let term = GatewayEventEnvelope::from_value(json!({
+            "type": "agent.terminal.output",
+            "session_id": "s1",
+            "payload": { "process_id": "proc-1", "chunk": "hello\n" }
+        }));
+        assert!(matches!(term.event, GatewayEvent::AgentTerminalOutput { ref process_id, ref chunk }
+            if process_id == "proc-1" && chunk == "hello\n"));
+
+        let skin = GatewayEventEnvelope::from_value(json!({
+            "type": "skin.changed",
+            "payload": { "name": "neon", "colors": {} }
+        }));
+        assert!(matches!(skin.event, GatewayEvent::SkinChanged { .. }));
+
+        let dlog = GatewayEventEnvelope::from_value(json!({
+            "type": "display.install.log",
+            "payload": { "profile_key": "default", "line": "installing..." }
+        }));
+        assert!(matches!(dlog.event, GatewayEvent::DisplayInstallLog { ref line, .. } if line == "installing..."));
+
+        let ddone = GatewayEventEnvelope::from_value(json!({
+            "type": "display.install.done",
+            "payload": { "profile_key": "default", "code": 0, "status": { "installed": true } }
+        }));
+        assert!(matches!(ddone.event, GatewayEvent::DisplayInstallDone { code: 0, .. }));
+
+        let tip = GatewayEventEnvelope::from_value(json!({
+            "type": "tip.show",
+            "session_id": "s1",
+            "payload": { "selector": "#composer", "title": "Tip", "text": "Type / for commands" }
+        }));
+        assert!(matches!(tip.event, GatewayEvent::TipShow { ref title, ref text, .. }
+            if title.as_deref() == Some("Tip") && text == "Type / for commands"));
+
+        let react = GatewayEventEnvelope::from_value(json!({
+            "type": "reaction",
+            "session_id": "s1",
+            "payload": { "kind": "vibe" }
+        }));
+        assert!(matches!(react.event, GatewayEvent::Reaction { ref kind } if kind == "vibe"));
     }
 }
