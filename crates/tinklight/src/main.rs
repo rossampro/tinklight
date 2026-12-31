@@ -260,7 +260,7 @@ fn main() {
                 .expect("open main window");
 
             let hwnd = hwnd_holder.load(Ordering::Relaxed);
-            if !is_popout && hwnd != 0 {
+            if !is_popout && (!cfg!(windows) || hwnd != 0) {
                 let tray = Arc::new(Win32TrayHost::start(
                     hwnd,
                     Some(HERMES_ICON_ICO),

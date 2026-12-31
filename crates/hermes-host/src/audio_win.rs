@@ -95,6 +95,76 @@ pub fn encode_wav_pcm16_mono(samples: &[i16], sample_rate: u32) -> Vec<u8> {
     out
 }
 
+/// Subtle synthesized UI sound cues played via the OS audio output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiSoundCue {
+    ReplyDone,
+    ApprovalNeeded,
+    KanbanDone,
+}
+
+/// Synthesize a short, gentle RIFF/WAVE chime for the given UI cue.
+pub fn synthesize_ui_chime(cue: UiSoundCue) -> Vec<u8> {
+    use std::f32::consts::TAU;
+    const SR: u32 = 24_000;
+    let notes: &[(f32, f32, f32)] = match cue {
+        // (start_s, duration_s, freq_hz)
+        UiSoundCue::ReplyDone => &[(0.0, 0.095, 523.25), (0.065, 0.14, 783.99)],
+        UiSoundCue::ApprovalNeeded => &[(0.0, 0.085, 440.0), (0.085, 0.11, 587.33)],
+        UiSoundCue::KanbanDone => &[
+            (0.0, 0.08, 523.25),
+            (0.055, 0.095, 659.25),
+            (0.11, 0.14, 783.99),
+        ],
+    };
+    let total_s = notes
+        .iter()
+        .map(|(st, dur, _)| st + dur)
+        .fold(0.0_f32, f32::max);
+    let total_samples = (total_s * SR as f32).ceil() as usize;
+    let mut mix = vec![0.0_f32; total_samples];
+    for &(start_s, dur_s, freq) in notes {
+        let start = (start_s * SR as f32) as usize;
+        let len = (dur_s * SR as f32) as usize;
+        let attack = (0.006 * SR as f32) as usize;
+        for i in 0..len {
+            let idx = start + i;
+            if idx >= total_samples {
+                break;
+            }
+            let t = i as f32 / SR as f32;
+            let env_in = if i < attack {
+                i as f32 / attack.max(1) as f32
+            } else {
+                1.0
+            };
+            let env_out = (-t * 22.0 / dur_s.max(0.05)).exp();
+            let s = (TAU * freq * t).sin() + 0.18 * (TAU * freq * 2.0 * t).sin();
+            mix[idx] += s * env_in * env_out * 0.16;
+        }
+    }
+    let pcm: Vec<i16> = mix
+        .into_iter()
+        .map(|v| (v.clamp(-0.95, 0.95) * i16::MAX as f32) as i16)
+        .collect();
+    encode_wav_pcm16_mono(&pcm, SR)
+}
+
+/// Play a subtle UI chime asynchronously without blocking the UI thread.
+pub fn play_ui_chime(cue: UiSoundCue) {
+    #[cfg(not(test))]
+    {
+        let wav = synthesize_ui_chime(cue);
+        let _ = std::thread::Builder::new()
+            .name("tinklight-chime".into())
+            .spawn(move || {
+                let _ = play_audio_bytes(&wav, "wav");
+            });
+    }
+    #[cfg(test)]
+    let _ = cue;
+}
+
 fn tts_temp_path(ext: &str) -> PathBuf {
     let clean = ext
         .trim()
@@ -1287,5 +1357,20 @@ mod tests {
             assert!(!cap_vad.push_chunk(0.05));
         }
         assert!(cap_vad.push_chunk(0.05));
+    }
+
+    #[test]
+    fn synthesize_ui_chime_produces_valid_wav_for_all_cues() {
+        for cue in [
+            UiSoundCue::ReplyDone,
+            UiSoundCue::ApprovalNeeded,
+            UiSoundCue::KanbanDone,
+        ] {
+            let wav = synthesize_ui_chime(cue);
+            assert!(wav.len() > 1000, "chime wav too short for {cue:?}");
+            assert_eq!(&wav[0..4], b"RIFF");
+            assert_eq!(&wav[8..12], b"WAVE");
+            assert_eq!(&wav[36..40], b"data");
+        }
     }
 }

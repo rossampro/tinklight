@@ -64,8 +64,34 @@ fn spawn_open_detached(target: std::ffi::OsString) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("tinklight-open".into())
         .spawn(move || {
-            if let Err(e) = open::that_detached(&target) {
-                log_line("WARN", &format!("failed to open {label}: {e}"));
+            #[cfg(target_os = "linux")]
+            {
+                let gio_err = match std::process::Command::new("gio")
+                    .arg("open")
+                    .arg(&target)
+                    .output()
+                {
+                    Ok(out) if out.status.success() => return,
+                    Ok(out) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let stderr = stderr.trim();
+                        Some(format!("gio exited {}: {stderr}", out.status))
+                    }
+                    Err(e) => Some(format!("gio failed: {e}")),
+                };
+                if let Err(e) = open::that_detached(&target) {
+                    if let Some(ge) = gio_err {
+                        log_line("WARN", &format!("failed to open {label} ({ge}; fallback: {e})"));
+                    } else {
+                        log_line("WARN", &format!("failed to open {label}: {e}"));
+                    }
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                if let Err(e) = open::that_detached(&target) {
+                    log_line("WARN", &format!("failed to open {label}: {e}"));
+                }
             }
         })
         .map(|_| ())
@@ -78,8 +104,9 @@ pub fn open_logs_dir() -> std::io::Result<()> {
 }
 
 const SAFE_OPEN_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "mp3", "wav", "ogg", "flac", "m4a",
-    "aac", "opus", "mp4", "webm", "mkv", "mov", "pdf", "txt", "md", "json", "csv", "log", "yaml",
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "tiff", "tif", "avif", "heic", "mp3",
+    "wav", "ogg", "flac", "m4a", "aac", "opus", "mp4", "m4v", "webm", "mkv", "mov", "pdf", "epub",
+    "rtf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "txt", "md", "json", "csv", "log", "yaml",
     "yml", "toml", "xml", "zip", "tar", "gz", "7z",
 ];
 

@@ -150,7 +150,11 @@ pub fn render_titlebar(
                                 .left_0()
                                 .right_0()
                                 .h(px(2.0))
-                                .bg(to_hsla(p.text_brand)),
+                                .bg(if view.state.prefs.bot_accent_tint {
+                                    to_hsla(bot_color)
+                                } else {
+                                    to_hsla(p.text_brand)
+                                }),
                         )
                 })
                 .when(!active, |d| {

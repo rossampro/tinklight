@@ -14,8 +14,9 @@ pub mod win32_os;
 pub mod window_win32;
 
 pub use audio_win::{
-    LiveDuplexAudio, NativeAudioRecorder, compute_pcm16_rms, encode_wav_pcm16_mono,
-    play_audio_bytes, play_audio_bytes_with_done, stop_audio_playback,
+    LiveDuplexAudio, NativeAudioRecorder, UiSoundCue, compute_pcm16_rms, encode_wav_pcm16_mono,
+    play_audio_bytes, play_audio_bytes_with_done, play_ui_chime, stop_audio_playback,
+    synthesize_ui_chime,
 };
 pub use credentials::{
     credential_backend_name, credential_target, delete_secret, load_secret, store_secret,

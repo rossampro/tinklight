@@ -134,7 +134,7 @@ pub fn render_status_banner(
                                 .text_color(to_hsla(p.text_on_brand))
                                 .on_click(cx.listener(|this, _, _win, cx| {
                                     this.state.active_page = crate::state::ActivePage::Settings;
-                                    this.state.settings_tab = crate::state::SettingsTab::General;
+                                    this.state.settings_tab = crate::state::SettingsTab::Accounts;
                                     if this.state.connection_id != "local" {
                                         if let Some(local_conn) = this
                                             .state

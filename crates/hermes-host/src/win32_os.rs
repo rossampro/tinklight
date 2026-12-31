@@ -797,9 +797,26 @@ mod imp {
                     cmd.arg(format!("--icon={}", icon_path.display()));
                 }
                 cmd.arg("--").arg(&title).arg(&body);
-                cmd.stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                let _ = cmd.status();
+                match cmd.output() {
+                    Ok(out) if out.status.success() => {}
+                    Ok(out) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let stderr = stderr.trim();
+                        crate::files::log_line(
+                            "WARN",
+                            &format!(
+                                "notify-send exited {} for '{title}': {stderr}",
+                                out.status
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        crate::files::log_line(
+                            "WARN",
+                            &format!("failed to run notify-send for '{title}': {e}"),
+                        );
+                    }
+                }
             });
         }
     }

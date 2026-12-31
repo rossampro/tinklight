@@ -308,7 +308,30 @@ pub fn render_transcript(
         .into_any_element()
 }
 
+fn bot_accent_hsla(view: &HermesAppView) -> Option<gpui::Hsla> {
+    if !view.state.prefs.bot_accent_tint {
+        return None;
+    }
+    let hex = view
+        .state
+        .profiles
+        .iter()
+        .find(|pr| pr.name == view.state.active_profile)
+        .and_then(|pr| pr.bot_meta_color())?;
+    let rgba = crate::shell_sidebar::parse_hex_color(hex)?;
+    Some(to_hsla(rgba))
+}
+
+fn contrasting_ink(bg: gpui::Hsla) -> gpui::Hsla {
+    if bg.color.lightness > 0.62 {
+        to_hsla(gpui::rgb(0x111116))
+    } else {
+        to_hsla(gpui::rgb(0xffffff))
+    }
+}
+
 fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> gpui::Div {
+    use chrono::Timelike;
     let p = &view.state.palette;
     let active_prof = view
         .state
@@ -326,6 +349,12 @@ fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                 .map(gpui::rgb)
         })
         .unwrap_or(p.surface_brand);
+    let ring_color = bot_accent_hsla(view).unwrap_or_else(|| to_hsla(p.stroke_brand));
+    let greeting = format!(
+        "{}, {}!",
+        crate::state::time_of_day_greeting(chrono::Local::now().hour()),
+        bot_label
+    );
     let bot_avatar = view.state.profile_avatars.get(&view.state.active_profile);
     let model = if view.state.active_model.is_empty() {
         "Waiting for gateway model...".to_string()
@@ -339,9 +368,10 @@ fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
         .unwrap_or_default();
 
     let starters = [
-        "Summarize this repository",
-        "Check git status and recent commits",
-        "Run /help to list commands",
+        "Summarize today's focus",
+        "Review open Kanban tasks",
+        "Check system & gateway status",
+        "Help me brainstorm an idea",
     ];
     let hover = to_hsla(p.surface_hover);
 
@@ -363,13 +393,20 @@ fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                 .flex_col()
                 .items_center()
                 .gap(px(6.0))
-                .child(crate::shell_sidebar::render_bot_avatar(
-                    bot_avatar,
-                    &bot_label,
-                    bot_color,
-                    48.0,
-                    10.0,
-                ))
+                .child(
+                    div()
+                        .p(px(3.0))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(gpui::ColorExt::opacity(&ring_color, 0.65))
+                        .child(crate::shell_sidebar::render_bot_avatar(
+                            bot_avatar,
+                            &bot_label,
+                            bot_color,
+                            48.0,
+                            24.0,
+                        )),
+                )
                 .child(
                     div()
                         .text_size(hermes_theme::ui_px(TYPE_META))
@@ -383,7 +420,7 @@ fn render_empty_hero(view: &HermesAppView, cx: &mut Context<HermesAppView>) -> g
                 .font_family(FONT_DISPLAY)
                 .text_size(hermes_theme::ui_px(TYPE_DISPLAY_LG))
                 .text_color(to_hsla(p.text_primary))
-                .child("WHAT SHOULD WE BUILD?"),
+                .child(greeting),
         )
         .child(
             div()
@@ -4870,24 +4907,39 @@ pub fn render_composer(
         wrapper = wrapper.child(bg_card);
     }
 
-    // Vibe hearts indicator on detected affection reaction.
+    // Vibe hearts indicator on detected affection reaction (animated float-up + fade).
     if view
         .state
         .vibe_hearts_until
         .is_some_and(|t| t > std::time::Instant::now())
     {
-        wrapper = wrapper.child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_center()
-                .w_full()
-                .max_w(px(780.0))
-                .mb(px(4.0))
-                .text_size(hermes_theme::ui_px(14.0))
-                .text_color(to_hsla(p.text_brand))
-                .child("♥   ♡   ♥"),
-        );
+        let heart_ink = bot_accent_hsla(view).unwrap_or_else(|| to_hsla(p.text_brand));
+        let hearts = div()
+            .flex()
+            .flex_row()
+            .justify_center()
+            .w_full()
+            .max_w(px(780.0))
+            .mb(px(4.0))
+            .text_size(hermes_theme::ui_px(15.0))
+            .text_color(heart_ink)
+            .child("♥   ♡   ♥");
+        if view.state.prefs.smooth_animations {
+            wrapper = wrapper.child(hearts.with_animation(
+                "vibe-hearts-float",
+                Animation::new(Duration::from_millis(2400)).with_easing(ease_out_quint()),
+                |el, d| {
+                    let opacity = if d < 0.2 {
+                        d / 0.2
+                    } else {
+                        ((1.0 - d) / 0.8).max(0.0)
+                    };
+                    el.opacity(opacity).mb(px(4.0 + 18.0 * d))
+                },
+            ));
+        } else {
+            wrapper = wrapper.child(hearts);
+        }
     }
 
     // Agent notices strip (credits, disk, model refusals, billing step-up).
@@ -6254,24 +6306,38 @@ pub fn render_composer(
     }
 
     // Main Portal composer card (centered max-width 780px column).
-    wrapper.child(
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .max_w(px(780.0))
-            .rounded(px(18.0))
-            .bg(to_hsla(p.composer_fill))
-            .border_1()
-            .border_color(to_hsla(if comp_focused {
-                color_mix(p.stroke_brand, 0.45, p.stroke_control)
-            } else {
-                p.stroke_hairline
-            }))
-            .px(px(14.0))
-            .pt(px(12.0))
-            .pb(px(10.0))
-            .gap(px(10.0))
+    let bot_accent = bot_accent_hsla(view);
+    let has_pending_approval = view.state.active_transcript().is_some_and(|t| {
+        t.pending_requests
+            .iter()
+            .any(|r| matches!(r.kind, hermes_protocol::ServerRequestKind::Approval(_)))
+    });
+    let glow_border = if has_pending_approval {
+        Some(to_hsla(p.status_attention))
+    } else if is_streaming {
+        Some(bot_accent.unwrap_or_else(|| to_hsla(p.stroke_brand)))
+    } else {
+        None
+    };
+    let composer_card = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .max_w(px(780.0))
+        .rounded(px(18.0))
+        .bg(to_hsla(p.composer_fill))
+        .border_1()
+        .border_color(if let Some(gb) = glow_border {
+            gb
+        } else if comp_focused {
+            to_hsla(color_mix(p.stroke_brand, 0.45, p.stroke_control))
+        } else {
+            to_hsla(p.stroke_hairline)
+        })
+        .px(px(14.0))
+        .pt(px(12.0))
+        .pb(px(10.0))
+        .gap(px(10.0))
             .child(
                 div()
                     .id("composer-input-area")
@@ -6966,6 +7032,10 @@ pub fn render_composer(
                             ))
                             .into_any_element()
                     } else {
+                        let cta_bg = bot_accent.unwrap_or_else(|| to_hsla(p.composer_cta_fill));
+                        let cta_ink = bot_accent
+                            .map(contrasting_ink)
+                            .unwrap_or_else(|| to_hsla(p.composer_cta_ink));
                         div()
                             .id("composer-cta")
                             .flex_shrink_0()
@@ -6976,11 +7046,11 @@ pub fn render_composer(
                             .w(px(32.0))
                             .h(px(32.0))
                             .rounded_full()
-                            .bg(to_hsla(p.composer_cta_fill))
+                            .bg(cta_bg)
                             .font_family(FONT_MONO)
                             .text_size(hermes_theme::ui_px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(to_hsla(p.composer_cta_ink))
+                            .text_color(cta_ink)
                             .on_click(cx.listener(move |this, _, _win, cx| {
                                 if is_streaming {
                                     this.interrupt_active(cx);
@@ -6992,8 +7062,25 @@ pub fn render_composer(
                             .child(if is_streaming { "■" } else { "↑" })
                             .into_any_element()
                     }),
-            ),
-    )
+            );
+    if let Some(gb) = glow_border
+        && view.state.prefs.smooth_animations
+    {
+        let pulse_id = if has_pending_approval {
+            "composer-glow-approval"
+        } else {
+            "composer-glow-stream"
+        };
+        wrapper.child(composer_card.with_animation(
+            pulse_id,
+            Animation::new(Duration::from_millis(1400))
+                .repeat_synced()
+                .with_easing(gpui::pulsating_between(0.35, 0.95)),
+            move |el, a| el.border_color(gpui::ColorExt::opacity(&gb, a)),
+        ))
+    } else {
+        wrapper.child(composer_card)
+    }
 }
 
 /// Floating popover for selecting Voice Chat / Live Voice mode and quick options.

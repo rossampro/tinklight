@@ -1237,6 +1237,15 @@ pub fn render_board_page(
             })
             .on_drop(cx.listener(move |this, dragged: &DraggedKanbanTask, _win, cx| {
                 if dragged.from_lane != lane_key_drop {
+                    if lane_key_drop == "done" {
+                        this.state.kanban_done_celebrate = Some((
+                            dragged.task_id.clone(),
+                            std::time::Instant::now() + std::time::Duration::from_millis(950),
+                        ));
+                        if this.state.prefs.sound_effects {
+                            hermes_host::play_ui_chime(hermes_host::UiSoundCue::KanbanDone);
+                        }
+                    }
                     let _ = this.cmd_tx.send(AppCommand::MoveKanbanTask {
                         board: board_drop.clone(),
                         task_id: dragged.task_id.clone(),
@@ -1381,6 +1390,11 @@ pub fn render_board_page(
                 (label, color, avatar)
             });
 
+            let celebrating = view
+                .state
+                .kanban_done_celebrate
+                .as_ref()
+                .is_some_and(|(id, until)| id == &tid && *until > std::time::Instant::now());
             col = col.child(
                 div()
                     .id(SharedString::from(format!("kb-card-{tid}")))
@@ -1395,11 +1409,22 @@ pub fn render_board_page(
                     .rounded(px(8.0))
                     .bg(to_hsla(p.elevated))
                     .border_1()
-                    .border_color(to_hsla(if selected {
+                    .border_color(to_hsla(if celebrating {
+                        p.status_online
+                    } else if selected {
                         p.stroke_brand
                     } else {
                         p.stroke_hairline
                     }))
+                    .when(celebrating, |c| {
+                        c.child(
+                            div()
+                                .text_size(hermes_theme::ui_px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(to_hsla(p.status_online))
+                                .child("✓ Done"),
+                        )
+                    })
                     .hover(move |s| s.bg(hover))
                     .on_drag(
                         DraggedKanbanTask {
@@ -1628,6 +1653,18 @@ pub fn render_board_page(
                                                     })
                                                     .on_click(cx.listener(move |this, _, _win, cx| {
                                                         cx.stop_propagation();
+                                                        if target == "done" {
+                                                            this.state.kanban_done_celebrate = Some((
+                                                                tid_r.clone(),
+                                                                std::time::Instant::now()
+                                                                    + std::time::Duration::from_millis(950),
+                                                            ));
+                                                            if this.state.prefs.sound_effects {
+                                                                hermes_host::play_ui_chime(
+                                                                    hermes_host::UiSoundCue::KanbanDone,
+                                                                );
+                                                            }
+                                                        }
                                                         let _ = this.cmd_tx.send(
                                                             AppCommand::MoveKanbanTask {
                                                                 board: sl_r.clone(),

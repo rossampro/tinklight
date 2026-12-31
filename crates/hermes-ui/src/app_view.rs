@@ -251,6 +251,7 @@ pub struct HermesAppView {
     pub chat_selection_focus: FocusHandle,
     pub cmd_tx: UnboundedSender<AppCommand>,
     pub main_hwnd: isize,
+    pub window_active: bool,
     pub resizing_right_sidebar: bool,
     pub resizing_split_pane: bool,
     pub spinner_frame: usize,
@@ -1107,6 +1108,7 @@ impl HermesAppView {
             chat_selection_focus: cx.focus_handle(),
             cmd_tx,
             main_hwnd: 0,
+            window_active: true,
             resizing_right_sidebar: false,
             resizing_split_pane: false,
             spinner_frame: 0,
@@ -1178,6 +1180,7 @@ impl HermesAppView {
         })
         .detach();
         cx.observe_window_activation(window, |this, win, cx| {
+            this.window_active = win.is_window_active();
             this.sync_preview_webview(win, cx);
         })
         .detach();
@@ -2529,9 +2532,16 @@ impl HermesAppView {
                 } else {
                     None
                 };
+                if self.state.prefs.sound_effects && completed {
+                    hermes_host::play_ui_chime(hermes_host::UiSoundCue::ReplyDone);
+                }
                 if self.state.prefs.notifications_enabled && completed {
-                    let is_active_foreground = hermes_host::is_window_foreground(self.main_hwnd)
-                        && is_active_event;
+                    let window_focused = if cfg!(windows) {
+                        hermes_host::is_window_foreground(self.main_hwnd)
+                    } else {
+                        self.window_active
+                    };
+                    let is_active_foreground = window_focused && is_active_event;
                     if !is_active_foreground {
                         let thread_name =
                             self.resolve_session_display_name(env.session_id.as_deref());
@@ -2615,6 +2625,9 @@ impl HermesAppView {
             }
             GatewayUiUpdate::ServerRequest(req) => {
                 if let Some(interactive) = self.try_handle_desktop_bridge_request(req) {
+                    if self.state.prefs.sound_effects && !interactive.replayed {
+                        hermes_host::play_ui_chime(hermes_host::UiSoundCue::ApprovalNeeded);
+                    }
                     if self.state.prefs.notifications_enabled && !interactive.replayed {
                         let req_sid = interactive.kind.session_id().map(ToString::to_string);
                         let thread_name =

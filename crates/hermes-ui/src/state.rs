@@ -172,13 +172,25 @@ pub enum OpsTab {
 pub enum SettingsTab {
     #[default]
     General,
+    Behavior,
+    Accounts,
     Usage,
     LocalModels,
     ConfigRouting,
     EnvEndpoints,
     MemoryLearning,
     Voice,
+    System,
     BackupImport,
+}
+
+/// Friendly time-of-day greeting for empty chat states.
+pub fn time_of_day_greeting(hour: u32) -> &'static str {
+    match hour {
+        0..=11 => "Good morning",
+        12..=16 => "Good afternoon",
+        _ => "Good evening",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,6 +314,10 @@ pub struct UiPreferences {
     pub show_thinking: bool,
     #[serde(default = "default_true")]
     pub smooth_animations: bool,
+    #[serde(default = "default_true")]
+    pub bot_accent_tint: bool,
+    #[serde(default = "default_true")]
+    pub sound_effects: bool,
     #[serde(default)]
     pub minimize_to_tray: bool,
     #[serde(default)]
@@ -374,6 +390,8 @@ impl Default for UiPreferences {
             pinned_sessions: Vec::new(),
             show_thinking: true,
             smooth_animations: true,
+            bot_accent_tint: true,
+            sound_effects: true,
             minimize_to_tray: false,
             launch_at_login: false,
             wallpaper: WallpaperSource::None,
@@ -2520,6 +2538,7 @@ pub struct AppState {
     pub selected_terminal_tab: Option<String>,
     pub display_install_logs: HashMap<String, Vec<String>>,
     pub vibe_hearts_until: Option<std::time::Instant>,
+    pub kanban_done_celebrate: Option<(String, std::time::Instant)>,
     pub device_bridge_remote: bool,
     pub device_bridge_supported: bool,
     pub approval_mode_by_profile: HashMap<String, String>,
@@ -2854,6 +2873,7 @@ impl AppState {
             selected_terminal_tab: None,
             display_install_logs: HashMap::new(),
             vibe_hearts_until: None,
+            kanban_done_celebrate: None,
             device_bridge_remote: false,
             device_bridge_supported: false,
             approval_mode_by_profile: HashMap::new(),
@@ -8327,5 +8347,15 @@ mod tests {
             st.transcripts.entry(key).or_default().yolo_enabled = true;
             assert_eq!(st.effective_approval_mode(), "off");
         }
+    }
+
+    #[test]
+    fn time_of_day_greeting_covers_all_hours() {
+        assert_eq!(time_of_day_greeting(0), "Good morning");
+        assert_eq!(time_of_day_greeting(11), "Good morning");
+        assert_eq!(time_of_day_greeting(12), "Good afternoon");
+        assert_eq!(time_of_day_greeting(16), "Good afternoon");
+        assert_eq!(time_of_day_greeting(17), "Good evening");
+        assert_eq!(time_of_day_greeting(23), "Good evening");
     }
 }

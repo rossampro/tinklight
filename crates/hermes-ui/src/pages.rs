@@ -865,176 +865,302 @@ fn render_settings(
     let logs = hermes_host::recent_logs();
     let tail_logs = logs.iter().rev().take(12).cloned().collect::<Vec<_>>();
 
-    let root = div()
+    let cur_tab = view.state.settings_tab;
+    let nav_groups: &[(&str, &[(crate::state::SettingsTab, &str)])] = &[
+        (
+            "APPEARANCE & FEEL",
+            &[
+                (crate::state::SettingsTab::General, "Appearance"),
+                (crate::state::SettingsTab::Behavior, "Behavior & Alerts"),
+                (crate::state::SettingsTab::Voice, "Voice"),
+            ],
+        ),
+        (
+            "MODELS & ACCOUNTS",
+            &[
+                (crate::state::SettingsTab::Accounts, "Accounts & OAuth"),
+                (crate::state::SettingsTab::Usage, "Usage & Quotas"),
+                (crate::state::SettingsTab::LocalModels, "Local Models"),
+            ],
+        ),
+        (
+            "AGENT",
+            &[
+                (crate::state::SettingsTab::ConfigRouting, "Config & Routing"),
+                (crate::state::SettingsTab::EnvEndpoints, "Env & Endpoints"),
+                (crate::state::SettingsTab::MemoryLearning, "Memory & Learning"),
+            ],
+        ),
+        (
+            "SYSTEM",
+            &[
+                (crate::state::SettingsTab::System, "Execution & Updates"),
+                (crate::state::SettingsTab::BackupImport, "Backup & Import"),
+            ],
+        ),
+    ];
+
+    let mut nav_col = div()
+        .w(px(200.0))
+        .flex_shrink_0()
         .flex()
         .flex_col()
-        .gap(px(20.0))
+        .gap(px(16.0))
+        .pr(px(16.0))
+        .border_r_1()
+        .border_color(to_hsla(p.stroke_divider));
+
+    for &(group_title, items) in nav_groups {
+        nav_col = nav_col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .pb(px(3.0))
+                        .text_size(hermes_theme::ui_px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_quaternary))
+                        .child(group_title),
+                )
+                .children(items.iter().map(|&(tab, label)| {
+                    let active = cur_tab == tab;
+                    div()
+                        .id(SharedString::from(format!("settings-tab-{label}")))
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(7.0))
+                        .bg(to_hsla(if active {
+                            p.surface_brand_selected
+                        } else {
+                            p.canvas
+                        }))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(to_hsla(if active {
+                            p.text_brand
+                        } else {
+                            p.text_secondary
+                        }))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _win, cx| {
+                            this.state.settings_tab = tab;
+                            match tab {
+                                crate::state::SettingsTab::Usage => {
+                                    this.state.provider_usage_loading = true;
+                                    let _ = this.cmd_tx.send(AppCommand::FetchProviderUsage {
+                                        profile: this.state.active_profile.clone(),
+                                        days: this.state.provider_usage_days,
+                                    });
+                                }
+                                crate::state::SettingsTab::LocalModels => {
+                                    let _ = this.cmd_tx.send(AppCommand::FetchLocalModels {
+                                        profile: this.state.active_profile.clone(),
+                                    });
+                                }
+                                crate::state::SettingsTab::ConfigRouting => {
+                                    let _ = this.cmd_tx.send(AppCommand::FetchConfigAndRouting {
+                                        profile: this.state.active_profile.clone(),
+                                    });
+                                }
+                                crate::state::SettingsTab::EnvEndpoints => {
+                                    let _ = this.cmd_tx.send(AppCommand::FetchEnvAndEndpoints {
+                                        profile: this.state.active_profile.clone(),
+                                    });
+                                }
+                                crate::state::SettingsTab::MemoryLearning => {
+                                    let _ = this.cmd_tx.send(AppCommand::FetchMemoryLearning {
+                                        profile: this.state.active_profile.clone(),
+                                    });
+                                }
+                                crate::state::SettingsTab::Voice => {
+                                    let _ = this.cmd_tx.send(AppCommand::FetchVoiceStatus {
+                                        profile: this.state.active_profile.clone(),
+                                    });
+                                }
+                                _ => {}
+                            }
+                            cx.notify();
+                        }))
+                        .child(label)
+                })),
+        );
+    }
+
+    let shell = div()
+        .flex()
+        .flex_col()
+        .gap(px(18.0))
         .child(page_header(
             "SETTINGS",
-            "Appearance, account status, local llama.cpp server, and diagnostics.",
+            "Appearance, vibes, accounts, agent configuration, and system diagnostics.",
             p,
-        ))
-        .child(
+        ));
+
+    let wrap_settings = |content: gpui::Div| -> gpui::Div {
+        shell.child(
             div()
                 .flex()
                 .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .pb(px(6.0))
-                .border_b_1()
-                .border_color(to_hsla(p.stroke_divider))
-                .children(
-                    [
-                        (crate::state::SettingsTab::General, "General"),
-                        (crate::state::SettingsTab::Usage, "Usage & Quotas"),
-                        (
-                            crate::state::SettingsTab::LocalModels,
-                            "Local Models (llama.cpp)",
-                        ),
-                        (
-                            crate::state::SettingsTab::ConfigRouting,
-                            "Config & Routing",
-                        ),
-                        (
-                            crate::state::SettingsTab::EnvEndpoints,
-                            "Env & Endpoints",
-                        ),
-                        (
-                            crate::state::SettingsTab::MemoryLearning,
-                            "Memory & Learning",
-                        ),
-                        (crate::state::SettingsTab::Voice, "Voice"),
-                        (
-                            crate::state::SettingsTab::BackupImport,
-                            "Backup & Import",
-                        ),
-                    ]
-                    .into_iter()
-                    .map(|(tab, label)| {
-                        let active = view.state.settings_tab == tab;
+                .items_start()
+                .gap(px(24.0))
+                .w_full()
+                .min_w_0()
+                .child(nav_col)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(px(760.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(16.0))
+                        .child(content),
+                ),
+        )
+    };
+
+    match cur_tab {
+        crate::state::SettingsTab::Usage => {
+            return wrap_settings(crate::usage_page::render_provider_usage_panel(view, cx));
+        }
+        crate::state::SettingsTab::LocalModels => {
+            return wrap_settings(crate::local_models_page::render_local_models_tab(
+                view, window, cx,
+            ));
+        }
+        crate::state::SettingsTab::ConfigRouting => {
+            return wrap_settings(crate::settings_extra::render_config_routing_tab(
+                view, window, cx,
+            ));
+        }
+        crate::state::SettingsTab::EnvEndpoints => {
+            return wrap_settings(crate::settings_extra::render_env_endpoints_tab(
+                view, window, cx,
+            ));
+        }
+        crate::state::SettingsTab::MemoryLearning => {
+            return wrap_settings(crate::settings_extra::render_memory_learning_tab(
+                view, window, cx,
+            ));
+        }
+        crate::state::SettingsTab::Voice => {
+            return wrap_settings(crate::voice_page::render_voice_tab(view, window, cx));
+        }
+        crate::state::SettingsTab::BackupImport => {
+            return wrap_settings(crate::settings_extra::render_backup_import_tab(
+                view, window, cx,
+            ));
+        }
+        crate::state::SettingsTab::General
+        | crate::state::SettingsTab::Behavior
+        | crate::state::SettingsTab::Accounts
+        | crate::state::SettingsTab::System => {}
+    }
+
+    let is_appearance = cur_tab == crate::state::SettingsTab::General;
+    let is_behavior = cur_tab == crate::state::SettingsTab::Behavior;
+    let is_accounts = cur_tab == crate::state::SettingsTab::Accounts;
+    let is_system = cur_tab == crate::state::SettingsTab::System;
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .when(is_appearance, |d| {
+            let tint_on = view.state.prefs.bot_accent_tint;
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .child(
                         div()
-                            .id(SharedString::from(format!("settings-tab-{label}")))
+                            .text_size(hermes_theme::ui_px(TYPE_BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Color mode"),
+                    )
+                    .child(mode_cards),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(TYPE_BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Per-bot accent tint"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(11.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .child("Subtly tints the active tab bar, greeting ring, and Send button with each bot's color."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("set-bot-tint-toggle")
                             .cursor_pointer()
                             .px(px(12.0))
                             .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(to_hsla(if active {
-                                p.surface_brand_selected
+                            .rounded(px(999.0))
+                            .bg(to_hsla(if tint_on {
+                                p.surface_brand
                             } else {
                                 p.surface_keycap
                             }))
                             .border_1()
-                            .border_color(to_hsla(if active {
+                            .border_color(to_hsla(if tint_on {
                                 p.stroke_brand
                             } else {
                                 p.stroke_hairline
                             }))
                             .text_size(hermes_theme::ui_px(TYPE_META))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(to_hsla(if active {
-                                p.text_brand
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(to_hsla(if tint_on {
+                                p.text_on_brand
                             } else {
                                 p.text_secondary
                             }))
-                            .hover(move |s| s.bg(hover))
-                            .on_click(cx.listener(move |this, _, _win, cx| {
-                                this.state.settings_tab = tab;
-                                match tab {
-                                    crate::state::SettingsTab::Usage => {
-                                        this.state.provider_usage_loading = true;
-                                        let _ = this.cmd_tx.send(AppCommand::FetchProviderUsage {
-                                            profile: this.state.active_profile.clone(),
-                                            days: this.state.provider_usage_days,
-                                        });
-                                    }
-                                    crate::state::SettingsTab::LocalModels => {
-                                        let _ = this.cmd_tx.send(AppCommand::FetchLocalModels {
-                                            profile: this.state.active_profile.clone(),
-                                        });
-                                    }
-                                    crate::state::SettingsTab::ConfigRouting => {
-                                        let _ = this.cmd_tx.send(AppCommand::FetchConfigAndRouting {
-                                            profile: this.state.active_profile.clone(),
-                                        });
-                                    }
-                                    crate::state::SettingsTab::EnvEndpoints => {
-                                        let _ = this.cmd_tx.send(AppCommand::FetchEnvAndEndpoints {
-                                            profile: this.state.active_profile.clone(),
-                                        });
-                                    }
-                                    crate::state::SettingsTab::MemoryLearning => {
-                                        let _ = this.cmd_tx.send(AppCommand::FetchMemoryLearning {
-                                            profile: this.state.active_profile.clone(),
-                                        });
-                                    }
-                                    crate::state::SettingsTab::Voice => {
-                                        let _ = this.cmd_tx.send(AppCommand::FetchVoiceStatus {
-                                            profile: this.state.active_profile.clone(),
-                                        });
-                                    }
-                                    _ => {}
-                                }
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                this.state.prefs.bot_accent_tint =
+                                    !this.state.prefs.bot_accent_tint;
+                                this.state.prefs.save();
                                 cx.notify();
                             }))
-                            .child(label)
-                    }),
-                ),
-        );
-
-    match view.state.settings_tab {
-        crate::state::SettingsTab::Usage => {
-            return root.child(crate::usage_page::render_provider_usage_panel(view, cx));
-        }
-        crate::state::SettingsTab::LocalModels => {
-            return root.child(crate::local_models_page::render_local_models_tab(
-                view, window, cx,
-            ));
-        }
-        crate::state::SettingsTab::ConfigRouting => {
-            return root.child(crate::settings_extra::render_config_routing_tab(
-                view, window, cx,
-            ));
-        }
-        crate::state::SettingsTab::EnvEndpoints => {
-            return root.child(crate::settings_extra::render_env_endpoints_tab(
-                view, window, cx,
-            ));
-        }
-        crate::state::SettingsTab::MemoryLearning => {
-            return root.child(crate::settings_extra::render_memory_learning_tab(
-                view, window, cx,
-            ));
-        }
-        crate::state::SettingsTab::Voice => {
-            return root.child(crate::voice_page::render_voice_tab(view, window, cx));
-        }
-        crate::state::SettingsTab::BackupImport => {
-            return root.child(crate::settings_extra::render_backup_import_tab(
-                view, window, cx,
-            ));
-        }
-        crate::state::SettingsTab::General => {}
-    }
-
-    root.child(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(hermes_theme::ui_px(TYPE_BODY))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Color mode"),
+                            .child(if tint_on { "On" } else { "Off" }),
+                    ),
             )
-            .child(mode_cards),
-    )
-        .child(
+        })
+        .when(is_appearance, |d| {
+            d.child(
             div()
                 .flex()
                 .flex_col()
@@ -1225,7 +1351,98 @@ fn render_settings(
                         .child("Scales sidebars, tabs, menus, Kanban, and settings independently of chat text size."),
                 )
         })
-        .child({
+        })
+        .when(is_behavior, |d| {
+            let sfx_on = view.state.prefs.sound_effects;
+            d.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(TYPE_BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Subtle UI sound cues"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(11.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .child("Soft chimes on reply complete, approval requests, and Kanban Done."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("set-sfx-preview")
+                                    .cursor_pointer()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(|_, _, _| {
+                                        hermes_host::play_ui_chime(
+                                            hermes_host::UiSoundCue::ReplyDone,
+                                        );
+                                    })
+                                    .child("Preview"),
+                            )
+                            .child(
+                                div()
+                                    .id("set-sfx-toggle")
+                                    .cursor_pointer()
+                                    .px(px(12.0))
+                                    .py(px(5.0))
+                                    .rounded(px(999.0))
+                                    .bg(to_hsla(if sfx_on {
+                                        p.surface_brand
+                                    } else {
+                                        p.surface_keycap
+                                    }))
+                                    .border_1()
+                                    .border_color(to_hsla(if sfx_on {
+                                        p.stroke_brand
+                                    } else {
+                                        p.stroke_hairline
+                                    }))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(to_hsla(if sfx_on {
+                                        p.text_on_brand
+                                    } else {
+                                        p.text_secondary
+                                    }))
+                                    .on_click(cx.listener(|this, _, _win, cx| {
+                                        this.state.prefs.sound_effects =
+                                            !this.state.prefs.sound_effects;
+                                        this.state.prefs.save();
+                                        cx.notify();
+                                    }))
+                                    .child(if sfx_on { "On" } else { "Off" }),
+                            ),
+                    ),
+            )
+            .child({
             let smooth_on = view.state.prefs.smooth_animations;
             div()
                 .flex()
@@ -1377,41 +1594,70 @@ fn render_settings(
                             div()
                                 .text_size(hermes_theme::ui_px(11.0))
                                 .text_color(to_hsla(p.text_tertiary))
-                                .child("Show Windows tray alerts on approvals and background replies."),
+                                .child("Show desktop notifications on approvals and background replies."),
                         ),
                 )
                 .child(
                     div()
-                        .id("set-notif-toggle")
-                        .cursor_pointer()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
-                        .bg(to_hsla(if view.state.prefs.notifications_enabled {
-                            p.surface_brand
-                        } else {
-                            p.surface_keycap
-                        }))
-                        .text_size(hermes_theme::ui_px(TYPE_META))
-                        .text_color(to_hsla(if view.state.prefs.notifications_enabled {
-                            p.text_on_brand
-                        } else {
-                            p.text_secondary
-                        }))
-                        .on_click(cx.listener(|this, _, _win, cx| {
-                            this.state.prefs.notifications_enabled =
-                                !this.state.prefs.notifications_enabled;
-                            this.state.prefs.save();
-                            cx.notify();
-                        }))
-                        .child(if view.state.prefs.notifications_enabled {
-                            "On"
-                        } else {
-                            "Off"
-                        }),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("set-notif-test")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_secondary))
+                                .on_click(cx.listener(|this, _, _win, _cx| {
+                                    let _ = this.cmd_tx.send(AppCommand::NotifyDesktop {
+                                        title: "Tinklight".to_string(),
+                                        body: "Desktop notifications are working.".to_string(),
+                                        profile: None,
+                                        session_id: None,
+                                    });
+                                }))
+                                .child("Test"),
+                        )
+                        .child(
+                            div()
+                                .id("set-notif-toggle")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(if view.state.prefs.notifications_enabled {
+                                    p.surface_brand
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(if view.state.prefs.notifications_enabled {
+                                    p.text_on_brand
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.prefs.notifications_enabled =
+                                        !this.state.prefs.notifications_enabled;
+                                    this.state.prefs.save();
+                                    cx.notify();
+                                }))
+                                .child(if view.state.prefs.notifications_enabled {
+                                    "On"
+                                } else {
+                                    "Off"
+                                }),
+                        ),
                 ),
         )
-        .child({
+        })
+        .when(is_system, |d| {
+        d.child({
             let facts_line = view
                 .state
                 .device_facts
@@ -1720,7 +1966,9 @@ fn render_settings(
                         ),
                 )
         })
-        .child(
+        })
+        .when(is_behavior, |d| {
+        d.child(
             div()
                 .flex()
                 .flex_row()
@@ -1896,7 +2144,9 @@ fn render_settings(
                         }),
                 ),
         )
-        .child({
+        })
+        .when(is_system, |d| {
+        d.child({
             let prof_upd = view.state.active_profile.clone();
             let prof_chk = prof_upd.clone();
             let prof_app = prof_upd.clone();
@@ -2037,7 +2287,9 @@ fn render_settings(
                         ),
                 )
         })
-        .child(render_account_card(view, p, cx))
+        })
+        .when(is_accounts, |d| {
+        d.child(render_account_card(view, p, cx))
         .child({
             let key_focused = view
                 .provider_key_input
@@ -2540,6 +2792,8 @@ fn render_settings(
                         .children(tail_logs),
                 ),
         )
+        });
+    wrap_settings(body)
 }
 
 fn render_account_card(
