@@ -1398,25 +1398,37 @@ fn render_message_row(
                         ve_ti.update(cx, |v, cx| v.toggle_image_collapsed(&mid_ti, &ck, cx));
                     })
                 };
-                body = body.child(render_markdown_with_callbacks(
-                    &linkified_text,
-                    p,
-                    chat_font_size,
-                    &msg.id,
-                    remote_images,
-                    copied_feedback,
-                    Some(on_copy.clone()),
-                    Some(on_img_a.clone()),
-                    Some(on_vid_a.clone()),
-                    on_file,
-                    on_session,
-                    Some((&chat_selection, &on_sel_focus)),
-                    Some(&collapsed_snapshot),
-                    Some(on_toggle_img),
-                ));
+                let mut response_card = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(14.0))
+                    .bg(to_hsla(p.assistant_bubble))
+                    .border_1()
+                    .border_color(to_hsla(hermes_theme::with_alpha(p.stroke_hairline, 0.45)))
+                    .child(render_markdown_with_callbacks(
+                        &linkified_text,
+                        p,
+                        chat_font_size,
+                        &msg.id,
+                        remote_images,
+                        copied_feedback,
+                        Some(on_copy.clone()),
+                        Some(on_img_a.clone()),
+                        Some(on_vid_a.clone()),
+                        on_file,
+                        on_session,
+                        Some((&chat_selection, &on_sel_focus)),
+                        Some(&collapsed_snapshot),
+                        Some(on_toggle_img),
+                    ));
                 if msg.streaming {
                     let st_trimmed = status_text.map(str::trim).filter(|s| !s.is_empty());
-                    body = body.child(
+                    response_card = response_card.child(
                         div()
                             .w_full()
                             .min_w_0()
@@ -1441,6 +1453,7 @@ fn render_message_row(
                             }),
                     );
                 }
+                body = body.child(response_card);
             } else if msg.streaming {
                 let wave_label = if let Some(st) =
                     status_text.map(str::trim).filter(|s| !s.is_empty())

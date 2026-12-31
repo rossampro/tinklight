@@ -144,6 +144,7 @@ pub struct PortalPalette {
     pub composer_cta_ink: Rgba,
     pub backdrop: Rgba,
     pub user_bubble: Rgba,
+    pub assistant_bubble: Rgba,
     pub code_bg: Rgba,
 
     // Text ladder
@@ -243,6 +244,7 @@ impl PortalPalette {
                     composer_cta_ink: composer_fill,
                     backdrop: rgba(0x0000008c),
                     user_bubble: color_mix(base_ink, 0.07, stage),
+                    assistant_bubble: with_alpha(color_mix(base_ink, 0.05, stage), 0.42),
                     code_bg: rgb(0x070714),
                     text_primary: base_ink,
                     text_secondary: with_alpha(base_ink, 0.74),
@@ -306,6 +308,7 @@ impl PortalPalette {
                     composer_cta_ink: pure_white,
                     backdrop: rgba(0x0b0b2455),
                     user_bubble: rgb(0xededf5),
+                    assistant_bubble: with_alpha(rgb(0xffffff), 0.52),
                     code_bg: rgb(0xf3f3f8),
                     text_primary: base_ink,
                     text_secondary: with_alpha(base_ink, 0.80),
@@ -397,6 +400,7 @@ impl PortalPalette {
                 self.floating = color_mix(muted_tint, 0.20, rgb(0x1f1f2c));
                 self.composer_fill = composer_fill;
                 self.user_bubble = color_mix(base_ink, 0.08, stage);
+                self.assistant_bubble = with_alpha(color_mix(base_ink, 0.05, stage), 0.42);
                 self.code_bg = color_mix(black, 0.45, canvas);
                 self.composer_cta_ink = composer_fill;
             }
@@ -412,6 +416,7 @@ impl PortalPalette {
                 self.floating = color_mix(soft_tint, 0.16, rgb(0xffffff));
                 self.composer_fill = color_mix(soft_tint, 0.20, rgb(0xffffff));
                 self.user_bubble = color_mix(muted_tint, 0.08, rgb(0xededf2));
+                self.assistant_bubble = with_alpha(color_mix(soft_tint, 0.14, rgb(0xffffff)), 0.52);
                 self.code_bg = color_mix(muted_tint, 0.06, rgb(0xf2f2f6));
             }
         }
@@ -485,6 +490,7 @@ impl PortalPalette {
                 self.surface_machine_header = with_alpha(machine_hdr, 0.84);
                 self.composer_fill = with_alpha(self.composer_fill, 0.84);
                 self.user_bubble = with_alpha(self.user_bubble, 0.80);
+                self.assistant_bubble = with_alpha(color_mix(base_ink, 0.04, self.stage), 0.38);
                 self.elevated = with_alpha(self.elevated, 0.86);
                 self.text_secondary = with_alpha(base_ink, 0.82);
                 self.text_tertiary = with_alpha(base_ink, 0.72);
@@ -502,6 +508,7 @@ impl PortalPalette {
                 self.surface_machine_header = with_alpha(machine_hdr, 0.88);
                 self.composer_fill = with_alpha(self.composer_fill, 0.90);
                 self.user_bubble = with_alpha(self.user_bubble, 0.84);
+                self.assistant_bubble = with_alpha(rgb(0xffffff), 0.48);
                 self.elevated = with_alpha(self.elevated, 0.90);
                 self.text_secondary = with_alpha(base_ink, 0.84);
                 self.text_tertiary = with_alpha(base_ink, 0.76);
