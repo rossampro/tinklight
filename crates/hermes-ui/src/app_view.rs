@@ -255,6 +255,7 @@ pub struct HermesAppView {
     pub spinner_frame: usize,
     spinner_running: bool,
     compress_ticker_running: bool,
+    bg_process_poller_running: bool,
     pending_preview_load: Option<String>,
     pending_preview_html: Option<String>,
     pending_preview_requests: Vec<hermes_gateway::InboundServerRequest>,
@@ -1085,6 +1086,7 @@ impl HermesAppView {
             spinner_frame: 0,
             spinner_running: false,
             compress_ticker_running: false,
+            bg_process_poller_running: false,
             pending_preview_load: None,
             pending_preview_html: None,
             pending_preview_requests: Vec::new(),
@@ -1555,7 +1557,7 @@ impl HermesAppView {
                 can_steer,
                 can_replace,
             } => {
-                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
                 let tr = self.state.transcripts.entry(key).or_default();
                 if !tr.queued_prompts.iter().any(|q| q.admission_id == admission_id) {
                     tr.queued_prompts.push(crate::state::QueuedPrompt {
@@ -1573,7 +1575,7 @@ impl HermesAppView {
                 session_id,
                 control,
             } => {
-                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
                 let tr = self.state.transcripts.entry(key).or_default();
                 tr.control = crate::state::SessionControlState::from_value(&control);
             }
@@ -1582,7 +1584,7 @@ impl HermesAppView {
                 session_id,
                 breakdown,
             } => {
-                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
                 let tr = self.state.transcripts.entry(key).or_default();
                 tr.context_breakdown =
                     Some(crate::state::ContextBreakdownState::from_value(&breakdown));
@@ -1594,7 +1596,7 @@ impl HermesAppView {
                 yolo,
                 processes,
             } => {
-                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
                 let tr = self.state.transcripts.entry(key).or_default();
                 if let Some(bm) = busy_mode {
                     tr.busy_mode = crate::state::BusyInputMode::from_wire(&bm);
@@ -1603,34 +1605,43 @@ impl HermesAppView {
                     tr.yolo_enabled = y;
                 }
                 if let Some(procs) = processes {
-                    tr.bg_processes = procs
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, v)| {
-                            let id = v
-                                .get("id")
-                                .or_else(|| v.get("session_id"))
-                                .and_then(serde_json::Value::as_str)
-                                .map(ToString::to_string)
-                                .unwrap_or_else(|| format!("proc-{i}"));
-                            let command = v
-                                .get("command")
-                                .or_else(|| v.get("cmd"))
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or("process")
-                                .to_string();
-                            let status = v
-                                .get("status")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or("running")
-                                .to_string();
-                            crate::state::BgProcessItem {
-                                id,
-                                command,
-                                status,
+                    let newly_finished =
+                        self.state.apply_bg_processes(&profile, &session_id, procs);
+                    let any_running = self
+                        .state
+                        .transcripts
+                        .get(&SessionKey::new(
+                            self.state.connection_id.clone(),
+                            &profile,
+                            &session_id,
+                        ))
+                        .is_some_and(|t| t.bg_processes.iter().any(|p| p.is_running()));
+                    if any_running {
+                        self.ensure_bg_process_poller(cx);
+                    }
+                    if self.state.prefs.notifications_enabled
+                        && self.state.active_session_id() != Some(session_id.as_str())
+                    {
+                        for proc_item in newly_finished {
+                            let thread_name =
+                                self.resolve_session_display_name(Some(&session_id));
+                            let title = if proc_item.is_failed() {
+                                format!("Background process failed in {thread_name}")
+                            } else {
+                                format!("Background process finished in {thread_name}")
+                            };
+                            let mut body = proc_item.title_line();
+                            if let Some(ec) = proc_item.exit_code {
+                                body.push_str(&format!(" (exit {ec})"));
                             }
-                        })
-                        .collect();
+                            let _ = self.cmd_tx.send(AppCommand::NotifyDesktop {
+                                title: title.chars().take(60).collect(),
+                                body: body.chars().take(180).collect(),
+                                profile: Some(profile.clone()),
+                                session_id: Some(session_id.clone()),
+                            });
+                        }
+                    }
                 }
             }
             GatewayUiUpdate::WorkspaceMoved {
@@ -1639,7 +1650,7 @@ impl HermesAppView {
                 cwd,
                 ..
             } => {
-                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
                 let tr = self.state.transcripts.entry(key).or_default();
                 tr.cwd = Some(cwd);
             }
@@ -1649,7 +1660,7 @@ impl HermesAppView {
                 row_id,
                 reactions,
             } => {
-                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
                 if let Some(tr) = self.state.transcripts.get_mut(&key)
                     && let Some(msg) = tr.messages.iter_mut().find(|m| m.row_id == Some(row_id))
                 {
@@ -1850,7 +1861,7 @@ impl HermesAppView {
                 session_id,
                 admission_id,
             } => {
-                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
                 if let Some(tr) = self.state.transcripts.get_mut(&key)
                     && let Some(qp) = tr
                         .queued_prompts
@@ -1867,7 +1878,7 @@ impl HermesAppView {
                 promoted,
                 fallback_text,
             } => {
-                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
                 if let Some(tr) = self.state.transcripts.get_mut(&key) {
                     let removed = tr
                         .queued_prompts
@@ -1890,7 +1901,7 @@ impl HermesAppView {
                 session_id,
                 message_id,
             } => {
-                let key = SessionKey::new(self.state.connection_id.clone(), profile, session_id);
+                let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
                 if let Some(tr) = self.state.transcripts.get_mut(&key)
                     && tr.remove_message_by_id(&message_id)
                 {
@@ -2316,6 +2327,65 @@ impl HermesAppView {
                             profile: Some(prof),
                             session_id: env.session_id.clone(),
                         });
+                    }
+                    GatewayEvent::ToolComplete { name, .. }
+                        if matches!(
+                            name.as_str(),
+                            "terminal" | "process" | "process_manage" | "delegate_task" | "tool_call"
+                        ) =>
+                    {
+                        if let Some(sid) = env.session_id.as_deref() {
+                            let prof = self.state.find_or_default_key(sid).profile;
+                            let _ = self.cmd_tx.send(AppCommand::FetchBgProcesses {
+                                profile: prof,
+                                session_id: sid.to_string(),
+                            });
+                        }
+                    }
+                    GatewayEvent::StatusUpdate { kind, .. }
+                        if kind.as_deref() == Some("process") =>
+                    {
+                        if let Some(sid) = env.session_id.as_deref() {
+                            let prof = self.state.find_or_default_key(sid).profile;
+                            let _ = self.cmd_tx.send(AppCommand::FetchBgProcesses {
+                                profile: prof,
+                                session_id: sid.to_string(),
+                            });
+                        }
+                    }
+                    GatewayEvent::Subagent { kind, .. } if kind == "subagent.complete" => {
+                        if let Some(sid) = env.session_id.as_deref() {
+                            let prof = self.state.find_or_default_key(sid).profile;
+                            let _ = self.cmd_tx.send(AppCommand::FetchBgProcesses {
+                                profile: prof,
+                                session_id: sid.to_string(),
+                            });
+                        }
+                    }
+                    GatewayEvent::AgentTerminalOutput { process_id, .. } => {
+                        if let Some(sid) = env.session_id.as_deref() {
+                            let key = self.state.find_or_default_key(sid);
+                            let missing = self
+                                .state
+                                .transcripts
+                                .get(&key)
+                                .is_none_or(|t| !t.bg_processes.iter().any(|p| p.id == *process_id));
+                            if missing {
+                                let _ = self.cmd_tx.send(AppCommand::FetchBgProcesses {
+                                    profile: key.profile,
+                                    session_id: sid.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    GatewayEvent::MessageComplete { .. } => {
+                        if let Some(sid) = env.session_id.as_deref() {
+                            let prof = self.state.find_or_default_key(sid).profile;
+                            let _ = self.cmd_tx.send(AppCommand::FetchBgProcesses {
+                                profile: prof,
+                                session_id: sid.to_string(),
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -6274,6 +6344,50 @@ impl HermesAppView {
 
     pub fn compress_active_session(&mut self, cx: &mut Context<Self>) {
         self.compress_active_session_with_focus(None, cx);
+    }
+
+    pub fn ensure_bg_process_poller(&mut self, cx: &mut Context<Self>) {
+        let has_running = self
+            .state
+            .active_transcript()
+            .is_some_and(|t| t.bg_processes.iter().any(|p| p.is_running()));
+        if self.bg_process_poller_running || !has_running {
+            return;
+        }
+        self.bg_process_poller_running = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(4))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, _cx| {
+                        let Some(key) = view.state.active_key().cloned() else {
+                            view.bg_process_poller_running = false;
+                            return false;
+                        };
+                        let has_running = view
+                            .state
+                            .transcripts
+                            .get(&key)
+                            .is_some_and(|t| t.bg_processes.iter().any(|p| p.is_running()));
+                        if !has_running {
+                            view.bg_process_poller_running = false;
+                            return false;
+                        }
+                        let _ = view.cmd_tx.send(AppCommand::FetchBgProcesses {
+                            profile: key.profile,
+                            session_id: key.session_id,
+                        });
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn ensure_compress_ticker(&mut self, cx: &mut Context<Self>) {

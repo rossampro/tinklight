@@ -983,6 +983,15 @@ pub enum AppCommand {
         subagent_id: String,
         text: String,
     },
+    FetchBgProcesses {
+        profile: String,
+        session_id: String,
+    },
+    KillBgProcess {
+        profile: String,
+        session_id: String,
+        process_id: String,
+    },
     UpdateDeviceBridgeConfig {
         mode: hermes_host::DeviceBridgeDefaultMode,
         agent_modes: std::collections::HashMap<String, String>,

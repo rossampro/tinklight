@@ -1705,6 +1705,35 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     fetch_subagents(&cl, &profile, &session_id, &tx).await;
                 });
             }
+            AppCommand::FetchBgProcesses {
+                profile,
+                session_id,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    fetch_bg_processes(&cl, &profile, &session_id, &tx).await;
+                });
+            }
+            AppCommand::KillBgProcess {
+                profile,
+                session_id,
+                process_id,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = json!({
+                        "session_id": session_id,
+                        "process_id": process_id,
+                        "profile": profile,
+                    });
+                    if let Err(e) = cl.call_raw("process.kill", params, 10_000).await {
+                        log_line("WARN", &format!("process.kill failed: {e}"));
+                    }
+                    fetch_bg_processes(&cl, &profile, &session_id, &tx).await;
+                });
+            }
             AppCommand::InterruptSubagent {
                 profile,
                 session_id,
@@ -2291,6 +2320,36 @@ async fn submit_prompt(
             });
             false
         }
+    }
+}
+
+async fn fetch_bg_processes(
+    client: &GatewayWsClient,
+    profile: &str,
+    session_id: &str,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
+) {
+    let proc_params = ProcessListParams {
+        session_id: session_id.to_string(),
+        profile: Some(profile.to_string()),
+    };
+    if let Ok(v) = client
+        .call_typed_raw("process.list", &proc_params, 8_000)
+        .await
+    {
+        let procs = v
+            .get("processes")
+            .or_else(|| v.as_array().map(|_| &v))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let _ = ui_tx.send(GatewayUiUpdate::SessionFlagsLoaded {
+            profile: profile.to_string(),
+            session_id: session_id.to_string(),
+            busy_mode: None,
+            yolo: None,
+            processes: Some(procs),
+        });
     }
 }
 

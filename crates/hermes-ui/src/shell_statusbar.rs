@@ -267,19 +267,53 @@ pub fn render_status_bar(
                         .active_transcript()
                         .is_some_and(|t| !t.bg_processes.is_empty()),
                     |d| {
-                        let bg_n = view
+                        let (running_n, total_n) = view
                             .state
                             .active_transcript()
-                            .map(|t| t.bg_processes.len())
-                            .unwrap_or(0);
+                            .map(|t| {
+                                (
+                                    t.bg_processes.iter().filter(|p| p.is_running()).count(),
+                                    t.bg_processes.len(),
+                                )
+                            })
+                            .unwrap_or((0, 0));
+                        let label = if running_n > 0 {
+                            format!("{running_n} bg")
+                        } else {
+                            format!("{total_n} bg")
+                        };
                         d.child(
                             div()
+                                .id("sb-bg-procs")
+                                .cursor_pointer()
                                 .px(px(6.0))
                                 .py(px(1.0))
                                 .rounded_full()
-                                .bg(to_hsla(p.surface_keycap))
-                                .text_color(to_hsla(p.text_secondary))
-                                .child(format!("{bg_n} bg")),
+                                .bg(to_hsla(if running_n > 0 {
+                                    p.badge_amber_fill
+                                } else {
+                                    p.surface_keycap
+                                }))
+                                .text_color(to_hsla(if running_n > 0 {
+                                    p.badge_amber_ink
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    if let Some(key) = this.state.active_key().cloned() {
+                                        if let Some(tr) = this.state.transcripts.get_mut(&key) {
+                                            tr.bg_processes_collapsed = false;
+                                        }
+                                        let _ = this.cmd_tx.send(
+                                            crate::bridge::AppCommand::FetchBgProcesses {
+                                                profile: key.profile,
+                                                session_id: key.session_id,
+                                            },
+                                        );
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(label),
                         )
                     },
                 )

@@ -4518,6 +4518,328 @@ pub fn render_composer(
         wrapper = wrapper.child(card);
     }
 
+    // Background processes card (running and recently exited processes owned by this session).
+    if let Some((bg_procs, bg_collapsed, active_key)) = view.state.active_key().and_then(|k| {
+        view.state.transcripts.get(k).and_then(|tr| {
+            (!tr.bg_processes.is_empty())
+                .then(|| (tr.bg_processes.clone(), tr.bg_processes_collapsed, k.clone()))
+        })
+    }) {
+        let running_count = bg_procs.iter().filter(|bp| bp.is_running()).count();
+        let header_meta = if running_count > 0 {
+            format!("{running_count} running")
+        } else {
+            format!("{} done", bg_procs.len())
+        };
+        let key_toggle = active_key.clone();
+        let key_refresh = active_key.clone();
+        let mut bg_card = div()
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .w_full()
+            .max_w(px(780.0))
+            .px(px(10.0))
+            .py(px(7.0))
+            .mb(px(6.0))
+            .rounded(px(8.0))
+            .bg(to_hsla(p.surface_machine))
+            .border_1()
+            .border_color(to_hsla(p.stroke_hairline))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("bg-procs-toggle")
+                            .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .on_click(cx.listener(move |this, _, _win, cx| {
+                                if let Some(tr) = this.state.transcripts.get_mut(&key_toggle) {
+                                    tr.bg_processes_collapsed = !tr.bg_processes_collapsed;
+                                }
+                                cx.notify();
+                            }))
+                            .child(render_animated_chevron(
+                                SharedString::from("bg-procs-chev"),
+                                !bg_collapsed,
+                                10.0,
+                                p.text_tertiary,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(to_hsla(p.text_primary))
+                                    .child("Background processes"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(10.5))
+                                    .text_color(to_hsla(if running_count > 0 {
+                                        p.badge_amber_ink
+                                    } else {
+                                        p.text_tertiary
+                                    }))
+                                    .child(header_meta),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("bg-procs-refresh")
+                            .cursor_pointer()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .text_size(hermes_theme::ui_px(10.5))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, _win, _cx| {
+                                let _ = this.cmd_tx.send(crate::bridge::AppCommand::FetchBgProcesses {
+                                    profile: key_refresh.profile.clone(),
+                                    session_id: key_refresh.session_id.clone(),
+                                });
+                            }))
+                            .child("Refresh"),
+                    ),
+            );
+        if !bg_collapsed {
+            for (bi, proc_item) in bg_procs.into_iter().enumerate() {
+                let is_running = proc_item.is_running();
+                let is_failed = proc_item.is_failed();
+                let glyph: AnyElement = if is_running {
+                    render_smooth_spinner(
+                        SharedString::from(format!("bg-proc-spin-{bi}")),
+                        10.0,
+                        p.text_brand,
+                    )
+                } else if is_failed {
+                    div()
+                        .text_size(hermes_theme::ui_px(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(to_hsla(p.text_danger))
+                        .child("!")
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_size(hermes_theme::ui_px(10.5))
+                        .text_color(to_hsla(p.status_online))
+                        .child("✓")
+                        .into_any_element()
+                };
+                let meta = if is_running {
+                    proc_item.uptime_seconds.map(|s| {
+                        if s >= 60 {
+                            format!("{}m {}s", s / 60, s % 60)
+                        } else {
+                            format!("{s}s")
+                        }
+                    })
+                } else {
+                    proc_item.exit_code.map(|c| format!("exit {c}"))
+                };
+                let has_term = view
+                    .state
+                    .agent_terminals
+                    .iter()
+                    .any(|b| b.process_id == proc_item.id);
+                let has_out = proc_item.output_tail.is_some();
+                let pid_out = proc_item.id.clone();
+                let pid_term = proc_item.id.clone();
+                let pid_stop = proc_item.id.clone();
+                let pid_dim = proc_item.id.clone();
+                let key_out = active_key.clone();
+                let key_stop = active_key.clone();
+                let key_dim = active_key.clone();
+
+                let mut row = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .w_full()
+                    .min_w_0()
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.surface_keycap))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().flex_shrink_0().child(glyph))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(FONT_MONO)
+                                            .text_size(hermes_theme::ui_px(11.0))
+                                            .text_color(to_hsla(p.text_primary))
+                                            .child(proc_item.title_line()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .gap(px(4.0))
+                                    .when_some(meta, |d, m| {
+                                        d.child(
+                                            div()
+                                                .font_family(FONT_MONO)
+                                                .text_size(hermes_theme::ui_px(10.0))
+                                                .text_color(to_hsla(if is_failed {
+                                                    p.text_danger
+                                                } else {
+                                                    p.text_tertiary
+                                                }))
+                                                .child(m),
+                                        )
+                                    })
+                                    .when(has_out, |d| {
+                                        d.child(
+                                            div()
+                                                .id(SharedString::from(format!("bg-out-{bi}")))
+                                                .cursor_pointer()
+                                                .px(px(5.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
+                                                .text_color(to_hsla(p.text_secondary))
+                                                .hover(move |s| s.bg(hover))
+                                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                                    if let Some(tr) =
+                                                        this.state.transcripts.get_mut(&key_out)
+                                                        && let Some(item) = tr
+                                                            .bg_processes
+                                                            .iter_mut()
+                                                            .find(|bp| bp.id == pid_out)
+                                                    {
+                                                        item.expanded = !item.expanded;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(if proc_item.expanded {
+                                                    "Hide"
+                                                } else {
+                                                    "Output"
+                                                }),
+                                        )
+                                    })
+                                    .when(has_term, |d| {
+                                        d.child(
+                                            div()
+                                                .id(SharedString::from(format!("bg-term-{bi}")))
+                                                .cursor_pointer()
+                                                .px(px(5.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .text_size(hermes_theme::ui_px(10.0))
+                                                .text_color(to_hsla(p.text_brand))
+                                                .hover(move |s| s.bg(hover))
+                                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                                    this.state.selected_terminal_tab =
+                                                        Some(pid_term.clone());
+                                                    this.state.right_tab =
+                                                        crate::state::RightPaneTab::Terminal;
+                                                    this.state.right_open = true;
+                                                    this.state.remember_right_open_for_active();
+                                                    cx.notify();
+                                                }))
+                                                .child("Terminal"),
+                                        )
+                                    })
+                                    .when(is_running, |d| {
+                                        d.child(
+                                            div()
+                                                .id(SharedString::from(format!("bg-stop-{bi}")))
+                                                .cursor_pointer()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(to_hsla(p.danger_fill))
+                                                .text_size(hermes_theme::ui_px(10.0))
+                                                .text_color(to_hsla(p.badge_red_ink))
+                                                .on_click(cx.listener(move |this, _, _win, _cx| {
+                                                    let _ = this.cmd_tx.send(
+                                                        crate::bridge::AppCommand::KillBgProcess {
+                                                            profile: key_stop.profile.clone(),
+                                                            session_id: key_stop.session_id.clone(),
+                                                            process_id: pid_stop.clone(),
+                                                        },
+                                                    );
+                                                }))
+                                                .child("Stop"),
+                                        )
+                                    })
+                                    .when(!is_running, |d| {
+                                        d.child(
+                                            div()
+                                                .id(SharedString::from(format!("bg-x-{bi}")))
+                                                .cursor_pointer()
+                                                .px(px(4.0))
+                                                .text_size(hermes_theme::ui_px(11.0))
+                                                .text_color(to_hsla(p.text_tertiary))
+                                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                                    if let Some(tr) =
+                                                        this.state.transcripts.get_mut(&key_dim)
+                                                    {
+                                                        tr.bg_processes
+                                                            .retain(|bp| bp.id != pid_dim);
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child("×"),
+                                        )
+                                    }),
+                            ),
+                    );
+                if proc_item.expanded
+                    && let Some(tail) = proc_item.output_tail
+                {
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("bg-out-box-{bi}")))
+                            .w_full()
+                            .max_h(px(140.0))
+                            .overflow_y_scroll()
+                            .p(px(6.0))
+                            .rounded(px(4.0))
+                            .bg(to_hsla(p.code_bg))
+                            .font_family(FONT_MONO)
+                            .text_size(hermes_theme::ui_px(10.5))
+                            .text_color(to_hsla(p.text_secondary))
+                            .child(tail),
+                    );
+                }
+                bg_card = bg_card.child(row);
+            }
+        }
+        wrapper = wrapper.child(bg_card);
+    }
+
     // Vibe hearts indicator on detected affection reaction.
     if view
         .state

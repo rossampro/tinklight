@@ -1351,6 +1351,31 @@ pub struct BgProcessItem {
     pub id: String,
     pub command: String,
     pub status: String,
+    pub exit_code: Option<i64>,
+    pub output_tail: Option<String>,
+    pub uptime_seconds: Option<u64>,
+    pub expanded: bool,
+}
+
+impl BgProcessItem {
+    pub fn is_running(&self) -> bool {
+        let s = self.status.trim().to_ascii_lowercase();
+        s == "running" || s == "starting" || s == "active"
+    }
+
+    pub fn is_failed(&self) -> bool {
+        !self.is_running() && self.exit_code.is_some_and(|c| c != 0)
+    }
+
+    pub fn title_line(&self) -> String {
+        self.command
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("background process")
+            .to_string()
+    }
 }
 
 pub fn unknown_admission_from_pending(pending: &[Value]) -> Option<(String, u64)> {
@@ -1851,6 +1876,7 @@ pub struct TranscriptState {
     pub cwd: Option<String>,
     pub context_breakdown: Option<ContextBreakdownState>,
     pub bg_processes: Vec<BgProcessItem>,
+    pub bg_processes_collapsed: bool,
     pub last_event_at: Option<std::time::Instant>,
     pub turn_started_at: Option<f64>,
     pub compressing: Option<CompressingState>,
@@ -1892,7 +1918,8 @@ impl TranscriptState {
                 .is_some_and(|c| !c.settled);
         let running = self.running
             || self.compressing.is_some()
-            || self.subagents.iter().any(SubagentItem::is_live);
+            || self.subagents.iter().any(SubagentItem::is_live)
+            || self.bg_processes.iter().any(BgProcessItem::is_running);
         compute_attention(has_approval, has_input, self.failed, running, self.unread)
     }
 
@@ -5642,6 +5669,79 @@ impl AppState {
         if let Some(tr) = self.active_transcript_mut() {
             tr.subagents.retain(SubagentItem::is_live);
         }
+    }
+
+    pub fn apply_bg_processes(
+        &mut self,
+        profile: &str,
+        session_id: &str,
+        procs: Vec<Value>,
+    ) -> Vec<BgProcessItem> {
+        let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
+        let tr = self.transcripts.entry(key).or_default();
+        let prev_running: HashSet<String> = tr
+            .bg_processes
+            .iter()
+            .filter(|p| p.is_running())
+            .map(|p| p.id.clone())
+            .collect();
+        let prev_expanded: HashSet<String> = tr
+            .bg_processes
+            .iter()
+            .filter(|p| p.expanded)
+            .map(|p| p.id.clone())
+            .collect();
+        let mut newly_finished = Vec::new();
+        let items: Vec<BgProcessItem> = procs
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let id = v
+                    .get("session_id")
+                    .or_else(|| v.get("id"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("proc-{i}"));
+                let command = v
+                    .get("command")
+                    .or_else(|| v.get("cmd"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("process")
+                    .to_string();
+                let status = v
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("running")
+                    .to_string();
+                let exit_code = v.get("exit_code").and_then(Value::as_i64);
+                let output_tail = v
+                    .get("output_tail")
+                    .or_else(|| v.get("output_preview"))
+                    .or_else(|| v.get("output"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim_end().to_string())
+                    .filter(|s| !s.is_empty());
+                let uptime_seconds = v
+                    .get("uptime_seconds")
+                    .or_else(|| v.get("uptime"))
+                    .and_then(Value::as_u64);
+                let item = BgProcessItem {
+                    expanded: prev_expanded.contains(&id),
+                    id,
+                    command,
+                    status,
+                    exit_code,
+                    output_tail,
+                    uptime_seconds,
+                };
+                if !item.is_running() && prev_running.contains(&item.id) {
+                    newly_finished.push(item.clone());
+                }
+                item
+            })
+            .collect();
+        tr.bg_processes = items;
+        newly_finished
     }
 
     pub fn upsert_agent_notice(&mut self, notice: AgentNotice) {
