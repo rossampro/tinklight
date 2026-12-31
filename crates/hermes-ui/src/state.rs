@@ -2216,6 +2216,21 @@ pub enum ActiveOverlay {
     ImageLightbox,
     VideoPlayer,
     Shortcuts,
+    PreviewVaultPicker,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PreviewVaultUiState {
+    pub origin: String,
+    pub profile: String,
+    pub loading: bool,
+    pub logins: Vec<crate::preview_vault::PreviewVaultLogin>,
+    pub locked_sources: Vec<crate::preview_vault::PreviewVaultSource>,
+    pub error: Option<String>,
+    pub unlock_target: Option<crate::preview_vault::PreviewVaultSource>,
+    pub unlock_busy: bool,
+    pub unlock_error: Option<String>,
+    pub request_seq: u64,
 }
 
 #[derive(Clone)]
@@ -2444,6 +2459,7 @@ pub struct AppState {
     pub preview_tabs: Vec<PreviewTabItem>,
     pub active_preview_tab: Option<usize>,
     preview_tab_seq: u64,
+    pub preview_vault_ui: PreviewVaultUiState,
     pub terminal_lines: Vec<String>,
     pub terminal_styled: Vec<hermes_host::TerminalLine>,
 
@@ -2777,6 +2793,7 @@ impl AppState {
             preview_tabs: Vec::new(),
             active_preview_tab: None,
             preview_tab_seq: 0,
+            preview_vault_ui: PreviewVaultUiState::default(),
             terminal_lines: Vec::new(),
             terminal_styled: Vec::new(),
             cron_data: None,

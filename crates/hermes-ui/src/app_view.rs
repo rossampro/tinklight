@@ -171,6 +171,7 @@ pub struct HermesAppView {
     pub find_input: Entity<TextInput>,
     pub secret_input: Entity<TextInput>,
     pub vault_identifier_input: Entity<TextInput>,
+    pub preview_vault_pw_input: Entity<TextInput>,
     pub clarify_input: Entity<TextInput>,
     pub last_sessions_changed_refresh: Option<std::time::Instant>,
     pub connection_env_inputs: std::collections::HashMap<String, Entity<TextInput>>,
@@ -260,6 +261,7 @@ pub struct HermesAppView {
     pending_preview_load: Option<String>,
     pending_preview_html: Option<String>,
     pending_preview_requests: Vec<hermes_gateway::InboundServerRequest>,
+    preview_vault: crate::preview_vault::PreviewVaultRegistry,
     pub(crate) webview_creating: bool,
     pub(crate) video_webview_creating: bool,
     pub(crate) video_webview_error: Option<String>,
@@ -302,6 +304,8 @@ impl HermesAppView {
         let secret_input = cx.new(|cx| TextInput::new(cx, "Enter value…", false, true));
         let vault_identifier_input =
             cx.new(|cx| TextInput::new(cx, "Username or email…", false, false));
+        let preview_vault_pw_input =
+            cx.new(|cx| TextInput::new(cx, "Master password…", false, true));
         let clarify_input = cx.new(|cx| TextInput::new(cx, "Type your answer…", false, false));
         let commit_input = cx.new(|cx| TextInput::new(cx, "Commit message…", false, false));
         let preview_url_input =
@@ -980,6 +984,26 @@ impl HermesAppView {
         })
         .detach();
 
+        cx.subscribe(
+            &preview_vault_pw_input,
+            |this, _, action: &TextInputAction, cx| match action {
+                TextInputAction::Submit(_) => this.submit_preview_vault_unlock(cx),
+                TextInputAction::Escape => {
+                    this.preview_vault_pw_input.update(cx, |i, cx| i.clear(cx));
+                    if this.state.preview_vault_ui.unlock_target.is_some() {
+                        this.state.preview_vault_ui.unlock_target = None;
+                        this.state.preview_vault_ui.unlock_error = None;
+                        this.state.preview_vault_ui.unlock_busy = false;
+                    } else {
+                        this.state.overlay = ActiveOverlay::None;
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )
+        .detach();
+
         Self {
             state,
             transcript_list,
@@ -1004,6 +1028,7 @@ impl HermesAppView {
             find_input,
             secret_input,
             vault_identifier_input,
+            preview_vault_pw_input,
             clarify_input,
             last_sessions_changed_refresh: None,
             connection_env_inputs: std::collections::HashMap::new(),
@@ -1092,6 +1117,7 @@ impl HermesAppView {
             pending_preview_load: None,
             pending_preview_html: None,
             pending_preview_requests: Vec::new(),
+            preview_vault: crate::preview_vault::PreviewVaultRegistry::default(),
             webview_creating: false,
             video_webview_creating: false,
             video_webview_error: None,
@@ -1433,6 +1459,9 @@ impl HermesAppView {
             GatewayUiUpdate::State(s) => {
                 let was_connected = self.state.connection == ConnectionBanner::Connected;
                 self.state.connection = ConnectionBanner::from(s);
+                if self.state.connection != ConnectionBanner::Connected {
+                    self.preview_vault.clear();
+                }
                 if !was_connected && self.state.connection == ConnectionBanner::Connected {
                     if self.state.provider_usage_cards.is_empty()
                         && !self.state.provider_usage_loading
@@ -2805,6 +2834,79 @@ impl HermesAppView {
             GatewayUiUpdate::ConnectorsAndVault { connectors, vault } => {
                 self.state.connectors_data = connectors;
                 self.state.vault_data = vault;
+            }
+            GatewayUiUpdate::PreviewVaultLoaded {
+                origin,
+                request_seq,
+                logins,
+                sources,
+                error,
+            } => {
+                let ui = &mut self.state.preview_vault_ui;
+                if ui.request_seq == request_seq && ui.origin == origin {
+                    ui.loading = false;
+                    ui.error = error;
+                    ui.logins = crate::preview_vault::parse_vault_logins_for_origin(
+                        &logins, &origin,
+                    );
+                    ui.locked_sources =
+                        crate::preview_vault::parse_locked_vault_sources(&sources);
+                }
+            }
+            GatewayUiUpdate::PreviewVaultFillDone {
+                target,
+                label,
+                success,
+                filled_fields,
+                error,
+            } => {
+                self.preview_vault.forget(&target);
+                if success {
+                    self.state.preview_error = None;
+                    let text = match filled_fields {
+                        Some(n) => format!("Filled {label} ({n} fields)"),
+                        None => format!("Filled {label}"),
+                    };
+                    self.state.upsert_agent_notice(crate::state::AgentNotice {
+                        key: "preview-vault-fill".to_string(),
+                        text,
+                        detail: None,
+                        level: "info".to_string(),
+                        action_url: None,
+                        action_label: None,
+                    });
+                } else {
+                    self.state.preview_error =
+                        Some(error.unwrap_or_else(|| format!("Could not autofill {label}.")));
+                }
+            }
+            GatewayUiUpdate::VaultSourceUnlocked {
+                name: _,
+                display_name,
+                origin,
+                request_seq,
+                success,
+                error,
+            } => {
+                if self.state.preview_vault_ui.request_seq == request_seq {
+                    self.state.preview_vault_ui.unlock_busy = false;
+                    if success {
+                        self.state.preview_vault_ui.unlock_target = None;
+                        self.state.preview_vault_ui.unlock_error = None;
+                        self.state.preview_vault_ui.loading = true;
+                        let next_seq = self.state.preview_vault_ui.request_seq.wrapping_add(1);
+                        self.state.preview_vault_ui.request_seq = next_seq;
+                        let _ = self.cmd_tx.send(AppCommand::FetchPreviewVault {
+                            profile: self.state.preview_vault_ui.profile.clone(),
+                            origin,
+                            request_seq: next_seq,
+                        });
+                    } else {
+                        self.state.preview_vault_ui.unlock_error = Some(
+                            error.unwrap_or_else(|| format!("Could not unlock {display_name}.")),
+                        );
+                    }
+                }
             }
             GatewayUiUpdate::PromptHistory(entries) => {
                 self.state.prompt_history_remote = entries;
@@ -4751,6 +4853,353 @@ impl HermesAppView {
         }
     }
 
+    pub fn active_preview_tab_id(&self) -> Option<String> {
+        self.state
+            .active_preview_tab
+            .and_then(|i| self.state.preview_tabs.get(i))
+            .map(|t| t.id.clone())
+    }
+
+    pub fn current_preview_url(&self) -> String {
+        self.webview
+            .as_ref()
+            .and_then(|wv| wv.url())
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| self.state.preview_url.clone())
+    }
+
+    fn handle_preview_vault_request(
+        &mut self,
+        req: hermes_gateway::InboundServerRequest,
+        params: serde_json::Value,
+    ) {
+        use crate::preview_vault::{
+            PREVIEW_VAULT_CHANGED, PREVIEW_VAULT_NOT_SHOWN_CODE, PREVIEW_VAULT_NO_PAGE,
+            PREVIEW_VAULT_PAGE_FAILED, PreviewDocRef, PreviewVaultScope, VaultEvalCheck,
+        };
+        use std::sync::atomic::Ordering;
+        use std::time::Instant;
+
+        let req_session_id = params
+            .get("session_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let scope = PreviewVaultScope {
+            connection_id: Some(self.state.connection_id.clone()),
+            profile: self.state.active_profile.clone(),
+            session_id: req_session_id.clone(),
+        };
+        let vault = params.get("vault").and_then(serde_json::Value::as_object);
+        let operation = vault
+            .and_then(|v| v.get("operation"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+
+        let reply_json = |h: &hermes_gateway::ServerRequestHandle, payload: serde_json::Value| {
+            let _ = h.respond(serde_json::json!({
+                "value": serde_json::to_string(&payload).unwrap_or_default()
+            }));
+        };
+
+        match operation {
+            "open" => {
+                if !req_session_id.is_empty()
+                    && self.state.active_session_id() != Some(req_session_id.as_str())
+                {
+                    let _ = req
+                        .handle
+                        .fail(PREVIEW_VAULT_NOT_SHOWN_CODE, "session not shown");
+                    return;
+                }
+                let Some(wv) = &self.webview else {
+                    if self.pending_preview_load.is_some()
+                        || self.pending_preview_html.is_some()
+                        || self.webview_creating
+                    {
+                        self.pending_preview_requests.push(req);
+                    } else {
+                        reply_json(
+                            &req.handle,
+                            serde_json::json!({
+                                "success": false,
+                                "error": PREVIEW_VAULT_NO_PAGE
+                            }),
+                        );
+                    }
+                    return;
+                };
+                let (inst, doc_gen, ready) = wv.document_token();
+                if !ready {
+                    reply_json(
+                        &req.handle,
+                        serde_json::json!({
+                            "success": false,
+                            "error": PREVIEW_VAULT_NO_PAGE
+                        }),
+                    );
+                    return;
+                }
+                let target = self.preview_vault.open_agent(
+                    scope,
+                    PreviewDocRef {
+                        webview_instance_id: inst,
+                        doc_generation: doc_gen,
+                        preview_tab_id: self.active_preview_tab_id(),
+                    },
+                    Instant::now(),
+                );
+                reply_json(
+                    &req.handle,
+                    serde_json::json!({
+                        "success": true,
+                        "target": target
+                    }),
+                );
+            }
+            "evaluate" => {
+                let target = vault
+                    .and_then(|v| v.get("target"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let expression = vault
+                    .and_then(|v| v.get("expression"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                if target.is_empty() || expression.is_empty() {
+                    reply_json(
+                        &req.handle,
+                        serde_json::json!({
+                            "success": false,
+                            "error": PREVIEW_VAULT_PAGE_FAILED
+                        }),
+                    );
+                    return;
+                }
+                let tab_id = self.active_preview_tab_id();
+                let (live_doc, doc_ready) = match self.webview.as_ref() {
+                    Some(wv) => {
+                        let (inst, doc_gen, ready) = wv.document_token();
+                        (
+                            Some(PreviewDocRef {
+                                webview_instance_id: inst,
+                                doc_generation: doc_gen,
+                                preview_tab_id: tab_id,
+                            }),
+                            ready,
+                        )
+                    }
+                    None => (None, false),
+                };
+                let session_active = !req_session_id.is_empty()
+                    && self.state.active_session_id() == Some(req_session_id.as_str());
+                match self.preview_vault.check_evaluate(
+                    target,
+                    &scope,
+                    live_doc.as_ref(),
+                    doc_ready,
+                    session_active,
+                    Instant::now(),
+                ) {
+                    VaultEvalCheck::Decline => {
+                        let _ = req.handle.fail(PREVIEW_VAULT_NOT_SHOWN_CODE, "not shown");
+                    }
+                    VaultEvalCheck::Changed => {
+                        reply_json(
+                            &req.handle,
+                            serde_json::json!({
+                                "success": false,
+                                "error": PREVIEW_VAULT_CHANGED
+                            }),
+                        );
+                    }
+                    VaultEvalCheck::Proceed {
+                        pinned_generation, ..
+                    } => {
+                        let Some(wv) = &self.webview else {
+                            reply_json(
+                                &req.handle,
+                                serde_json::json!({
+                                    "success": false,
+                                    "error": PREVIEW_VAULT_CHANGED
+                                }),
+                            );
+                            return;
+                        };
+                        let (_, gen_arc, ready_arc) = wv.document_handles();
+                        let handle = req.handle.clone();
+                        if wv
+                            .evaluate_script_with_callback(expression, move |raw| {
+                                let payload = if gen_arc.load(Ordering::Acquire)
+                                    != pinned_generation
+                                    || !ready_arc.load(Ordering::Acquire)
+                                {
+                                    serde_json::json!({
+                                        "success": false,
+                                        "error": PREVIEW_VAULT_CHANGED
+                                    })
+                                } else {
+                                    match hermes_host::parse_webview_vault_eval_json(&raw) {
+                                        Ok(val) => serde_json::json!({
+                                            "success": true,
+                                            "result": val
+                                        }),
+                                        Err(()) => serde_json::json!({
+                                            "success": false,
+                                            "error": PREVIEW_VAULT_PAGE_FAILED
+                                        }),
+                                    }
+                                };
+                                let _ = handle.respond(serde_json::json!({
+                                    "value": serde_json::to_string(&payload).unwrap_or_default()
+                                }));
+                            })
+                            .is_err()
+                        {
+                            reply_json(
+                                &req.handle,
+                                serde_json::json!({
+                                    "success": false,
+                                    "error": PREVIEW_VAULT_PAGE_FAILED
+                                }),
+                            );
+                        }
+                    }
+                }
+            }
+            "close" => {
+                let target = vault
+                    .and_then(|v| v.get("target"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                if self.preview_vault.close(target, &scope) {
+                    reply_json(&req.handle, serde_json::json!({ "success": true }));
+                } else {
+                    let _ = req.handle.fail(PREVIEW_VAULT_NOT_SHOWN_CODE, "not shown");
+                }
+            }
+            _ => {
+                reply_json(
+                    &req.handle,
+                    serde_json::json!({
+                        "success": false,
+                        "error": PREVIEW_VAULT_PAGE_FAILED
+                    }),
+                );
+            }
+        }
+    }
+
+    pub fn open_preview_vault_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let live_url = self.current_preview_url();
+        let Some(origin) = hermes_host::preview_page_origin(&live_url) else {
+            return;
+        };
+        let next_seq = self.state.preview_vault_ui.request_seq.wrapping_add(1);
+        let profile = self.state.active_profile.clone();
+        self.state.preview_vault_ui = crate::state::PreviewVaultUiState {
+            origin: origin.clone(),
+            profile: profile.clone(),
+            loading: true,
+            logins: Vec::new(),
+            locked_sources: Vec::new(),
+            error: None,
+            unlock_target: None,
+            unlock_busy: false,
+            unlock_error: None,
+            request_seq: next_seq,
+        };
+        self.preview_vault_pw_input.update(cx, |i, cx| i.clear(cx));
+        self.open_overlay(ActiveOverlay::PreviewVaultPicker, window, cx);
+        let _ = self.cmd_tx.send(AppCommand::FetchPreviewVault {
+            profile,
+            origin,
+            request_seq: next_seq,
+        });
+    }
+
+    pub fn trigger_preview_vault_fill(
+        &mut self,
+        handle: String,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let profile = self.state.preview_vault_ui.profile.clone();
+        self.close_overlay(window, cx);
+        let Some(wv) = &self.webview else {
+            self.state.preview_error =
+                Some("Preview page is not ready — wait a moment and retry.".to_string());
+            self.sync_preview_webview(window, cx);
+            cx.notify();
+            return;
+        };
+        let (inst, doc_gen, ready) = wv.document_token();
+        if !ready {
+            self.state.preview_error =
+                Some("Preview page is still loading — wait a moment and retry.".to_string());
+            self.sync_preview_webview(window, cx);
+            cx.notify();
+            return;
+        }
+        let target = self.preview_vault.open_user(
+            crate::preview_vault::PreviewDocRef {
+                webview_instance_id: inst,
+                doc_generation: doc_gen,
+                preview_tab_id: self.active_preview_tab_id(),
+            },
+            std::time::Instant::now(),
+        );
+        let _ = self.cmd_tx.send(AppCommand::VaultPreviewFill {
+            profile,
+            handle,
+            target,
+            label,
+        });
+    }
+
+    pub fn start_preview_vault_unlock(
+        &mut self,
+        source: crate::preview_vault::PreviewVaultSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_vault_pw_input.update(cx, |i, cx| i.clear(cx));
+        self.state.preview_vault_ui.unlock_target = Some(source);
+        self.state.preview_vault_ui.unlock_error = None;
+        self.state.preview_vault_ui.unlock_busy = false;
+        let fh = self.preview_vault_pw_input.read(cx).focus_handle.clone();
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    pub fn submit_preview_vault_unlock(&mut self, cx: &mut Context<Self>) {
+        let password = self.preview_vault_pw_input.read(cx).text.clone();
+        self.preview_vault_pw_input.update(cx, |i, cx| i.clear(cx));
+        let Some(target) = self.state.preview_vault_ui.unlock_target.clone() else {
+            return;
+        };
+        if password.is_empty() || self.state.preview_vault_ui.profile != self.state.active_profile {
+            self.state.preview_vault_ui.unlock_target = None;
+            cx.notify();
+            return;
+        }
+        let next_seq = self.state.preview_vault_ui.request_seq.wrapping_add(1);
+        self.state.preview_vault_ui.request_seq = next_seq;
+        self.state.preview_vault_ui.unlock_busy = true;
+        self.state.preview_vault_ui.unlock_error = None;
+        let _ = self.cmd_tx.send(AppCommand::UnlockVaultSource {
+            profile: self.state.preview_vault_ui.profile.clone(),
+            name: target.name,
+            password,
+            display_name: target.display_name,
+            origin: self.state.preview_vault_ui.origin.clone(),
+            request_seq: next_seq,
+        });
+        cx.notify();
+    }
+
     fn handle_preview_act_request(
         &mut self,
         req: hermes_gateway::InboundServerRequest,
@@ -4763,13 +5212,7 @@ impl HermesAppView {
             .trim()
             .to_ascii_lowercase();
         if action == "vault" {
-            let msg = serde_json::json!({
-                "success": false,
-                "error": "Preview vault bindings are not supported in this client."
-            });
-            let _ = req.handle.respond(serde_json::json!({
-                "value": serde_json::to_string(&msg).unwrap_or_default()
-            }));
+            self.handle_preview_vault_request(req, params);
             return;
         }
         let Some(wv) = &self.webview else {
@@ -5034,6 +5477,7 @@ impl HermesAppView {
             ActiveOverlay::ImageLightbox
             | ActiveOverlay::VideoPlayer
             | ActiveOverlay::Shortcuts
+            | ActiveOverlay::PreviewVaultPicker
             | ActiveOverlay::None => None,
         };
         if let Some(h) = fh {
@@ -5050,6 +5494,12 @@ impl HermesAppView {
             // Stop video & audio immediately on close.
             let _ = wv.load_url("about:blank");
             wv.set_visible(false);
+        }
+        if self.state.overlay == ActiveOverlay::PreviewVaultPicker {
+            self.preview_vault_pw_input.update(cx, |i, cx| i.clear(cx));
+            self.state.preview_vault_ui.unlock_target = None;
+            self.state.preview_vault_ui.unlock_error = None;
+            self.state.preview_vault_ui.unlock_busy = false;
         }
         self.state.image_lightbox = None;
         self.state.video_player = None;
@@ -6669,6 +7119,7 @@ impl HermesAppView {
     }
 
     pub fn request_reconnect(&mut self, cx: &mut Context<Self>) {
+        self.preview_vault.clear();
         self.state.connection = ConnectionBanner::Connecting;
         let _ = self.cmd_tx.send(AppCommand::Reconnect);
         cx.notify();

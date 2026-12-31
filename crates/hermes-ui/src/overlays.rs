@@ -169,6 +169,9 @@ pub fn render_overlay(
         ActiveOverlay::Shortcuts => {
             Some(render_shortcuts_modal(view, cx).into_any_element())
         }
+        ActiveOverlay::PreviewVaultPicker => {
+            Some(render_preview_vault_picker(view, window, cx).into_any_element())
+        }
     }
 }
 
@@ -1434,6 +1437,344 @@ fn render_shortcuts_modal(
                 )
                 .child(grid),
         )
+}
+
+fn render_preview_vault_picker(
+    view: &HermesAppView,
+    window: &mut Window,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Stateful<gpui::Div> {
+    let p = &view.state.palette;
+    let pv = &view.state.preview_vault_ui;
+    let hover = to_hsla(p.surface_hover);
+    let host_label = pv
+        .origin
+        .strip_prefix("https://")
+        .or_else(|| pv.origin.strip_prefix("http://"))
+        .unwrap_or(&pv.origin)
+        .to_string();
+
+    let card = div()
+        .id("preview-vault-card")
+        .flex()
+        .flex_col()
+        .w(px(400.0))
+        .max_h(px(480.0))
+        .p(px(16.0))
+        .gap(px(10.0))
+        .rounded(px(10.0))
+        .bg(to_hsla(p.sidebar))
+        .border_1()
+        .border_color(to_hsla(p.stroke_field))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(hermes_theme::ui_px(TYPE_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_primary))
+                        .child(if let Some(ref src) = pv.unlock_target {
+                            format!("Unlock {}", src.display_name)
+                        } else {
+                            format!("Autofill · {host_label}")
+                        }),
+                )
+                .child(
+                    div()
+                        .id("preview-vault-close")
+                        .cursor_pointer()
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            this.close_overlay(win, cx);
+                        }))
+                        .child("Esc"),
+                ),
+        );
+
+    let body = if pv.unlock_target.is_some() {
+        let pw_focused = view
+            .preview_vault_pw_input
+            .read(cx)
+            .focus_handle
+            .is_focused(window);
+        let pw_fh = view.preview_vault_pw_input.read(cx).focus_handle.clone();
+        let busy = pv.unlock_busy;
+        let can_submit = !busy && !view.preview_vault_pw_input.read(cx).text.is_empty();
+        card.child(
+            div()
+                .text_size(hermes_theme::ui_px(TYPE_META))
+                .text_color(to_hsla(p.text_secondary))
+                .child("Enter your master password to unlock this manager for the session."),
+        )
+        .child(
+            div()
+                .id("preview-vault-pw-box")
+                .w_full()
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .bg(to_hsla(p.surface_keycap))
+                .border_1()
+                .border_color(to_hsla(if pw_focused {
+                    p.stroke_brand
+                } else {
+                    p.stroke_field
+                }))
+                .track_focus(&pw_fh)
+                .on_click(cx.listener(|this, _, win, cx| {
+                    let fh = this.preview_vault_pw_input.read(cx).focus_handle.clone();
+                    win.focus(&fh, cx);
+                }))
+                .on_key_down(cx.listener(|this, ev, win, cx| {
+                    this.preview_vault_pw_input
+                        .update(cx, |inp, cx| inp.handle_key_down(ev, win, cx));
+                }))
+                .child(TextInput::interactive_box(
+                    &view.preview_vault_pw_input,
+                    p,
+                    pw_focused,
+                    cx,
+                )),
+        )
+        .when_some(pv.unlock_error.clone(), |d, err| {
+            d.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.danger_tint))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_danger))
+                    .child(err),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .id("preview-vault-unlock-back")
+                        .cursor_pointer()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(|this, _, _win, cx| {
+                            this.preview_vault_pw_input.update(cx, |i, cx| i.clear(cx));
+                            this.state.preview_vault_ui.unlock_target = None;
+                            this.state.preview_vault_ui.unlock_error = None;
+                            this.state.preview_vault_ui.unlock_busy = false;
+                            cx.notify();
+                        }))
+                        .child("Back"),
+                )
+                .child(
+                    div()
+                        .id("preview-vault-unlock-submit")
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(to_hsla(if can_submit {
+                            p.surface_brand
+                        } else {
+                            p.surface_keycap
+                        }))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(if can_submit {
+                            p.text_on_brand
+                        } else {
+                            p.text_tertiary
+                        }))
+                        .when(can_submit, |d| {
+                            d.cursor_pointer().on_click(cx.listener(|this, _, _win, cx| {
+                                this.submit_preview_vault_unlock(cx);
+                            }))
+                        })
+                        .child(if busy { "Unlocking…" } else { "Unlock" }),
+                ),
+        )
+    } else {
+        let mut list = div()
+            .id("preview-vault-list")
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .overflow_y_scroll();
+
+        if pv.loading {
+            list = list.child(
+                div()
+                    .py(px(12.0))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .child("Loading saved logins…"),
+            );
+        } else if pv.logins.is_empty() {
+            list = list.child(
+                div()
+                    .py(px(10.0))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_tertiary))
+                    .child("No saved logins for this origin."),
+            );
+        } else {
+            for (idx, login) in pv.logins.iter().enumerate() {
+                let handle = login.id.clone();
+                let label = if login.label.is_empty() {
+                    login
+                        .identifier
+                        .clone()
+                        .unwrap_or_else(|| "Saved login".to_string())
+                } else {
+                    login.label.clone()
+                };
+                let primary = login
+                    .identifier
+                    .clone()
+                    .unwrap_or_else(|| label.clone());
+                let backend = login.backend.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("preview-vault-login-{idx}")))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(to_hsla(p.surface_keycap))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, win, cx| {
+                            this.trigger_preview_vault_fill(
+                                handle.clone(),
+                                label.clone(),
+                                win,
+                                cx,
+                            );
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(to_hsla(p.text_primary))
+                                        .child(primary),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(hermes_theme::ui_px(11.0))
+                                        .text_color(to_hsla(p.text_tertiary))
+                                        .child(login.label.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_brand_selected))
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_color(to_hsla(p.text_brand))
+                                .child(backend),
+                        ),
+                );
+            }
+        }
+
+        if !pv.locked_sources.is_empty() {
+            list = list.child(
+                div()
+                    .w_full()
+                    .h(px(1.0))
+                    .my(px(4.0))
+                    .bg(to_hsla(p.stroke_field)),
+            );
+            for (idx, src) in pv.locked_sources.iter().enumerate() {
+                let src_clone = src.clone();
+                let label = format!("Unlock {}…", src.display_name);
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("preview-vault-src-{idx}")))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, win, cx| {
+                            this.start_preview_vault_unlock(src_clone.clone(), win, cx);
+                        }))
+                        .child(
+                            div()
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_secondary))
+                                .child(label),
+                        ),
+                );
+            }
+        }
+
+        card.when_some(pv.error.clone(), |d, err| {
+            d.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.danger_tint))
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .text_color(to_hsla(p.text_danger))
+                    .child(err),
+            )
+        })
+        .child(list)
+    };
+
+    div()
+        .id("preview-vault-backdrop")
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.45))
+        .on_click(cx.listener(|this, _, win, cx| {
+            this.close_overlay(win, cx);
+        }))
+        .child(body)
 }
 
 #[cfg(test)]

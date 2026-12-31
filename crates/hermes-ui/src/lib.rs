@@ -12,6 +12,7 @@ pub mod ops_page;
 pub mod overlays;
 pub mod overview_pane;
 pub mod pages;
+pub mod preview_vault;
 pub mod primitives;
 pub mod right_sidebar;
 pub mod session_refs;

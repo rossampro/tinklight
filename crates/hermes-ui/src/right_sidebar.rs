@@ -2312,6 +2312,29 @@ fn render_preview_tab(
                             .child(lbl),
                     )
                 })
+                .when(
+                    cfg!(windows)
+                        && hermes_host::preview_page_origin(&view.current_preview_url()).is_some(),
+                    |d| {
+                        d.child(
+                            div()
+                                .id("preview-vault-fill")
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .px(px(6.0))
+                                .py(px(4.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_color(to_hsla(p.text_secondary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, win, cx| {
+                                    this.open_preview_vault_picker(win, cx);
+                                }))
+                                .child("Key"),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .id("preview-ext")

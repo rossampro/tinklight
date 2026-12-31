@@ -1018,6 +1018,130 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                     let _ = tx.send(GatewayUiUpdate::ConnectorsAndVault { connectors, vault });
                 });
             }
+            AppCommand::FetchPreviewVault {
+                profile,
+                origin,
+                request_seq,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let params = if profile.trim().is_empty() {
+                        json!({})
+                    } else {
+                        json!({ "profile": profile })
+                    };
+                    let (list_res, sources_res) = tokio::join!(
+                        cl.call_raw("vault.list", params.clone(), 30_000),
+                        cl.call_raw("vault.sources", params, 10_000)
+                    );
+                    let mut error = None;
+                    let logins = match list_res {
+                        Ok(v) => v
+                            .get("items")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default(),
+                        Err(e) => {
+                            error = Some(format!("Could not load vault logins: {e}"));
+                            Vec::new()
+                        }
+                    };
+                    let sources = match sources_res {
+                        Ok(v) => v
+                            .get("sources")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default(),
+                        Err(e) => {
+                            if error.is_none() {
+                                error = Some(format!("Could not load vault sources: {e}"));
+                            }
+                            Vec::new()
+                        }
+                    };
+                    let _ = tx.send(GatewayUiUpdate::PreviewVaultLoaded {
+                        origin,
+                        request_seq,
+                        logins,
+                        sources,
+                        error,
+                    });
+                });
+            }
+            AppCommand::VaultPreviewFill {
+                profile,
+                handle,
+                target,
+                label,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let mut params = json!({
+                        "handle": handle,
+                        "target": target,
+                    });
+                    if !profile.trim().is_empty() {
+                        params["profile"] = json!(profile);
+                    }
+                    let (success, filled_fields, error) =
+                        match cl.call_raw("vault.preview.fill", params, 35_000).await {
+                            Ok(v) => {
+                                let ok = v.get("success").and_then(Value::as_bool).unwrap_or(false);
+                                let fields = v.get("filled_fields").and_then(Value::as_u64);
+                                let err = v
+                                    .get("error")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
+                                (ok, fields, err)
+                            }
+                            Err(e) => (false, None, Some(e.to_string())),
+                        };
+                    let _ = tx.send(GatewayUiUpdate::PreviewVaultFillDone {
+                        target,
+                        label,
+                        success,
+                        filled_fields,
+                        error,
+                    });
+                });
+            }
+            AppCommand::UnlockVaultSource {
+                profile,
+                name,
+                password,
+                display_name,
+                origin,
+                request_seq,
+            } => {
+                let cl = client.clone();
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    let mut params = json!({
+                        "name": name,
+                        "password": password,
+                    });
+                    if !profile.trim().is_empty() {
+                        params["profile"] = json!(profile);
+                    }
+                    let (success, error) =
+                        match cl.call_raw("vault.unlock", params, 20_000).await {
+                            Ok(_) => (true, None),
+                            Err(e) => (false, Some(e.to_string())),
+                        };
+                    let _ = tx.send(GatewayUiUpdate::VaultSourceUnlocked {
+                        name,
+                        display_name,
+                        origin,
+                        request_seq,
+                        success,
+                        error,
+                    });
+                });
+            }
             AppCommand::ToggleMessagingPlatform {
                 profile,
                 platform_id,

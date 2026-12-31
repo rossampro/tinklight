@@ -20,6 +20,21 @@ pub fn is_allowed_preview_url(raw: &str) -> bool {
     matches!(parsed.scheme(), "http" | "https")
 }
 
+/// Normalize an `http:` or `https:` URL to its ASCII origin (`https://example.com` or `http://127.0.0.1:5173`).
+/// Returns `None` for non-HTTP(S) schemes, invalid URLs, or opaque origins.
+pub fn preview_page_origin(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let origin = parsed.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+fn strip_url_fragment(raw: &str) -> &str {
+    raw.split('#').next().unwrap_or(raw)
+}
+
 /// JavaScript snippet that extracts the active preview page's URL, title, and visible text.
 pub fn build_preview_read_script() -> &'static str {
     "({ url: String(location.href || ''), title: String(document.title || ''), text: String((document.body && document.body.innerText) || '') })"
@@ -40,6 +55,13 @@ pub fn parse_webview_eval_json(raw: &str) -> Value {
         Ok(v) => v,
         Err(_) => json!({ "success": false, "error": format!("Invalid script reply: {raw}") }),
     }
+}
+
+/// Parse the JSON result string from a vault `ExecuteScript` callback in a single pass.
+/// Preserves JS strings verbatim (no double-decoding) and never echoes raw output on error.
+#[allow(clippy::result_unit_err)]
+pub fn parse_webview_vault_eval_json(raw: &str) -> Result<Value, ()> {
+    serde_json::from_str::<Value>(raw).map_err(|_| ())
 }
 
 /// Slice a raw preview read payload (`{ url, title, text }`) into the gateway `preview.read` window shape.
@@ -356,10 +378,17 @@ impl raw_window_handle::HasWindowHandle for RawHwnd {
 }
 
 #[cfg(windows)]
+static NEXT_WEBVIEW_INSTANCE_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(windows)]
 pub struct EmbeddedWebView {
     webview: Option<wry::WebView>,
     owner_hwnd: isize,
     host_hwnd: isize,
+    instance_id: u64,
+    doc_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    doc_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[cfg(windows)]
@@ -382,6 +411,8 @@ impl EmbeddedWebView {
         height: f64,
         initial_url: Option<&str>,
     ) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::{Arc, Mutex};
         use wry::Rect;
         use wry::dpi::{LogicalPosition, LogicalSize};
 
@@ -401,11 +432,54 @@ impl EmbeddedWebView {
             return Err("Invalid WebView2 host window handle".to_string());
         };
 
+        let instance_id = NEXT_WEBVIEW_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
+        let doc_generation = Arc::new(AtomicU64::new(1));
+        let doc_ready = Arc::new(AtomicBool::new(true));
+        let last_nav_base_url = Arc::new(Mutex::new(
+            initial_url
+                .map(|u| strip_url_fragment(u).to_string())
+                .unwrap_or_default(),
+        ));
+
+        let nav_gen = Arc::clone(&doc_generation);
+        let nav_base = Arc::clone(&last_nav_base_url);
+        let load_gen = Arc::clone(&doc_generation);
+        let load_ready = Arc::clone(&doc_ready);
+        let load_base = Arc::clone(&last_nav_base_url);
+
         let mut builder = wry::WebViewBuilder::new()
             .with_autoplay(true)
             // Deny ALL guest-initiated popups / new windows (GHSA-9f4c-93c8-jc8g).
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-            .with_navigation_handler(|url| is_allowed_preview_url(&url))
+            .with_navigation_handler(move |url| {
+                let allowed = is_allowed_preview_url(&url);
+                if allowed {
+                    let base = strip_url_fragment(&url);
+                    let mut guard = nav_base.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.as_str() != base {
+                        guard.clear();
+                        guard.push_str(base);
+                        nav_gen.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+                allowed
+            })
+            .with_on_page_load_handler(move |event, url| {
+                let base = strip_url_fragment(&url);
+                let mut guard = load_base.lock().unwrap_or_else(|e| e.into_inner());
+                guard.clear();
+                guard.push_str(base);
+                drop(guard);
+                load_gen.fetch_add(1, Ordering::AcqRel);
+                match event {
+                    wry::PageLoadEvent::Started => {
+                        load_ready.store(false, Ordering::Release);
+                    }
+                    wry::PageLoadEvent::Finished => {
+                        load_ready.store(true, Ordering::Release);
+                    }
+                }
+            })
             .with_bounds(Rect {
                 position: LogicalPosition::new(0.0, 0.0).into(),
                 size: LogicalSize::new(w, h).into(),
@@ -425,6 +499,9 @@ impl EmbeddedWebView {
                 webview: Some(webview),
                 owner_hwnd,
                 host_hwnd,
+                instance_id,
+                doc_generation,
+                doc_ready,
             }),
             Err(e) => {
                 win32_host::destroy_popup(host_hwnd);
@@ -479,38 +556,82 @@ impl EmbeddedWebView {
     }
 
     pub fn load_url(&self, url: &str) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
         if !is_allowed_preview_url(url) {
             return Err(format!("Blocked URL scheme in preview: {url}"));
         }
         let Some(wv) = &self.webview else {
             return Err("WebView2 is closed".to_string());
         };
-        wv.load_url(url).map_err(|e| e.to_string())
+        let res = wv.load_url(url).map_err(|e| e.to_string());
+        if res.is_ok() {
+            self.doc_generation.fetch_add(1, Ordering::AcqRel);
+            self.doc_ready.store(false, Ordering::Release);
+        }
+        res
     }
 
     pub fn load_html(&self, html: &str) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
         let Some(wv) = &self.webview else {
             return Err("WebView2 is closed".to_string());
         };
-        wv.load_html(html).map_err(|e| e.to_string())
+        let res = wv.load_html(html).map_err(|e| e.to_string());
+        if res.is_ok() {
+            self.doc_generation.fetch_add(1, Ordering::AcqRel);
+            self.doc_ready.store(false, Ordering::Release);
+        }
+        res
     }
 
     pub fn reload(&self) {
+        use std::sync::atomic::Ordering;
         if let Some(wv) = &self.webview {
+            self.doc_generation.fetch_add(1, Ordering::AcqRel);
+            self.doc_ready.store(false, Ordering::Release);
             let _ = wv.reload();
         }
     }
 
     pub fn go_back(&self) {
+        use std::sync::atomic::Ordering;
         if let Some(wv) = &self.webview {
+            self.doc_generation.fetch_add(1, Ordering::AcqRel);
             let _ = wv.evaluate_script("window.history.back()");
         }
     }
 
     pub fn go_forward(&self) {
+        use std::sync::atomic::Ordering;
         if let Some(wv) = &self.webview {
+            self.doc_generation.fetch_add(1, Ordering::AcqRel);
             let _ = wv.evaluate_script("window.history.forward()");
         }
+    }
+
+    /// Returns `(instance_id, doc_generation, doc_ready)` for document-pinned vault bindings.
+    pub fn document_token(&self) -> (u64, u64, bool) {
+        use std::sync::atomic::Ordering;
+        (
+            self.instance_id,
+            self.doc_generation.load(Ordering::Acquire),
+            self.doc_ready.load(Ordering::Acquire),
+        )
+    }
+
+    /// Returns `(instance_id, doc_generation_arc, doc_ready_arc)` for async callback re-checks.
+    pub fn document_handles(
+        &self,
+    ) -> (
+        u64,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        (
+            self.instance_id,
+            std::sync::Arc::clone(&self.doc_generation),
+            std::sync::Arc::clone(&self.doc_ready),
+        )
     }
 
     pub fn evaluate_script_with_callback(
@@ -565,6 +686,22 @@ impl EmbeddedWebView {
     pub fn reload(&self) {}
     pub fn go_back(&self) {}
     pub fn go_forward(&self) {}
+    pub fn document_token(&self) -> (u64, u64, bool) {
+        (0, 0, false)
+    }
+    pub fn document_handles(
+        &self,
+    ) -> (
+        u64,
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        (
+            0,
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+    }
     pub fn evaluate_script_with_callback(
         &self,
         _js: &str,
@@ -642,5 +779,36 @@ mod tests {
         assert_eq!(scale_logical_rect_to_physical(100.0, 50.0, 400.0, 300.0, 96), (100, 50, 400, 300));
         assert_eq!(scale_logical_rect_to_physical(100.0, 50.0, 400.0, 300.0, 144), (150, 75, 600, 450));
         assert_eq!(scale_logical_rect_to_physical(10.0, 20.0, 2.0, 3.0, 192), (20, 40, 20, 20));
+    }
+
+    #[test]
+    fn preview_page_origin_normalizes_http_and_rejects_others() {
+        assert_eq!(
+            preview_page_origin("https://Example.com:443/login?next=/home"),
+            Some("https://example.com".to_string())
+        );
+        assert_eq!(
+            preview_page_origin("http://127.0.0.1:5173/app#tab"),
+            Some("http://127.0.0.1:5173".to_string())
+        );
+        assert_eq!(preview_page_origin("about:blank"), None);
+        assert_eq!(preview_page_origin("data:text/html,<h1>hi</h1>"), None);
+        assert_eq!(preview_page_origin("file:///C:/secret.txt"), None);
+        assert_eq!(preview_page_origin("javascript:alert(1)"), None);
+        assert_eq!(preview_page_origin("not a url"), None);
+    }
+
+    #[test]
+    fn parse_webview_vault_eval_json_preserves_strings_and_null_without_double_decode() {
+        assert_eq!(
+            parse_webview_vault_eval_json(r#""123""#),
+            Ok(Value::String("123".to_string()))
+        );
+        assert_eq!(parse_webview_vault_eval_json("null"), Ok(Value::Null));
+        assert_eq!(
+            parse_webview_vault_eval_json(r#"{"ok":true,"n":2}"#),
+            Ok(json!({ "ok": true, "n": 2 }))
+        );
+        assert_eq!(parse_webview_vault_eval_json("not-json-secret"), Err(()));
     }
 }
