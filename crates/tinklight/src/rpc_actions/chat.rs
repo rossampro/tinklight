@@ -1445,12 +1445,19 @@ pub(super) async fn try_dispatch(cmd: AppCommand, ctx: &RpcCtx<'_>) -> Option<Ap
                         }
                         Err(e) => {
                             log_line("WARN", &format!("session.mutate compress failed: {e}"));
+                            let msg = match e {
+                                GatewayWsError::Timeout(ms) => format!(
+                                    "Compact timed out after {}s waiting for the gateway — compaction may still be finishing in the background.",
+                                    ms / 1000
+                                ),
+                                other => format!("Compact failed: {other}"),
+                            };
                             let _ = tx.send(GatewayUiUpdate::CompressSettled {
                                 profile: profile.clone(),
                                 session_id: session_id.clone(),
                                 deferred: false,
                                 output: None,
-                                error: Some(format!("Compact failed: {e}")),
+                                error: Some(msg),
                                 revision: None,
                                 execution_generation: None,
                             });
@@ -2414,15 +2421,19 @@ pub(crate) fn normalize_reasoning_effort_wire(effort: &str) -> Value {
     }
 }
 
+fn session_mutate_timeout_ms(operation: &str) -> u64 {
+    if operation == "compress" {
+        600_000
+    } else {
+        30_000
+    }
+}
+
 async fn call_session_mutate(
     client: &GatewayWsClient,
     mut params: SessionMutateParams,
 ) -> Result<Value, GatewayWsError> {
-    let timeout_ms = if params.operation == "compress" {
-        120_000
-    } else {
-        30_000
-    };
+    let timeout_ms = session_mutate_timeout_ms(&params.operation);
     let first = client
         .call_typed_raw("session.mutate", &params, timeout_ms)
         .await;
@@ -2883,6 +2894,12 @@ mod tests {
         }));
         assert!(!def_pv);
         assert_eq!(msg_pv, "Line 1\nLine 2");
+    }
+
+    #[test]
+    fn session_mutate_timeout_gives_compress_ten_minutes() {
+        assert_eq!(session_mutate_timeout_ms("compress"), 600_000);
+        assert_eq!(session_mutate_timeout_ms("title"), 30_000);
     }
 
     #[test]
