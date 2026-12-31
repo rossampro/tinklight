@@ -197,12 +197,21 @@ fn main() {
             let win_size = if is_popout {
                 size(px(960.0), px(720.0))
             } else {
-                size(px(1400.0), px(880.0))
+                let (w, h) = match (prefs.window_width, prefs.window_height) {
+                    (Some(w), Some(h)) => hermes_ui::state::clamp_window_size(w, h),
+                    _ => (1400.0, 880.0),
+                };
+                size(px(w), px(h))
             };
             let bounds = Bounds::centered(None, win_size, cx);
+            let initial_window_bounds = if !is_popout && prefs.window_maximized {
+                WindowBounds::Maximized(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            };
             let options = WindowOptions {
                 app_id: Some("tinklight".to_string()),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(initial_window_bounds),
                 titlebar: Some(TitlebarOptions {
                     title: Some(if is_popout {
                         "Tinklight — Pop-out".into()

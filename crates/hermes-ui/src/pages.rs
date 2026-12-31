@@ -1592,6 +1592,97 @@ fn render_settings(
             }
             box_el
         })
+        .child({
+            let cur_ver = env!("CARGO_PKG_VERSION");
+            let notice = view
+                .state
+                .app_update_notice
+                .clone()
+                .or_else(|| {
+                    view.state
+                        .app_update_available
+                        .as_ref()
+                        .map(|u| format!("Update available: v{}", u.version))
+                });
+            let dl_url = view
+                .state
+                .app_update_available
+                .as_ref()
+                .map(|u| u.html_url.clone())
+                .unwrap_or_else(|| "https://github.com/rossampro/tinklight/releases".to_string());
+            let checking = view.state.app_update_checking;
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(to_hsla(p.surface_machine))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(hermes_theme::ui_px(TYPE_BODY))
+                                .child(format!("App updates (v{cur_ver})")),
+                        )
+                        .child(
+                            div()
+                                .text_size(hermes_theme::ui_px(11.0))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .child(
+                                    notice.unwrap_or_else(|| {
+                                        "Check GitHub Releases for newer versions of Tinklight."
+                                            .to_string()
+                                    }),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("set-upd-check")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_primary))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.app_update_checking = true;
+                                    this.state.app_update_notice =
+                                        Some("Checking for updates…".to_string());
+                                    let _ = this.cmd_tx.send(AppCommand::CheckAppUpdate);
+                                    cx.notify();
+                                }))
+                                .child(if checking { "Checking…" } else { "Check now" }),
+                        )
+                        .child(
+                            div()
+                                .id("set-upd-releases")
+                                .cursor_pointer()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(5.0))
+                                .bg(to_hsla(p.surface_brand))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_on_brand))
+                                .on_click(move |_, _, _| {
+                                    let _ = hermes_host::open_external_url(&dl_url);
+                                })
+                                .child("Releases"),
+                        ),
+                )
+        })
         .child(
             div()
                 .flex()

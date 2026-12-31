@@ -328,6 +328,18 @@ pub struct UiPreferences {
     pub device_bridge_mode: hermes_host::DeviceBridgeDefaultMode,
     #[serde(default)]
     pub device_agent_modes: HashMap<String, String>,
+    #[serde(default)]
+    pub window_width: Option<f32>,
+    #[serde(default)]
+    pub window_height: Option<f32>,
+    #[serde(default)]
+    pub window_maximized: bool,
+}
+
+pub fn clamp_window_size(w: f32, h: f32) -> (f32, f32) {
+    let cw = if w.is_finite() { w.clamp(640.0, 3840.0) } else { 1400.0 };
+    let ch = if h.is_finite() { h.clamp(480.0, 2160.0) } else { 880.0 };
+    (cw, ch)
 }
 
 fn default_wallpaper_visibility() -> f32 {
@@ -375,6 +387,9 @@ impl Default for UiPreferences {
             device_id: String::new(),
             device_bridge_mode: hermes_host::DeviceBridgeDefaultMode::default(),
             device_agent_modes: HashMap::new(),
+            window_width: None,
+            window_height: None,
+            window_maximized: false,
         }
     }
 }
@@ -2200,6 +2215,7 @@ pub enum ActiveOverlay {
     FindBar,
     ImageLightbox,
     VideoPlayer,
+    Shortcuts,
 }
 
 #[derive(Clone)]
@@ -2488,6 +2504,11 @@ pub struct AppState {
     pub selected_terminal_tab: Option<String>,
     pub display_install_logs: HashMap<String, Vec<String>>,
     pub vibe_hearts_until: Option<std::time::Instant>,
+    pub device_bridge_remote: bool,
+    pub device_bridge_supported: bool,
+    pub app_update_available: Option<crate::bridge::AppUpdateInfo>,
+    pub app_update_notice: Option<String>,
+    pub app_update_checking: bool,
     pub screen_status_by_profile: HashMap<String, Value>,
     pub screen_unavailable: HashSet<String>,
     pub screen_error: Option<String>,
@@ -2814,6 +2835,11 @@ impl AppState {
             selected_terminal_tab: None,
             display_install_logs: HashMap::new(),
             vibe_hearts_until: None,
+            device_bridge_remote: false,
+            device_bridge_supported: false,
+            app_update_available: None,
+            app_update_notice: None,
+            app_update_checking: false,
             screen_status_by_profile: HashMap::new(),
             screen_unavailable: HashSet::new(),
             screen_error: None,

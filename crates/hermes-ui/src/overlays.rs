@@ -166,6 +166,9 @@ pub fn render_overlay(
         ActiveOverlay::VideoPlayer => {
             Some(render_video_player_modal(view, window, cx).into_any_element())
         }
+        ActiveOverlay::Shortcuts => {
+            Some(render_shortcuts_modal(view, cx).into_any_element())
+        }
     }
 }
 
@@ -193,11 +196,13 @@ pub enum PaletteCmd {
     ToggleSmoothAnimations,
     PopOutWindow,
     FindInPage,
+    Shortcuts,
 }
 
 pub fn palette_items() -> Vec<(String, PaletteCmd)> {
     let mut items = vec![
         ("New chat (Ctrl+N)".to_string(), PaletteCmd::NewChat),
+        ("Keyboard shortcuts (Ctrl+/)".to_string(), PaletteCmd::Shortcuts),
         ("Switch chat (Ctrl+P)".to_string(), PaletteCmd::SessionPicker),
         ("Switch model".to_string(), PaletteCmd::ModelPicker),
         (
@@ -1282,6 +1287,152 @@ fn render_video_player_modal(
                             String::new()
                         }),
                 ),
+        )
+}
+
+fn render_shortcuts_modal(
+    view: &HermesAppView,
+    cx: &mut Context<HermesAppView>,
+) -> gpui::Stateful<gpui::Div> {
+    let p = &view.state.palette;
+    let sections: &[(&str, &[(&str, &str)])] = &[
+        (
+            "Chat & Tabs",
+            &[
+                ("New chat", "Ctrl+N"),
+                ("Close active tab", "Ctrl+W"),
+                ("Cycle tabs", "Ctrl+Tab / Ctrl+Shift+Tab"),
+                ("Find in transcript", "Ctrl+F"),
+            ],
+        ),
+        (
+            "Overlays & Navigation",
+            &[
+                ("Command palette", "Ctrl+K"),
+                ("Switch chat", "Ctrl+P"),
+                ("Keyboard shortcuts", "Ctrl+/ or Ctrl+?"),
+                ("Close overlay", "Esc"),
+            ],
+        ),
+        (
+            "Layout & Typography",
+            &[
+                ("Toggle left sidebar", "Ctrl+B"),
+                ("Toggle right sidebar", "Ctrl+\\"),
+                ("Toggle split pane", "Ctrl+Shift+\\"),
+                ("Chat text size", "Ctrl++ / Ctrl+- / Ctrl+0"),
+            ],
+        ),
+        (
+            "Composer",
+            &[
+                ("Send message", "Enter"),
+                ("New line", "Shift+Enter"),
+                ("Paste image", "Ctrl+V"),
+                ("Attach files", "Drag & drop onto window"),
+            ],
+        ),
+    ];
+    let mut grid = div().flex().flex_col().gap(px(12.0));
+    for (title, rows) in sections {
+        let mut sec = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(to_hsla(p.text_brand))
+                    .child(*title),
+            );
+        for (label, keys) in *rows {
+            sec = sec.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(5.0))
+                    .bg(to_hsla(p.surface_keycap))
+                    .child(
+                        div()
+                            .text_size(hermes_theme::ui_px(TYPE_BODY))
+                            .text_color(to_hsla(p.text_primary))
+                            .child(*label),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(hermes_theme::ui_px(11.0))
+                            .text_color(to_hsla(p.text_secondary))
+                            .child(*keys),
+                    ),
+            );
+        }
+        grid = grid.child(sec);
+    }
+
+    div()
+        .id("shortcuts-backdrop")
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
+        .on_click(cx.listener(|this, _, _win, cx| {
+            this.state.overlay = ActiveOverlay::None;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .id("shortcuts-card")
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .w(px(480.0))
+                .max_w(px(560.0))
+                .p(px(18.0))
+                .rounded(px(12.0))
+                .bg(to_hsla(p.elevated))
+                .border_1()
+                .border_color(to_hsla(p.stroke_divider))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_family(FONT_DISPLAY)
+                                .text_size(hermes_theme::ui_px(TYPE_DISPLAY_SM))
+                                .text_color(to_hsla(p.text_primary))
+                                .child("KEYBOARD SHORTCUTS"),
+                        )
+                        .child(
+                            div()
+                                .id("shortcuts-close")
+                                .cursor_pointer()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .text_size(hermes_theme::ui_px(TYPE_META))
+                                .text_color(to_hsla(p.text_secondary))
+                                .on_click(cx.listener(|this, _, _win, cx| {
+                                    this.state.overlay = ActiveOverlay::None;
+                                    cx.notify();
+                                }))
+                                .child("Esc"),
+                        ),
+                )
+                .child(grid),
         )
 }
 

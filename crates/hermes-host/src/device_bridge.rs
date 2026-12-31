@@ -178,6 +178,43 @@ fn detect_os_and_version() -> (&'static str, String) {
     }
 }
 
+pub fn find_cua_driver() -> Option<String> {
+    let names = if cfg!(windows) {
+        ["cua-driver.exe", "cua-driver"]
+    } else {
+        ["cua-driver", "cua-driver.exe"]
+    };
+    let tools_dir = crate::paths::hermes_root().join("tools");
+    if let Ok(entries) = std::fs::read_dir(&tools_dir) {
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_dir()
+                    && p.file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n.starts_with("cua-driver-"))
+            })
+            .collect();
+        dirs.sort();
+        dirs.reverse();
+        for dir in dirs {
+            for name in names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    for name in names {
+        if let Ok(found) = which::which(name) {
+            return Some(found.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
 pub fn detect_device_facts(device_id: &str, app_version: &str) -> DeviceFacts {
     let is_windows = cfg!(windows);
     let (os, os_version) = detect_os_and_version();
@@ -209,7 +246,7 @@ pub fn detect_device_facts(device_id: &str, app_version: &str) -> DeviceFacts {
         shell_available,
         cwd,
         temp_dir,
-        computer_use: false,
+        computer_use: find_cua_driver().is_some(),
         app_version: app_version.to_string(),
     }
 }
@@ -627,6 +664,11 @@ impl DeviceAuthority {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         let mut child = cmd
             .spawn()
@@ -734,6 +776,13 @@ fn kill_process_tree(child: &mut std::process::Child) {
     }
     #[cfg(not(windows))]
     {
+        let pgid = format!("-{}", child.id());
+        let _ = Command::new("kill")
+            .args(["-9", &pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
         let _ = child.kill();
         let _ = child.wait();
     }

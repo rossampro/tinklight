@@ -256,6 +256,7 @@ pub struct HermesAppView {
     spinner_running: bool,
     compress_ticker_running: bool,
     bg_process_poller_running: bool,
+    last_tray_attention: (usize, usize),
     pending_preview_load: Option<String>,
     pending_preview_html: Option<String>,
     pending_preview_requests: Vec<hermes_gateway::InboundServerRequest>,
@@ -1087,6 +1088,7 @@ impl HermesAppView {
             spinner_running: false,
             compress_ticker_running: false,
             bg_process_poller_running: false,
+            last_tray_attention: (0, 0),
             pending_preview_load: None,
             pending_preview_html: None,
             pending_preview_requests: Vec::new(),
@@ -1114,6 +1116,38 @@ impl HermesAppView {
 
     pub fn attach_window_observers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.observe_window_bounds(window, |this, win, cx| {
+            let is_max = win.is_maximized();
+            let mut dirty = false;
+            if !is_max {
+                let b = win.bounds();
+                let w = f32::from(b.size.width);
+                let h = f32::from(b.size.height);
+                if w >= 640.0 && h >= 480.0 {
+                    let (cw, ch) = crate::state::clamp_window_size(w, h);
+                    let w_diff = this
+                        .state
+                        .prefs
+                        .window_width
+                        .is_none_or(|prev| (prev - cw).abs() >= 8.0);
+                    let h_diff = this
+                        .state
+                        .prefs
+                        .window_height
+                        .is_none_or(|prev| (prev - ch).abs() >= 8.0);
+                    if w_diff || h_diff || this.state.prefs.window_maximized {
+                        this.state.prefs.window_width = Some(cw);
+                        this.state.prefs.window_height = Some(ch);
+                        this.state.prefs.window_maximized = false;
+                        dirty = true;
+                    }
+                }
+            } else if !this.state.prefs.window_maximized {
+                this.state.prefs.window_maximized = true;
+                dirty = true;
+            }
+            if dirty {
+                this.state.prefs.save();
+            }
             this.sync_preview_webview(win, cx);
         })
         .detach();
@@ -1121,6 +1155,37 @@ impl HermesAppView {
             this.sync_preview_webview(win, cx);
         })
         .detach();
+    }
+
+    pub fn sync_tray_attention(&mut self) {
+        let pending_approvals: usize = self
+            .state
+            .transcripts
+            .values()
+            .map(|t| {
+                t.pending_requests
+                    .iter()
+                    .filter(|r| matches!(r.kind, hermes_protocol::ServerRequestKind::Approval(_)))
+                    .count()
+            })
+            .sum();
+        let unread_count: usize = self
+            .state
+            .sessions_by_profile
+            .values()
+            .flat_map(|rows| rows.iter())
+            .filter(|r| r.unread == Some(true))
+            .count();
+        let cur = (pending_approvals, unread_count);
+        if cur != self.last_tray_attention {
+            let flash = pending_approvals > self.last_tray_attention.0;
+            self.last_tray_attention = cur;
+            let _ = self.cmd_tx.send(AppCommand::SetTrayAttention {
+                pending_approvals,
+                unread_count,
+                flash,
+            });
+        }
     }
 
     pub fn resolve_session_display_name(&self, session_id: Option<&str>) -> String {
@@ -2595,6 +2660,7 @@ impl HermesAppView {
                         });
                     }
                     self.state.push_server_request(interactive);
+                    self.sync_tray_attention();
                 }
             }
             GatewayUiUpdate::FocusQuickEntry => {
@@ -2603,6 +2669,19 @@ impl HermesAppView {
             }
             GatewayUiUpdate::DeviceBridgeFacts(facts) => {
                 self.state.device_facts = Some(facts);
+            }
+            GatewayUiUpdate::DeviceBridgeStatus { remote, supported } => {
+                self.state.device_bridge_remote = remote;
+                self.state.device_bridge_supported = supported;
+            }
+            GatewayUiUpdate::AppUpdateStatus { update, notice } => {
+                self.state.app_update_checking = false;
+                if update.is_some() {
+                    self.state.app_update_available = update;
+                }
+                if notice.is_some() {
+                    self.state.app_update_notice = notice;
+                }
             }
             GatewayUiUpdate::Projects {
                 profile,
@@ -4952,7 +5031,10 @@ impl HermesAppView {
                 Some(self.session_picker_input.read(cx).focus_handle.clone())
             }
             ActiveOverlay::FindBar => Some(self.find_input.read(cx).focus_handle.clone()),
-            ActiveOverlay::ImageLightbox | ActiveOverlay::VideoPlayer | ActiveOverlay::None => None,
+            ActiveOverlay::ImageLightbox
+            | ActiveOverlay::VideoPlayer
+            | ActiveOverlay::Shortcuts
+            | ActiveOverlay::None => None,
         };
         if let Some(h) = fh {
             window.focus(&h, cx);
@@ -6769,6 +6851,7 @@ impl HermesAppView {
 
     pub fn remove_pending_request(&mut self, req_id: &str) {
         self.state.settle_canonical_prompt(None, req_id);
+        self.sync_tray_attention();
     }
 
     fn apply_model_selection(&mut self, provider: &str, model: &str, cx: &mut Context<Self>) {
@@ -6961,6 +7044,7 @@ impl HermesAppView {
             PaletteCmd::ModelPicker => self.state.overlay = ActiveOverlay::ModelPicker,
             PaletteCmd::SessionPicker => self.state.overlay = ActiveOverlay::SessionPicker,
             PaletteCmd::FindInPage => self.state.overlay = ActiveOverlay::FindBar,
+            PaletteCmd::Shortcuts => self.state.overlay = ActiveOverlay::Shortcuts,
         }
         if !matches!(
             cmd,
@@ -7331,6 +7415,7 @@ impl HermesAppView {
                     self.create_session(&prof, cx);
                 }
                 "f" => self.open_overlay(ActiveOverlay::FindBar, window, cx),
+                "/" | "?" => self.open_overlay(ActiveOverlay::Shortcuts, window, cx),
                 "\\" => {
                     if ks.modifiers.shift {
                         self.toggle_split_pane(cx);
@@ -7774,6 +7859,10 @@ impl Render for HermesAppView {
                         == hermes_theme::WallpaperScope::FullWindow,
                 |d| d.relative().children(render_wallpaper_backdrop(self)),
             )
+            .drag_over::<gpui::ExternalPaths>({
+                let drop_border = to_hsla(self.state.palette.stroke_brand);
+                move |style, _, _, _| style.border_2().border_color(drop_border)
+            })
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _win, cx| {
                 let mut added = false;
                 for p in paths.paths() {
@@ -7818,29 +7907,6 @@ impl Render for HermesAppView {
                     }
                 }),
             )
-            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _win, cx| {
-                let mut added = false;
-                for p in paths.paths() {
-                    if p.is_file() {
-                        let s = p.display().to_string();
-                        if !this
-                            .state
-                            .attached_files
-                            .iter()
-                            .any(|a| matches!(a, crate::bridge::PendingAttachment::FilePath(existing) if existing == &s))
-                        {
-                            this.state
-                                .attached_files
-                                .push(crate::bridge::PendingAttachment::FilePath(s));
-                            added = true;
-                        }
-                    }
-                }
-                if added {
-                    this.state.active_page = ActivePage::Chat;
-                    cx.notify();
-                }
-            }))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, win, cx| {
                 let left = ev.pressed_button == Some(gpui::MouseButton::Left);
                 if this.chat_selection.borrow().dragging {

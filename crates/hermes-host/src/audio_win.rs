@@ -1037,26 +1037,175 @@ mod win_impl {
         }
     }
 
-    pub struct LiveDuplexAudio;
+    pub struct LiveDuplexAudio {
+        stop_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        mic_level_bits: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        speaker_level_bits: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        play_queue: std::sync::Arc<Mutex<std::collections::VecDeque<Vec<i16>>>>,
+        cap_worker: Option<thread::JoinHandle<()>>,
+        play_worker: Option<thread::JoinHandle<()>>,
+    }
 
     impl LiveDuplexAudio {
         pub fn start() -> Result<(Self, std::sync::mpsc::Receiver<Vec<i16>>), String> {
-            Err("Pure-Rust live duplex audio is currently implemented on Windows".to_string())
+            use std::io::Write;
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+            use std::sync::mpsc;
+
+            const LIVE_RATE: &str = "48000";
+            const LIVE_FRAME_BYTES: usize = 960 * 2; // 20 ms mono s16le
+
+            let mut cap_child = Command::new("parec")
+                .args([
+                    "--format=s16le",
+                    "--channels=1",
+                    &format!("--rate={LIVE_RATE}"),
+                    "--latency-msec=20",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| {
+                    format!("Could not start parec ({e}). Install pipewire-pulse or pulseaudio-utils.")
+                })?;
+            let mut play_child = Command::new("pacat")
+                .args([
+                    "--playback",
+                    "--format=s16le",
+                    "--channels=1",
+                    &format!("--rate={LIVE_RATE}"),
+                    "--latency-msec=20",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| {
+                    let _ = cap_child.kill();
+                    let _ = cap_child.wait();
+                    format!("Could not start pacat ({e}). Install pipewire-pulse or pulseaudio-utils.")
+                })?;
+
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let mic_level_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+            let speaker_level_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+            let play_queue = Arc::new(Mutex::new(std::collections::VecDeque::<Vec<i16>>::new()));
+            let (mic_tx, mic_rx) = mpsc::sync_channel::<Vec<i16>>(64);
+
+            let stop_cap = stop_flag.clone();
+            let mic_lvl_bg = mic_level_bits.clone();
+            let cap_worker = thread::Builder::new()
+                .name("hermes-live-cap-posix".to_string())
+                .spawn(move || {
+                    if let Some(mut stdout) = cap_child.stdout.take() {
+                        let mut buf = vec![0u8; LIVE_FRAME_BYTES];
+                        while !stop_cap.load(Ordering::Acquire) {
+                            match stdout.read_exact(&mut buf) {
+                                Ok(()) => {
+                                    let mut samples = Vec::with_capacity(buf.len() / 2);
+                                    for pair in buf.as_chunks::<2>().0 {
+                                        samples.push(i16::from_le_bytes(*pair));
+                                    }
+                                    let rms = super::compute_pcm16_rms(&samples);
+                                    mic_lvl_bg.store(rms.to_bits(), Ordering::Relaxed);
+                                    let _ = mic_tx.try_send(samples);
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    let _ = cap_child.kill();
+                    let _ = cap_child.wait();
+                })
+                .map_err(|e| format!("Could not spawn capture thread: {e}"))?;
+
+            let stop_play = stop_flag.clone();
+            let spk_lvl_bg = speaker_level_bits.clone();
+            let q_bg = play_queue.clone();
+            let play_worker = thread::Builder::new()
+                .name("hermes-live-play-posix".to_string())
+                .spawn(move || {
+                    if let Some(mut stdin) = play_child.stdin.take() {
+                        while !stop_play.load(Ordering::Acquire) {
+                            let next = q_bg.lock().ok().and_then(|mut q| q.pop_front());
+                            if let Some(samples) = next {
+                                let rms = super::compute_pcm16_rms(&samples);
+                                spk_lvl_bg.store(rms.to_bits(), Ordering::Relaxed);
+                                let mut bytes = Vec::with_capacity(samples.len() * 2);
+                                for s in samples {
+                                    bytes.extend_from_slice(&s.to_le_bytes());
+                                }
+                                if stdin.write_all(&bytes).is_err() {
+                                    break;
+                                }
+                            } else {
+                                spk_lvl_bg.store(0.0f32.to_bits(), Ordering::Relaxed);
+                                thread::sleep(std::time::Duration::from_millis(5));
+                            }
+                        }
+                    }
+                    let _ = play_child.kill();
+                    let _ = play_child.wait();
+                })
+                .map_err(|e| format!("Could not spawn playback thread: {e}"))?;
+
+            Ok((
+                Self {
+                    stop_flag,
+                    mic_level_bits,
+                    speaker_level_bits,
+                    play_queue,
+                    cap_worker: Some(cap_worker),
+                    play_worker: Some(play_worker),
+                },
+                mic_rx,
+            ))
         }
 
-        pub fn play_samples(&self, _samples: Vec<i16>) {}
+        pub fn play_samples(&self, samples: Vec<i16>) {
+            if let Ok(mut q) = self.play_queue.lock() {
+                if q.len() > 250 {
+                    q.pop_front();
+                }
+                q.push_back(samples);
+            }
+        }
 
-        pub fn flush_playback(&self) {}
+        pub fn flush_playback(&self) {
+            if let Ok(mut q) = self.play_queue.lock() {
+                q.clear();
+            }
+        }
 
         pub fn mic_level(&self) -> f32 {
-            0.0
+            f32::from_bits(self.mic_level_bits.load(std::sync::atomic::Ordering::Relaxed))
         }
 
         pub fn speaker_level(&self) -> f32 {
-            0.0
+            f32::from_bits(
+                self.speaker_level_bits
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )
         }
 
-        pub fn stop(&mut self) {}
+        pub fn stop(&mut self) {
+            self.stop_flag
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.flush_playback();
+            if let Some(h) = self.cap_worker.take() {
+                let _ = h.join();
+            }
+            if let Some(h) = self.play_worker.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    impl Drop for LiveDuplexAudio {
+        fn drop(&mut self) {
+            self.stop();
+        }
     }
 }
 

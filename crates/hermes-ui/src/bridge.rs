@@ -8,6 +8,14 @@ use hermes_protocol::{
 };
 use serde_json::Value;
 
+/// Available Tinklight update discovered from GitHub Releases.
+#[derive(Debug, Clone)]
+pub struct AppUpdateInfo {
+    pub version: String,
+    pub tag: String,
+    pub html_url: String,
+}
+
 /// Pending composer attachment: either a local path or raw pasted clipboard image bytes.
 #[derive(Debug, Clone)]
 pub enum PendingAttachment {
@@ -992,6 +1000,12 @@ pub enum AppCommand {
         session_id: String,
         process_id: String,
     },
+    CheckAppUpdate,
+    SetTrayAttention {
+        pending_approvals: usize,
+        unread_count: usize,
+        flash: bool,
+    },
     UpdateDeviceBridgeConfig {
         mode: hermes_host::DeviceBridgeDefaultMode,
         agent_modes: std::collections::HashMap<String, String>,
@@ -1416,6 +1430,14 @@ pub enum GatewayUiUpdate {
         done: bool,
     },
     DeviceBridgeFacts(hermes_host::DeviceFacts),
+    DeviceBridgeStatus {
+        remote: bool,
+        supported: bool,
+    },
+    AppUpdateStatus {
+        update: Option<AppUpdateInfo>,
+        notice: Option<String>,
+    },
     ProviderUsageNotice(String),
     FocusQuickEntry,
     FocusSession {

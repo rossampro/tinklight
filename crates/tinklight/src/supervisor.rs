@@ -338,6 +338,7 @@ pub(crate) async fn run_gateway_supervisor(
                         &conn_id_for_dev,
                         &db.authority,
                         &db.caps,
+                        &tx,
                     )
                     .await;
                     hydrate_initial(&cl, &prof, is_local, &tx).await;
@@ -448,6 +449,18 @@ pub(crate) async fn run_gateway_supervisor(
             );
         }
     }
+
+    // One silent update check 5s after startup.
+    let ui_upd = ui_tx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if let Ok(Some(info)) = check_tinklight_github_update(env!("CARGO_PKG_VERSION")).await {
+            let _ = ui_upd.send(GatewayUiUpdate::AppUpdateStatus {
+                update: Some(info),
+                notice: None,
+            });
+        }
+    });
 
     // Background roster & live session status poll so bots and active spinners stay fresh.
     let cl_poll = client.clone();
@@ -577,6 +590,44 @@ pub(crate) async fn run_gateway_supervisor(
                 connect_task = Some(tokio::spawn(async move {
                     try_connect(prof, ws_ovr, tok, remote_conn, pre_ep, cl, tk, http_rc, ep_slot, ic, tx, db).await;
                 }));
+            }
+            AppCommand::CheckAppUpdate => {
+                let tx = ui_tx.clone();
+                tokio::spawn(async move {
+                    match check_tinklight_github_update(env!("CARGO_PKG_VERSION")).await {
+                        Ok(Some(info)) => {
+                            let msg = format!("Update available: v{}", info.version);
+                            let _ = tx.send(GatewayUiUpdate::AppUpdateStatus {
+                                update: Some(info),
+                                notice: Some(msg),
+                            });
+                        }
+                        Ok(None) => {
+                            let _ = tx.send(GatewayUiUpdate::AppUpdateStatus {
+                                update: None,
+                                notice: Some(format!(
+                                    "Tinklight is up to date (v{}).",
+                                    env!("CARGO_PKG_VERSION")
+                                )),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(GatewayUiUpdate::AppUpdateStatus {
+                                update: None,
+                                notice: Some(format!("Update check failed: {e}")),
+                            });
+                        }
+                    }
+                });
+            }
+            AppCommand::SetTrayAttention {
+                pending_approvals,
+                unread_count,
+                flash,
+            } => {
+                if let Some(tray) = tray_slot.get() {
+                    tray.set_attention_tip(pending_approvals, unread_count, flash);
+                }
             }
             AppCommand::UpdateDeviceBridgeConfig { mode, agent_modes } => {
                 device_authority.update_policy(mode, agent_modes);
@@ -1095,9 +1146,14 @@ async fn declare_device_if_remote(
     connection_id: &str,
     authority: &DeviceAuthority,
     caps_slot: &tokio::sync::Mutex<(bool, bool, bool)>,
+    ui_tx: &mpsc::UnboundedSender<GatewayUiUpdate>,
 ) {
     if is_local {
         *caps_slot.lock().await = (false, false, false);
+        let _ = ui_tx.send(GatewayUiUpdate::DeviceBridgeStatus {
+            remote: false,
+            supported: false,
+        });
         return;
     }
     let probe = client
@@ -1117,6 +1173,10 @@ async fn declare_device_if_remote(
         .await;
     let Ok(res) = probe else {
         *caps_slot.lock().await = (false, false, false);
+        let _ = ui_tx.send(GatewayUiUpdate::DeviceBridgeStatus {
+            remote: true,
+            supported: false,
+        });
         return;
     };
     let has_bridge = res
@@ -1132,6 +1192,10 @@ async fn declare_device_if_remote(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     *caps_slot.lock().await = (has_bridge, has_profiles, has_conns);
+    let _ = ui_tx.send(GatewayUiUpdate::DeviceBridgeStatus {
+        remote: true,
+        supported: has_bridge,
+    });
     if !has_bridge {
         return;
     }
@@ -1149,5 +1213,96 @@ async fn declare_device_if_remote(
         .await
     {
         log_line("WARN", &format!("device capability declaration failed: {e}"));
+    }
+}
+
+fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = s.trim();
+    let stripped = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    if stripped.contains('-') || stripped.eq_ignore_ascii_case("latest") {
+        return None;
+    }
+    let mut parts = stripped.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub(crate) fn is_newer_semver(current: &str, candidate_tag: &str) -> bool {
+    match (parse_semver(current), parse_semver(candidate_tag)) {
+        (Some(cur), Some(cand)) => cand > cur,
+        _ => false,
+    }
+}
+
+async fn check_tinklight_github_update(
+    current_version: &str,
+) -> Result<Option<hermes_ui::bridge::AppUpdateInfo>, String> {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent(format!("Tinklight/{current_version}"))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = http
+        .get("https://api.github.com/repos/rossampro/tinklight/releases?per_page=5")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub HTTP {}", resp.status()));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let Some(arr) = val.as_array() else {
+        return Ok(None);
+    };
+    let mut best: Option<((u64, u64, u64), hermes_ui::bridge::AppUpdateInfo)> = None;
+    for rel in arr {
+        if rel.get("draft").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(tag) = rel.get("tag_name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(ver) = parse_semver(tag) else {
+            continue;
+        };
+        if !is_newer_semver(current_version, tag) {
+            continue;
+        }
+        let Some(url) = rel.get("html_url").and_then(Value::as_str) else {
+            continue;
+        };
+        if hermes_host::validate_external_url(url).is_err() {
+            continue;
+        }
+        let clean_ver = format!("{}.{}.{}", ver.0, ver.1, ver.2);
+        let candidate = hermes_ui::bridge::AppUpdateInfo {
+            version: clean_ver,
+            tag: tag.to_string(),
+            html_url: url.to_string(),
+        };
+        if best.as_ref().is_none_or(|(bver, _)| ver > *bver) {
+            best = Some((ver, candidate));
+        }
+    }
+    Ok(best.map(|(_, info)| info))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer_semver;
+
+    #[test]
+    fn semver_comparison_ignores_latest_and_handles_v_prefix() {
+        assert!(is_newer_semver("0.1.0", "v0.1.1"));
+        assert!(is_newer_semver("0.1.0", "0.2.0"));
+        assert!(!is_newer_semver("0.1.0", "v0.1.0"));
+        assert!(!is_newer_semver("0.2.0", "v0.1.9"));
+        assert!(!is_newer_semver("0.1.0", "latest"));
+        assert!(!is_newer_semver("0.1.0", "v0.2.0-rc1"));
     }
 }

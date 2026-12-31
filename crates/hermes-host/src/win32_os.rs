@@ -480,6 +480,7 @@ mod imp {
     }
 
     pub struct Win32TrayHost {
+        main_hwnd: HWND,
         tray_hwnd: HWND,
         balloon_icon: HICON,
         last_notification_target: NotificationTargetSlot,
@@ -611,10 +612,65 @@ mod imp {
             let tray_hwnd = ready_rx.recv().unwrap_or(0);
             let balloon_icon = ico_bytes.map(|b| create_hicon(b, 48)).unwrap_or(0);
             Self {
+                main_hwnd,
                 tray_hwnd,
                 balloon_icon,
                 last_notification_target,
                 thread: handle,
+            }
+        }
+
+        pub fn set_attention_tip(
+            &self,
+            pending_approvals: usize,
+            unread_count: usize,
+            flash_window: bool,
+        ) {
+            if self.tray_hwnd != 0 {
+                let tip = if pending_approvals > 0 {
+                    format!("Tinklight — {pending_approvals} waiting")
+                } else if unread_count > 0 {
+                    format!("Tinklight — {unread_count} unread")
+                } else {
+                    "Tinklight".to_string()
+                };
+                // SAFETY: NOTIFYICONDATAW is valid when zeroed with cb_size set.
+                let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+                nid.cb_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                nid.h_wnd = self.tray_hwnd;
+                nid.u_id = TRAY_ICON_ID;
+                nid.u_flags = NIF_TIP;
+                copy_wide_trunc(&mut nid.sz_tip, &tip);
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                }
+            }
+            if flash_window && self.main_hwnd != 0 && !is_window_foreground(self.main_hwnd) {
+                #[repr(C)]
+                struct FlashWInfo {
+                    cb_size: u32,
+                    hwnd: isize,
+                    dw_flags: u32,
+                    u_count: u32,
+                    dw_timeout: u32,
+                }
+                #[link(name = "user32")]
+                unsafe extern "system" {
+                    fn FlashWindowEx(pfwi: *const FlashWInfo) -> i32;
+                }
+                const FLASHW_TRAY: u32 = 0x0000_0002;
+                const FLASHW_TIMERNOFG: u32 = 0x0000_000C;
+                let info = FlashWInfo {
+                    cb_size: std::mem::size_of::<FlashWInfo>() as u32,
+                    hwnd: self.main_hwnd,
+                    dw_flags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+                    u_count: 3,
+                    dw_timeout: 0,
+                };
+                // SAFETY: valid FlashWInfo pointer with initialized cb_size.
+                unsafe {
+                    let _ = FlashWindowEx(&info);
+                }
             }
         }
 
@@ -691,8 +747,13 @@ mod imp {
     pub fn register_windows_app_identity(
         _aumid: &str,
         _display_name: &str,
-        _icon_png: Option<&[u8]>,
+        icon_png: Option<&[u8]>,
     ) {
+        if let Some(png) = icon_png {
+            let dir = crate::paths::desktop_state_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("app-icon.png"), png);
+        }
     }
 
     pub struct Win32TrayHost;
@@ -707,15 +768,39 @@ mod imp {
             Self
         }
 
-        pub fn notify(&self, _title: &str, _body: &str) {}
+        pub fn set_attention_tip(
+            &self,
+            _pending_approvals: usize,
+            _unread_count: usize,
+            _flash_window: bool,
+        ) {
+        }
+
+        pub fn notify(&self, title: &str, body: &str) {
+            self.notify_for_session(title, body, None, None);
+        }
 
         pub fn notify_for_session(
             &self,
-            _title: &str,
-            _body: &str,
+            title: &str,
+            body: &str,
             _profile: Option<&str>,
             _session_id: Option<&str>,
         ) {
+            let title = title.to_string();
+            let body = body.to_string();
+            let icon_path = crate::paths::desktop_state_dir().join("app-icon.png");
+            std::thread::spawn(move || {
+                let mut cmd = std::process::Command::new("notify-send");
+                cmd.arg("--app-name=Tinklight");
+                if icon_path.is_file() {
+                    cmd.arg(format!("--icon={}", icon_path.display()));
+                }
+                cmd.arg("--").arg(&title).arg(&body);
+                cmd.stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let _ = cmd.status();
+            });
         }
     }
 }

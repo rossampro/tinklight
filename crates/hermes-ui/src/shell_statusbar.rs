@@ -360,6 +360,87 @@ pub fn render_status_bar(
                             )),
                     )
                 })
+                .when(
+                    view.state.device_bridge_remote && view.state.device_bridge_supported,
+                    |d| {
+                        let (label, dot) = match view.state.prefs.device_bridge_mode {
+                            hermes_host::DeviceBridgeDefaultMode::Off => {
+                                ("PC off", p.text_quaternary)
+                            }
+                            hermes_host::DeviceBridgeDefaultMode::Ask => {
+                                ("PC ask", p.status_attention)
+                            }
+                            hermes_host::DeviceBridgeDefaultMode::Always => {
+                                ("PC linked", p.status_online)
+                            }
+                        };
+                        d.child(
+                            div()
+                                .id("sb-device-bridge")
+                                .cursor_pointer()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .bg(to_hsla(p.surface_keycap))
+                                .border_1()
+                                .border_color(sb_stroke)
+                                .text_color(to_hsla(p.text_secondary))
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, win, cx| {
+                                    this.state.settings_tab = SettingsTab::General;
+                                    this.open_page(ActivePage::Settings, win, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(5.0))
+                                        .h(px(5.0))
+                                        .rounded_full()
+                                        .bg(to_hsla(dot)),
+                                )
+                                .child(label),
+                        )
+                    },
+                )
+                .when_some(view.state.app_update_available.clone(), |d, upd| {
+                    let url = upd.html_url.clone();
+                    d.child(
+                        div()
+                            .id("sb-app-update")
+                            .cursor_pointer()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(to_hsla(p.surface_brand))
+                            .text_color(to_hsla(p.text_on_brand))
+                            .on_click(move |_, _, _| {
+                                let _ = hermes_host::open_external_url(&url);
+                            })
+                            .child(format!("Update v{}", upd.version)),
+                    )
+                })
+                .child(
+                    div()
+                        .id("sb-shortcuts")
+                        .cursor_pointer()
+                        .px(px(5.0))
+                        .py(px(2.0))
+                        .rounded(px(6.0))
+                        .text_color(to_hsla(p.text_quaternary))
+                        .hover(move |s| s.bg(hover))
+                        .tooltip(make_tooltip(
+                            Some("Keyboard shortcuts".into()),
+                            vec!["Ctrl+/ or Ctrl+?".into()],
+                            *p,
+                        ))
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            this.open_overlay(ActiveOverlay::Shortcuts, win, cx);
+                        }))
+                        .child("?"),
+                )
                 .when(show_quota_chip, |d| {
                     d.child(
                         div()

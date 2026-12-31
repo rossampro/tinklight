@@ -25,6 +25,8 @@ makedepends=(
 )
 optdepends=(
   'xdg-desktop-portal: native file picker dialogs'
+  'libnotify: native desktop notifications (notify-send)'
+  'libsecret: system keyring credential storage (secret-tool)'
   'libpulse: PulseAudio/PipeWire audio playback via paplay'
   'alsa-utils: ALSA audio playback via aplay'
   'ffmpeg: fallback audio playback via ffplay'

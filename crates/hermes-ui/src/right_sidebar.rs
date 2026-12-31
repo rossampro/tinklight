@@ -2349,7 +2349,7 @@ fn render_preview_tab(
                 .text_color(to_hsla(p.text_danger))
                 .child(e.clone())
         }))
-        .child(
+        .child(if cfg!(windows) {
             // Child WebView2 HWND overlays this exact region when Preview tab is visible & no modal open.
             div()
                 .flex_1()
@@ -2367,8 +2367,88 @@ fn render_preview_tab(
                         } else {
                             "Sandboxed WebView2 preview area (hidden while modal overlays open)."
                         }),
-                ),
-        )
+                )
+        } else {
+            let target_display = view
+                .state
+                .preview_local_path
+                .as_ref()
+                .map(|lp| lp.display().to_string())
+                .unwrap_or_else(|| view.state.preview_url.clone());
+            let copy_val = target_display.clone();
+            let has_target = !target_display.trim().is_empty();
+            div()
+                .flex_1()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .p(px(20.0))
+                .child(
+                    div()
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(to_hsla(p.text_primary))
+                        .child("Preview opens in your system browser on Linux"),
+                )
+                .when(has_target, |d| {
+                    d.child(
+                        div()
+                            .max_w(px(340.0))
+                            .truncate()
+                            .font_family(FONT_MONO)
+                            .text_size(hermes_theme::ui_px(11.0))
+                            .text_color(to_hsla(p.text_tertiary))
+                            .child(target_display),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("preview-linux-open")
+                                    .cursor_pointer()
+                                    .px(px(12.0))
+                                    .py(px(5.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_brand))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
+                                    .text_color(to_hsla(p.text_on_brand))
+                                    .on_click(cx.listener(|this, _, _win, _cx| {
+                                        if let Some(ref local_path) = this.state.preview_local_path {
+                                            let _ = hermes_host::open_local_file(local_path);
+                                        } else if !this.state.preview_url.is_empty() {
+                                            let _ = hermes_host::open_external_url(
+                                                &this.state.preview_url,
+                                            );
+                                        }
+                                    }))
+                                    .child("Open in Browser"),
+                            )
+                            .child(
+                                div()
+                                    .id("preview-linux-copy")
+                                    .cursor_pointer()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(5.0))
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .text_size(hermes_theme::ui_px(TYPE_META))
+                                    .text_color(to_hsla(p.text_secondary))
+                                    .on_click(move |_, _win, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            copy_val.clone(),
+                                        ));
+                                    })
+                                    .child("Copy"),
+                            ),
+                    )
+                })
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
