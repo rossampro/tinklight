@@ -35,13 +35,20 @@ options=('!lto')
 
 build() {
   local repo_root="$startdir/../.."
-  export CARGO_TARGET_DIR="$srcdir/target"
-  cargo build --release --locked --manifest-path "$repo_root/Cargo.toml" -p tinklight
+  local profile="${TINKLIGHT_CARGO_PROFILE:-release-fast}"
+  export CARGO_TARGET_DIR="$repo_root/target"
+  if command -v mold >/dev/null 2>&1; then
+    export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=mold"
+  elif command -v ld.lld >/dev/null 2>&1; then
+    export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=lld"
+  fi
+  cargo build --profile "$profile" --locked --manifest-path "$repo_root/Cargo.toml" -p tinklight
 }
 
 package() {
   local repo_root="$startdir/../.."
-  install -Dm755 "$srcdir/target/release/tinklight" "$pkgdir/usr/bin/tinklight"
+  local profile="${TINKLIGHT_CARGO_PROFILE:-release-fast}"
+  install -Dm755 "$repo_root/target/$profile/tinklight" "$pkgdir/usr/bin/tinklight"
   install -Dm644 "$startdir/tinklight.desktop" "$pkgdir/usr/share/applications/tinklight.desktop"
   install -Dm644 "$repo_root/crates/tinklight/assets/icon.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/tinklight.png"
   install -Dm644 "$repo_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
