@@ -1469,6 +1469,7 @@ fn render_shortcuts_modal(
                 ("New chat", "Ctrl+N"),
                 ("Close active tab", "Ctrl+W"),
                 ("Cycle tabs", "Ctrl+Tab / Ctrl+Shift+Tab"),
+                ("Move active tab", "Ctrl+Shift+PgUp / PgDn"),
                 ("Find in transcript", "Ctrl+F"),
             ],
         ),

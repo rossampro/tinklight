@@ -3795,6 +3795,29 @@ impl AppState {
         self.tab_context_menu = None;
     }
 
+    /// Reorder open session tab from `from` to `to`, keeping `active_tab`
+    /// pointing at the same session. Returns `true` if the order changed.
+    pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return false;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if let Some(active) = self.active_tab {
+            self.active_tab = Some(if active == from {
+                to
+            } else if from < active && active <= to {
+                active - 1
+            } else if to <= active && active < from {
+                active + 1
+            } else {
+                active
+            });
+        }
+        self.tab_context_menu = None;
+        true
+    }
+
     pub fn is_session_unread(&self, profile: &str, session_id: &str) -> bool {
         let key = SessionKey::new(self.connection_id.clone(), profile, session_id);
         if self.transcripts.get(&key).is_some_and(|t| t.unread) {
@@ -7960,6 +7983,50 @@ mod tests {
         st.profiles.push(ProfileRow { name: "delta".into(), ..Default::default() });
         let names: Vec<_> = st.ordered_profiles().into_iter().map(|p| p.name).collect();
         assert_eq!(names, vec!["alpha", "beta", "gamma", "delta"]);
+    }
+
+    #[test]
+    fn move_tab_reorders_and_preserves_active_session() {
+        let mut st = AppState::default();
+        for id in ["a", "b", "c", "d"] {
+            st.tabs.push(SessionTab {
+                key: SessionKey::new("local", "default", id),
+                title: id.to_string(),
+            });
+        }
+        st.active_tab = Some(1); // "b"
+        let order = |s: &AppState| -> Vec<String> {
+            s.tabs.iter().map(|t| t.key.session_id.clone()).collect()
+        };
+
+        // No-ops
+        assert!(!st.move_tab(1, 1));
+        assert!(!st.move_tab(1, 9));
+        assert!(!st.move_tab(9, 1));
+
+        // Move active tab forward: "b" from 1 -> 3
+        assert!(st.move_tab(1, 3));
+        assert_eq!(order(&st), vec!["a", "c", "d", "b"]);
+        assert_eq!(st.active_tab, Some(3));
+        assert_eq!(st.active_session_id(), Some("b"));
+
+        // Move active tab backward: "b" from 3 -> 1
+        assert!(st.move_tab(3, 1));
+        assert_eq!(order(&st), vec!["a", "b", "c", "d"]);
+        assert_eq!(st.active_tab, Some(1));
+        assert_eq!(st.active_session_id(), Some("b"));
+
+        // Move inactive tab before active -> after active: "a" 0 -> 2
+        assert!(st.move_tab(0, 2));
+        assert_eq!(order(&st), vec!["b", "c", "a", "d"]);
+        assert_eq!(st.active_tab, Some(0));
+        assert_eq!(st.active_session_id(), Some("b"));
+
+        // Move inactive tab after active -> before active: "d" 3 -> 0
+        assert!(st.move_tab(3, 0));
+        assert_eq!(order(&st), vec!["d", "b", "c", "a"]);
+        assert_eq!(st.active_tab, Some(1));
+        assert_eq!(st.active_session_id(), Some("b"));
     }
 
     #[test]

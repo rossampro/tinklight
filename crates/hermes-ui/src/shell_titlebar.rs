@@ -10,6 +10,55 @@ use crate::state::{
     ActiveOverlay, ActivePage, AttentionLevel, ConnectionBanner, TabContextMenuState,
 };
 
+#[derive(Clone)]
+struct DraggedTab {
+    from_idx: usize,
+    title: String,
+    color: gpui::Rgba,
+}
+
+struct DraggedTabView {
+    title: String,
+    color: gpui::Rgba,
+    bg: gpui::Rgba,
+    border: gpui::Rgba,
+    text: gpui::Rgba,
+}
+
+impl gpui::Render for DraggedTabView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(9.0))
+            .bg(to_hsla(self.bg))
+            .border_1()
+            .border_color(to_hsla(self.border))
+            .shadow_md()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(8.0))
+                    .h(px(8.0))
+                    .rounded_full()
+                    .bg(to_hsla(self.color)),
+            )
+            .child(
+                div()
+                    .max_w(px(180.0))
+                    .truncate()
+                    .text_size(hermes_theme::ui_px(TYPE_META))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(to_hsla(self.text))
+                    .child(self.title.clone()),
+            )
+    }
+}
+
 fn page_icon(page: ActivePage) -> PortalIcon {
     match page {
         ActivePage::Chat => PortalIcon::Chat,
@@ -122,6 +171,10 @@ pub fn render_titlebar(
             let tooltip_title = display_title.clone();
             let tooltip_bot = bot_label.clone();
             let palette_copy = *p;
+            let drag_bg = p.floating;
+            let drag_border = p.stroke_brand;
+            let drag_text = p.text_primary;
+            let drop_accent = to_hsla(p.stroke_brand);
 
             let tab_el = div()
                 .id(SharedString::from(format!("tab-{idx}")))
@@ -168,6 +221,36 @@ pub fn render_titlebar(
                     vec![tooltip_bot],
                     palette_copy,
                 ))
+                .on_drag(
+                    DraggedTab {
+                        from_idx: idx,
+                        title: display_title.clone(),
+                        color: bot_color,
+                    },
+                    move |drag, _pos, _win, cx| {
+                        cx.new(|_| DraggedTabView {
+                            title: drag.title.clone(),
+                            color: drag.color,
+                            bg: drag_bg,
+                            border: drag_border,
+                            text: drag_text,
+                        })
+                    },
+                )
+                .drag_over::<DraggedTab>(move |style, dragged, _win, _cx| {
+                    if dragged.from_idx > idx {
+                        style.border_l_2().border_color(drop_accent)
+                    } else if dragged.from_idx < idx {
+                        style.border_r_2().border_color(drop_accent)
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, _win, cx| {
+                    if this.state.move_tab(dragged.from_idx, idx) {
+                        cx.notify();
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, _, _win, cx| {
@@ -248,6 +331,7 @@ pub fn render_titlebar(
                         .h(px(18.0))
                         .rounded(px(6.0))
                         .hover(move |s| s.bg(close_chip_hover))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             cx.stop_propagation();
                             this.close_tab_at(idx, cx);
@@ -267,6 +351,8 @@ pub fn render_titlebar(
                 );
             tabs_zone = tabs_zone.child(tab_el);
         }
+        let tab_count = view.state.tabs.len();
+        let drop_end_accent = to_hsla(p.stroke_brand);
         tabs_zone = tabs_zone.child(
             div()
                 .id("tab-new")
@@ -282,6 +368,19 @@ pub fn render_titlebar(
                 .ml(px(4.0))
                 .rounded(px(8.0))
                 .hover(move |s| s.bg(hover))
+                .drag_over::<DraggedTab>(move |style, dragged, _win, _cx| {
+                    if dragged.from_idx + 1 < tab_count {
+                        style.border_l_2().border_color(drop_end_accent)
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(|this, dragged: &DraggedTab, _win, cx| {
+                    let last = this.state.tabs.len().saturating_sub(1);
+                    if this.state.move_tab(dragged.from_idx, last) {
+                        cx.notify();
+                    }
+                }))
                 .tooltip(make_tooltip(
                     Some("New chat".into()),
                     vec!["Ctrl+N".into()],
@@ -1020,6 +1119,32 @@ pub fn render_tab_context_menu(
                 move |this, _, cx| {
                     this.state.tab_context_menu = None;
                     this.resume_session(&prof, &s, cx);
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-move-left",
+            "Move tab left".to_string(),
+            idx == 0,
+            false,
+            p,
+            move |this, _, cx| {
+                if idx > 0 && this.state.move_tab(idx, idx - 1) {
+                    cx.notify();
+                }
+            },
+            cx,
+        ))
+        .child(menu_item(
+            "tctx-move-right",
+            "Move tab right".to_string(),
+            idx + 1 >= tab_count,
+            false,
+            p,
+            move |this, _, cx| {
+                if this.state.move_tab(idx, idx + 1) {
+                    cx.notify();
                 }
             },
             cx,

@@ -7927,6 +7927,22 @@ impl HermesAppView {
                     };
                     self.select_tab(next, cx);
                 }
+                "pageup" if ks.modifiers.shift && self.state.tabs.len() > 1 => {
+                    if let Some(cur) = self.state.active_tab
+                        && cur > 0
+                        && self.state.move_tab(cur, cur - 1)
+                    {
+                        cx.notify();
+                    }
+                }
+                "pagedown" if ks.modifiers.shift && self.state.tabs.len() > 1 => {
+                    if let Some(cur) = self.state.active_tab
+                        && cur + 1 < self.state.tabs.len()
+                        && self.state.move_tab(cur, cur + 1)
+                    {
+                        cx.notify();
+                    }
+                }
                 k if k.len() == 1 && ('1'..='9').contains(&k.chars().next().unwrap()) => {
                     let idx = (k.as_bytes()[0] - b'1') as usize;
                     if idx < self.state.tabs.len() {
