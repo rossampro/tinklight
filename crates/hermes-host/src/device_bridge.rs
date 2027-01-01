@@ -312,16 +312,19 @@ pub fn find_cua_driver() -> Option<String> {
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let rel_candidates = ["cua-driver", "cua-driver.exe"];
 
-    let mut tool_roots = vec![crate::paths::hermes_root().join("tools")];
     #[cfg(windows)]
-    {
+    let tool_roots = {
+        let mut roots = vec![crate::paths::hermes_root().join("tools")];
         if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
             let fallback = PathBuf::from(local_appdata).join("hermes").join("tools");
-            if !tool_roots.iter().any(|r| r == &fallback) {
-                tool_roots.push(fallback);
+            if !roots.iter().any(|r| r == &fallback) {
+                roots.push(fallback);
             }
         }
-    }
+        roots
+    };
+    #[cfg(not(windows))]
+    let tool_roots = [crate::paths::hermes_root().join("tools")];
 
     for tools_dir in tool_roots {
         if let Ok(entries) = std::fs::read_dir(&tools_dir) {
