@@ -88,6 +88,12 @@ python scripts\gen_protocol.py --hermes-repo <path-to-hermes-agent>
 
 If MSVC isn't already on `PATH`, prefix cargo commands with `scripts\cargo-win.cmd`. On Linux/Arch, use `./scripts/install-arch.sh`.
 
+## Semantic Versioning
+
+- Follow [Semantic Versioning](https://semver.org/) for all changes. In each PR, state the release impact: **patch** for backward-compatible fixes, **minor** for backward-compatible features, **major** for breaking changes, or **none** for changes that do not affect the shipped product.
+- While Tinklight is on `0.x`, use the next minor version for breaking changes and call them out explicitly in the PR and release notes, including any migration needed. Starting at `1.0.0`, use a major bump for breaking changes.
+- Classify each PR, but bump the version only when preparing a release. Update the workspace version in `Cargo.toml` and refresh `Cargo.lock` together. The versioned release tag must match (`vMAJOR.MINOR.PATCH`); the rolling `latest` tag is not a SemVer release.
+
 ## Critical Invariants & Pitfalls
 
 1. **Config Isolation & Unit Tests**
