@@ -66,9 +66,33 @@ pub use win32_os::{
 };
 pub use window_win32::apply_dwm_appearance;
 
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const APP_GIT_SHA: &str = env!("TINKLIGHT_GIT_SHA");
+
+pub fn format_display_version(version: &str, git_sha: &str) -> String {
+    let sha = git_sha.trim();
+    if sha.is_empty() || sha == "unknown" {
+        version.to_string()
+    } else {
+        format!("{version} ({sha})")
+    }
+}
+
+pub fn app_display_version() -> String {
+    format_display_version(APP_VERSION, APP_GIT_SHA)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_display_version_appends_known_sha_only() {
+        assert_eq!(format_display_version("0.2.0", "abc1234"), "0.2.0 (abc1234)");
+        assert_eq!(format_display_version("0.2.0", "unknown"), "0.2.0");
+        assert_eq!(format_display_version("0.2.0", ""), "0.2.0");
+        assert_eq!(format_display_version("0.2.0", "   "), "0.2.0");
+    }
 
     #[test]
     fn external_url_blocks_dangerous_schemes() {

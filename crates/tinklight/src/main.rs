@@ -153,7 +153,8 @@ fn main() {
     log_line(
         "INFO",
         &format!(
-            "starting tinklight profile={} popout={} home={}",
+            "starting tinklight version={} profile={} popout={} home={}",
+            hermes_host::app_display_version(),
             args.profile,
             args.popout,
             hermes_host::display_hermes_home(Some(&args.profile))

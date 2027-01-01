@@ -1895,7 +1895,7 @@ fn render_settings(
             box_el
         })
         .child({
-            let cur_ver = env!("CARGO_PKG_VERSION");
+            let cur_ver = hermes_host::app_display_version();
             let notice = view
                 .state
                 .app_update_notice
