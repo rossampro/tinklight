@@ -3552,6 +3552,24 @@ impl AppState {
         self.active_key().map(|k| k.session_id.as_str())
     }
 
+    /// Returns whether `session_id` is currently visible on screen (the active primary
+    /// chat tab or the open split pane while on the Chat page). Matches Hermes Desktop's
+    /// `sessionIsOnScreen` gate for `preview.open` / `preview.close` / `pane.reveal`.
+    pub fn is_session_on_screen(&self, session_id: Option<&str>) -> bool {
+        if self.active_page != ActivePage::Chat {
+            return false;
+        }
+        let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return true;
+        };
+        if self.active_session_id() == Some(sid) {
+            return true;
+        }
+        self.split_session
+            .as_ref()
+            .is_some_and(|k| k.session_id == sid)
+    }
+
     pub fn remember_right_open_for_active(&mut self) {
         if let Some(sid) = self.active_session_id().map(ToString::to_string) {
             if self.right_panel_by_session.len() >= 256
@@ -7281,6 +7299,33 @@ mod tests {
         assert!(fallback.can_disable);
         assert!(!fallback.levels.contains(&"persistent".to_string()));
         assert!(fallback.levels.contains(&"medium".to_string()));
+    }
+
+    #[test]
+    fn session_is_on_screen_gates_background_sessions_and_allows_split_pane() {
+        let mut st = AppState {
+            active_page: ActivePage::Chat,
+            ..Default::default()
+        };
+        let primary = SessionKey::new("local", "default", "s-primary");
+        let inactive = SessionKey::new("local", "default", "s-inactive");
+        let split = SessionKey::new("local", "default", "s-split");
+
+        st.open_or_focus_tab(inactive.clone(), "Inactive".into());
+        st.open_or_focus_tab(primary.clone(), "Primary".into());
+        st.open_split_session(split.clone());
+
+        assert!(st.is_session_on_screen(Some("s-primary")));
+        assert!(st.is_session_on_screen(Some("s-split")));
+        assert!(st.is_session_on_screen(None));
+        assert!(st.is_session_on_screen(Some("   ")));
+        assert!(!st.is_session_on_screen(Some("s-inactive")));
+        assert!(!st.is_session_on_screen(Some("s-background")));
+
+        st.active_page = ActivePage::Settings;
+        assert!(!st.is_session_on_screen(Some("s-primary")));
+        assert!(!st.is_session_on_screen(Some("s-split")));
+        assert!(!st.is_session_on_screen(None));
     }
 
     #[test]

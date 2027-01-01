@@ -2143,18 +2143,24 @@ impl HermesAppView {
             GatewayUiUpdate::Event(env) => {
                 match &env.event {
                     GatewayEvent::PreviewOpen { url, label } => {
-                        let lbl = label
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string);
-                        self.state.right_tab = RightPaneTab::Preview;
-                        self.state.right_open = true;
-                        self.state.remember_right_open_for_active();
-                        if let Some(resolved_url) = self.prepare_preview_target(url.trim(), lbl, cx)
+                        let target = url.trim();
+                        if !target.is_empty()
+                            && self.state.is_session_on_screen(env.session_id.as_deref())
                         {
-                            self.pending_preview_html = None;
-                            self.pending_preview_load = Some(resolved_url);
+                            let lbl = label
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string);
+                            self.state.right_tab = RightPaneTab::Preview;
+                            self.state.right_open = true;
+                            self.state.remember_right_open_for_active();
+                            if let Some(resolved_url) =
+                                self.prepare_preview_target(target, lbl, cx)
+                            {
+                                self.pending_preview_html = None;
+                                self.pending_preview_load = Some(resolved_url);
+                            }
                         }
                     }
                     GatewayEvent::ProjectsChanged { raw } => {
@@ -2184,39 +2190,41 @@ impl HermesAppView {
                         }
                     }
                     GatewayEvent::PreviewClose { url } => {
-                        let target = url
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty());
-                        if let Some(t) = target {
-                            let (closed, next) = self.state.close_preview_tab_matching(t);
-                            if closed {
-                                if let Some(next_tab) = next {
-                                    self.preview_url_input
-                                        .update(cx, |i, cx| i.set_text(next_tab.display_url, cx));
-                                    if let Some(h) = next_tab.html {
-                                        self.pending_preview_load = None;
-                                        self.pending_preview_html = Some(h);
-                                    } else if let Some(u) = next_tab.target_url {
-                                        self.pending_preview_html = None;
-                                        self.pending_preview_load = Some(u);
-                                    }
-                                } else {
-                                    self.state.right_open = false;
-                                    if let Some(wv) = &self.webview {
-                                        wv.set_visible(false);
+                        if self.state.is_session_on_screen(env.session_id.as_deref()) {
+                            let target = url
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            if let Some(t) = target {
+                                let (closed, next) = self.state.close_preview_tab_matching(t);
+                                if closed {
+                                    if let Some(next_tab) = next {
+                                        self.preview_url_input
+                                            .update(cx, |i, cx| i.set_text(next_tab.display_url, cx));
+                                        if let Some(h) = next_tab.html {
+                                            self.pending_preview_load = None;
+                                            self.pending_preview_html = Some(h);
+                                        } else if let Some(u) = next_tab.target_url {
+                                            self.pending_preview_html = None;
+                                            self.pending_preview_load = Some(u);
+                                        }
+                                    } else {
+                                        self.state.right_open = false;
+                                        if let Some(wv) = &self.webview {
+                                            wv.set_visible(false);
+                                        }
                                     }
                                 }
-                            }
-                        } else {
-                            self.state.clear_preview_tabs();
-                            self.pending_preview_html = None;
-                            self.pending_preview_load = None;
-                            if self.state.right_tab == RightPaneTab::Preview {
-                                self.state.right_open = false;
-                            }
-                            if let Some(wv) = &self.webview {
-                                wv.set_visible(false);
+                            } else {
+                                self.state.clear_preview_tabs();
+                                self.pending_preview_html = None;
+                                self.pending_preview_load = None;
+                                if self.state.right_tab == RightPaneTab::Preview {
+                                    self.state.right_open = false;
+                                }
+                                if let Some(wv) = &self.webview {
+                                    wv.set_visible(false);
+                                }
                             }
                         }
                     }
@@ -2273,9 +2281,7 @@ impl HermesAppView {
                         });
                     }
                     GatewayEvent::PaneReveal { pane } => {
-                        let is_for_active = env.session_id.is_none()
-                            || env.session_id.as_deref() == self.state.active_session_id();
-                        if is_for_active {
+                        if self.state.is_session_on_screen(env.session_id.as_deref()) {
                             let mapped = match pane.trim().to_ascii_lowercase().as_str() {
                                 "terminal" => Some(RightPaneTab::Terminal),
                                 "files" => Some(RightPaneTab::Files),
