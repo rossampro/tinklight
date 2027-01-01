@@ -703,9 +703,36 @@ impl ChatMessage {
             "system" => MessageRole::System,
             _ => return None,
         };
-        let mut text = msg.body_text();
-        let media_paths = msg.media_urls();
         let kind = msg.display_kind.as_deref().unwrap_or("").trim();
+        let mut text = if let Some(dc) = msg.display_content.as_ref().filter(|v| !v.is_null()) {
+            TranscriptMessage::value_to_text(dc)
+        } else {
+            let body = msg.body_text();
+            if role == MessageRole::Assistant && kind != "hidden" && body.trim().is_empty() {
+                msg.codex_final_fallback()
+            } else {
+                body
+            }
+        };
+        let thinking = if role == MessageRole::Assistant {
+            msg.resolved_reasoning()
+        } else {
+            String::new()
+        };
+        let commentary = if role == MessageRole::Assistant && kind != "hidden" {
+            msg.resolved_commentary()
+        } else {
+            Vec::new()
+        };
+        if !commentary.is_empty() {
+            let joined_comm = commentary.join("\n\n");
+            if text.trim().is_empty() {
+                text = joined_comm;
+            } else if normalize_ws(&joined_comm) != normalize_ws(&text) {
+                text = format!("{joined_comm}\n\n{text}");
+            }
+        }
+        let media_paths = msg.media_urls();
         let meta = parse_display_metadata(msg.display_metadata.as_ref());
 
         // Drop hidden / model-only / legacy background heartbeat scaffolding rows.
@@ -755,7 +782,7 @@ impl ChatMessage {
         if text.trim().is_empty()
             && notice_title.is_none()
             && media_paths.is_empty()
-            && msg.reasoning.as_deref().unwrap_or("").is_empty()
+            && thinking.trim().is_empty()
         {
             return None;
         }
@@ -772,7 +799,7 @@ impl ChatMessage {
             notice_title,
             notice_expanded: false,
             media_paths,
-            thinking: msg.reasoning.clone().unwrap_or_default(),
+            thinking,
             thinking_expanded: false,
             tools: Vec::new(),
             tools_group_expanded: false,
@@ -2018,6 +2045,178 @@ fn resume_effective_running(res: &SessionResumeResult) -> bool {
             .is_some_and(|i| i.streaming && i.error.as_deref().unwrap_or("").trim().is_empty())
 }
 
+fn normalize_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn parse_stored_tool_calls(calls: &[Value]) -> Vec<ToolCallItem> {
+    calls
+        .iter()
+        .filter_map(|call| {
+            let obj = call.as_object()?;
+            let tool_id = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let func = obj.get("function").and_then(Value::as_object);
+            let name = func
+                .and_then(|f| f.get("name"))
+                .or_else(|| obj.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let raw_args = func
+                .and_then(|f| f.get("arguments"))
+                .or_else(|| obj.get("arguments"))
+                .or_else(|| obj.get("args"));
+            let (args_json, args_preview) = match raw_args {
+                Some(Value::String(s)) => {
+                    let parsed = serde_json::from_str::<Value>(s).ok();
+                    let preview = if s.trim().is_empty() {
+                        None
+                    } else {
+                        Some(truncate_chars(s, 220))
+                    };
+                    (parsed, preview)
+                }
+                Some(v) if !v.is_null() => {
+                    let preview = serde_json::to_string(v)
+                        .ok()
+                        .map(|s| truncate_chars(&s, 220));
+                    (Some(v.clone()), preview)
+                }
+                _ => (None, None),
+            };
+            Some(ToolCallItem {
+                tool_id,
+                name,
+                context: None,
+                args_preview,
+                args_json,
+                progress: None,
+                result_text: None,
+                duration_s: None,
+                image_path: None,
+                done: true,
+                error: false,
+                expanded: false,
+                created_at: None,
+                risk_warning: None,
+            })
+        })
+        .collect()
+}
+
+fn hydrate_stored_messages(rows: &[TranscriptMessage]) -> Vec<ChatMessage> {
+    let mut out: Vec<ChatMessage> = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.role == "tool" {
+            let result_raw = row.body_text();
+            let result_text = (!result_raw.trim().is_empty()).then(|| truncate_chars(&result_raw, 4000));
+            let is_err = result_raw.contains("\"success\": false")
+                || result_raw.contains("\"success\":false")
+                || serde_json::from_str::<Value>(&result_raw)
+                    .ok()
+                    .and_then(|v| v.get("error").cloned())
+                    .is_some_and(|e| !e.is_null() && e.as_str() != Some(""));
+            let call_id = row
+                .tool_call_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let mut target_tool: Option<&mut ToolCallItem> = None;
+            if let Some(cid) = call_id {
+                'outer: for m in out.iter_mut().rev() {
+                    if m.role != MessageRole::Assistant {
+                        continue;
+                    }
+                    for t in m.tools.iter_mut().rev() {
+                        if t.tool_id == cid {
+                            target_tool = Some(t);
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            if target_tool.is_none() {
+                target_tool = out
+                    .iter_mut()
+                    .rev()
+                    .find(|m| m.role == MessageRole::Assistant && !m.tools.is_empty())
+                    .and_then(|m| m.tools.iter_mut().find(|t| t.result_text.is_none()));
+            }
+            if let Some(tool) = target_tool {
+                tool.done = true;
+                if is_err {
+                    tool.error = true;
+                }
+                if tool.name == "image_generate"
+                    && let Ok(v) = serde_json::from_str::<Value>(&result_raw)
+                    && let Some(p) = v
+                        .get("image_path")
+                        .or_else(|| v.get("path"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                {
+                    tool.image_path = Some(p.to_string());
+                }
+                tool.result_text = result_text;
+            }
+            continue;
+        }
+
+        let tools = if row.role == "assistant" {
+            row.tool_calls
+                .as_deref()
+                .map(parse_stored_tool_calls)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        match ChatMessage::from_transcript(row) {
+            Some(mut msg) => {
+                if !tools.is_empty() {
+                    if msg.text.trim().is_empty() {
+                        msg.tools = tools;
+                        out.push(msg);
+                    } else {
+                        let tools_id = format!("{}-tools", msg.id);
+                        out.push(msg);
+                        let mut tools_msg = ChatMessage::assistant_streaming();
+                        tools_msg.id = tools_id;
+                        tools_msg.streaming = false;
+                        tools_msg.tools = tools;
+                        out.push(tools_msg);
+                    }
+                } else {
+                    out.push(msg);
+                }
+            }
+            None if !tools.is_empty() => {
+                let mut tools_msg = ChatMessage::assistant_streaming();
+                tools_msg.id = row
+                    .row_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                tools_msg.row_id = row.row_id.as_ref().and_then(Value::as_i64);
+                tools_msg.streaming = false;
+                tools_msg.tools = tools;
+                out.push(tools_msg);
+            }
+            None => {}
+        }
+    }
+    out
+}
+
 fn hydrate_resumed_messages(
     tr: &mut TranscriptState,
     res: &SessionResumeResult,
@@ -2035,11 +2234,7 @@ fn hydrate_resumed_messages(
         None
     };
 
-    tr.messages = res
-        .messages
-        .iter()
-        .filter_map(ChatMessage::from_transcript)
-        .collect();
+    tr.messages = hydrate_stored_messages(&res.messages);
 
     if let Some(inf) = &res.inflight {
         let user_trimmed = inf.user.trim();
@@ -4703,7 +4898,11 @@ impl AppState {
                     if drop_empty_placeholder {
                         tr.messages.pop();
                         if let Some(msg) = tr.messages.last_mut() {
-                            if let Some(r) = reasoning
+                            if let Some(r) = raw
+                                .get("display_reasoning")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string)
+                                .or(reasoning)
                                 && msg.thinking.is_empty()
                             {
                                 msg.thinking = r;
@@ -4725,7 +4924,11 @@ impl AppState {
                         {
                             msg.text = t;
                         }
-                        if let Some(r) = reasoning
+                        if let Some(r) = raw
+                            .get("display_reasoning")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                            .or(reasoning)
                             && msg.thinking.is_empty()
                         {
                             msg.thinking = r;
@@ -8027,6 +8230,94 @@ mod tests {
         assert_eq!(order(&st), vec!["d", "b", "c", "a"]);
         assert_eq!(st.active_tab, Some(1));
         assert_eq!(st.active_session_id(), Some("b"));
+    }
+
+    #[test]
+    fn codex_commentary_reprojects_into_assistant_text_not_thinking() {
+        let rows = vec![
+            TranscriptMessage {
+                role: "assistant".into(),
+                row_id: Some(serde_json::json!(310)),
+                content: Some(serde_json::json!("")),
+                reasoning: Some(
+                    "**Locating design context**\n\nDev and prod only. I will build it out.".into(),
+                ),
+                display_reasoning: Some(serde_json::json!("**Locating design context**")),
+                display_commentary: Some(vec!["Dev and prod only. I will build it out.".into()]),
+                tool_calls: Some(vec![serde_json::json!({
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {
+                        "name": "execute_code",
+                        "arguments": "{\"code\":\"print(1)\"}"
+                    }
+                })]),
+                ..Default::default()
+            },
+            TranscriptMessage {
+                role: "tool".into(),
+                tool_call_id: Some("call-1".into()),
+                content: Some(serde_json::json!("1\n")),
+                ..Default::default()
+            },
+        ];
+
+        let msgs = hydrate_stored_messages(&rows);
+        assert_eq!(msgs.len(), 2);
+        // First message: Thought heading only + public commentary body above tools.
+        assert_eq!(msgs[0].thinking, "**Locating design context**");
+        assert_eq!(msgs[0].text, "Dev and prod only. I will build it out.");
+        assert!(msgs[0].tools.is_empty());
+        // Companion tools message carries the stored call and hydrated tool result.
+        assert_eq!(msgs[1].tools.len(), 1);
+        assert_eq!(msgs[1].tools[0].name, "execute_code");
+        assert_eq!(msgs[1].tools[0].result_text.as_deref(), Some("1\n"));
+        assert!(msgs[1].tools[0].done);
+    }
+
+    #[test]
+    fn display_commentary_dedups_matching_reply_and_keeps_distinct_final_reply() {
+        let dup = TranscriptMessage {
+            role: "assistant".into(),
+            content: Some(serde_json::json!("Checking.")),
+            display_commentary: Some(vec!["Checking.".into()]),
+            ..Default::default()
+        };
+        assert_eq!(ChatMessage::from_transcript(&dup).unwrap().text, "Checking.");
+
+        let distinct = TranscriptMessage {
+            role: "assistant".into(),
+            content: Some(serde_json::json!("Final result.")),
+            display_commentary: Some(vec!["Inspecting files.".into()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            ChatMessage::from_transcript(&distinct).unwrap().text,
+            "Inspecting files.\n\nFinal result."
+        );
+    }
+
+    #[test]
+    fn display_content_empty_string_is_authoritative_over_stale_sidecar() {
+        let row = TranscriptMessage {
+            role: "assistant".into(),
+            content: Some(serde_json::json!("Working")),
+            display_content: Some(serde_json::json!("")),
+            display_commentary: Some(vec![]),
+            display_reasoning: Some(serde_json::json!("Private.")),
+            codex_message_items: Some(serde_json::json!([
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final",
+                    "content": [{ "type": "output_text", "text": "Stale sidecar" }]
+                }
+            ])),
+            ..Default::default()
+        };
+        let msg = ChatMessage::from_transcript(&row).unwrap();
+        assert_eq!(msg.text, "");
+        assert_eq!(msg.thinking, "Private.");
     }
 
     #[test]

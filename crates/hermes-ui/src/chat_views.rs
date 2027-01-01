@@ -1118,98 +1118,108 @@ fn render_message_row(
                 .max_w(px(780.0));
 
             if show_thinking && !msg.thinking.is_empty() {
-                let think_id = SharedString::from(format!("think-toggle-{}", msg.id));
-                let mid = msg.id.clone();
-                let ve = view_entity.clone();
-                let char_count = msg.thinking.chars().count();
-                let header_label = if msg.thinking_expanded {
-                    format!("Thinking ({char_count} chars)")
-                } else {
-                    format!("Thinking: {char_count} chars — click to expand")
-                };
-                let think_font = (chat_font_size - 2.0).max(10.0);
-                let mut think_palette = *p;
-                think_palette.text_primary = p.text_tertiary;
-                think_palette.text_secondary = p.text_tertiary;
+                let cleaned_thinking = format_reasoning_display(&msg.thinking);
+                if !cleaned_thinking.trim().is_empty() {
+                    let think_id = SharedString::from(format!("think-toggle-{}", msg.id));
+                    let mid = msg.id.clone();
+                    let ve = view_entity.clone();
+                    let is_thinking_live = msg.streaming && msg.text.is_empty();
+                    let header_label = match extract_thought_heading(&cleaned_thinking) {
+                        Some(title) if is_thinking_live => format!("Thinking · {title}…"),
+                        Some(title) => format!("Thought · {title}"),
+                        None => {
+                            let char_count = cleaned_thinking.chars().count();
+                            if is_thinking_live {
+                                format!("Thinking… ({char_count} chars)")
+                            } else {
+                                format!("Thought ({char_count} chars)")
+                            }
+                        }
+                    };
+                    let think_font = (chat_font_size - 2.0).max(10.0);
+                    let mut think_palette = *p;
+                    think_palette.text_primary = p.text_tertiary;
+                    think_palette.text_secondary = p.text_tertiary;
 
-                let mut think_card = div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(10.0))
-                    .bg(to_hsla(p.surface_machine))
-                    .border_l_2()
-                    .border_color(to_hsla(p.stroke_control))
-                    .child(
-                        div()
-                            .id(think_id)
-                            .cursor_pointer()
-                            .w_full()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_size(px(think_font))
-                            .text_color(to_hsla(p.text_tertiary))
-                            .on_click(move |_, _, cx| {
-                                let mid = mid.clone();
-                                ve.update(cx, |v, cx| {
-                                    v.toggle_thinking(&mid, cx);
-                                });
-                            })
-                            .child(render_animated_chevron(
-                                SharedString::from(format!("think-chev-{}", msg.id)),
-                                msg.thinking_expanded,
-                                10.0,
-                                p.text_quaternary,
-                            ))
-                            .when(msg.streaming && msg.text.is_empty(), |d| {
-                                d.child(render_smooth_spinner(
-                                    SharedString::from(format!("think-spin-{}", msg.id)),
+                    let mut think_card = div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(10.0))
+                        .bg(to_hsla(p.surface_machine))
+                        .border_l_2()
+                        .border_color(to_hsla(p.stroke_control))
+                        .child(
+                            div()
+                                .id(think_id)
+                                .cursor_pointer()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_size(px(think_font))
+                                .text_color(to_hsla(p.text_tertiary))
+                                .on_click(move |_, _, cx| {
+                                    let mid = mid.clone();
+                                    ve.update(cx, |v, cx| {
+                                        v.toggle_thinking(&mid, cx);
+                                    });
+                                })
+                                .child(render_animated_chevron(
+                                    SharedString::from(format!("think-chev-{}", msg.id)),
+                                    msg.thinking_expanded,
                                     10.0,
-                                    p.text_brand,
+                                    p.text_quaternary,
                                 ))
-                            })
-                            .child(div().flex_1().min_w_0().truncate().child(header_label)),
-                    );
+                                .when(is_thinking_live, |d| {
+                                    d.child(render_smooth_spinner(
+                                        SharedString::from(format!("think-spin-{}", msg.id)),
+                                        10.0,
+                                        p.text_brand,
+                                    ))
+                                })
+                                .child(div().flex_1().min_w_0().truncate().child(header_label)),
+                        );
 
-                if msg.thinking_expanded {
-                    think_card = think_card.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .pt(px(6.0))
-                            .border_t_1()
-                            .border_color(to_hsla(p.stroke_hairline))
-                            .child(render_markdown(
-                                &msg.thinking,
-                                &think_palette,
-                                think_font,
-                                &format!("{}-think", msg.id),
-                                remote_images,
-                                copied_feedback,
-                                Some(on_copy.clone()),
-                                None,
-                                None,
-                                Some((&chat_selection, &on_sel_focus)),
-                            ))
-                            .with_animation(
-                                SharedString::from(format!("think-expand-{}", msg.id)),
-                                Animation::new(Duration::from_millis(160))
-                                    .with_easing(ease_out_quint()),
-                                |el, d| el.opacity(d).mt(px(4.0 * (1.0 - d))),
-                            ),
-                    );
+                    if msg.thinking_expanded {
+                        think_card = think_card.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .pt(px(6.0))
+                                .border_t_1()
+                                .border_color(to_hsla(p.stroke_hairline))
+                                .child(render_markdown(
+                                    &cleaned_thinking,
+                                    &think_palette,
+                                    think_font,
+                                    &format!("{}-think", msg.id),
+                                    remote_images,
+                                    copied_feedback,
+                                    Some(on_copy.clone()),
+                                    None,
+                                    None,
+                                    Some((&chat_selection, &on_sel_focus)),
+                                ))
+                                .with_animation(
+                                    SharedString::from(format!("think-expand-{}", msg.id)),
+                                    Animation::new(Duration::from_millis(160))
+                                        .with_easing(ease_out_quint()),
+                                    |el, d| el.opacity(d).mt(px(4.0 * (1.0 - d))),
+                                ),
+                        );
+                    }
+
+                    body = body.child(think_card);
                 }
-
-                body = body.child(think_card);
             }
 
             let on_img_a: ImageClickCallback = {
@@ -8447,6 +8457,47 @@ fn render_tool_row(
         .into_any_element()
 }
 
+pub(crate) fn format_reasoning_display(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for tag in ["think", "thinking", "reasoning", "thought"] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        if s.len() >= open.len() + close.len()
+            && s[..open.len()].eq_ignore_ascii_case(&open)
+            && s[s.len() - close.len()..].eq_ignore_ascii_case(&close)
+        {
+            s = s[open.len()..s.len() - close.len()].trim().to_string();
+            break;
+        }
+    }
+    // Split glued OpenAI summary parts ("**One****Two**" -> "**One**\n\n**Two**").
+    let separated = s.replace("****", "**\n\n**");
+    separated.trim_start().to_string()
+}
+
+pub(crate) fn extract_thought_heading(reasoning: &str) -> Option<String> {
+    let first = reasoning.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let raw_title = if let Some(rest) = first.strip_prefix("**") {
+        let end = rest.find("**")?;
+        rest[..end].trim()
+    } else {
+        first
+            .strip_prefix("### ")
+            .or_else(|| first.strip_prefix("## "))
+            .or_else(|| first.strip_prefix("# "))?
+            .trim()
+    };
+    if raw_title.is_empty() {
+        return None;
+    }
+    let truncated: String = raw_title.chars().take(72).collect();
+    if raw_title.chars().count() > 72 {
+        Some(format!("{truncated}…"))
+    } else {
+        Some(truncated)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8471,5 +8522,22 @@ mod tests {
             Some(("Map the rust client".to_string(), Some("completed".to_string())))
         );
         assert_eq!(summarize_delegate_tool(Some("{}"), None), None);
+    }
+
+    #[test]
+    fn format_reasoning_display_and_extract_thought_heading() {
+        assert_eq!(
+            format_reasoning_display("<think>**One****Two**</think>"),
+            "**One**\n\n**Two**"
+        );
+        assert_eq!(
+            extract_thought_heading("**Locating design context**\nMore text"),
+            Some("Locating design context".to_string())
+        );
+        assert_eq!(
+            extract_thought_heading("## Inspecting repo"),
+            Some("Inspecting repo".to_string())
+        );
+        assert_eq!(extract_thought_heading("Plain prose thought"), None);
     }
 }

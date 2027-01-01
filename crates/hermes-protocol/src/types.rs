@@ -460,6 +460,18 @@ pub struct TranscriptMessage {
     #[serde(default)]
     pub reasoning: Option<String>,
     #[serde(default)]
+    pub reasoning_content: Option<String>,
+    #[serde(default)]
+    pub display_content: Option<Value>,
+    #[serde(default)]
+    pub display_reasoning: Option<Value>,
+    #[serde(default)]
+    pub display_commentary: Option<Vec<String>>,
+    #[serde(default)]
+    pub codex_message_items: Option<Value>,
+    #[serde(default)]
+    pub tool_calls: Option<Vec<Value>>,
+    #[serde(default)]
     pub display_kind: Option<String>,
     #[serde(default)]
     pub display_text: Option<String>,
@@ -468,13 +480,10 @@ pub struct TranscriptMessage {
 }
 
 impl TranscriptMessage {
-    pub fn body_text(&self) -> String {
-        if let Some(t) = &self.text {
-            return t.clone();
-        }
-        match &self.content {
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Array(parts)) => parts
+    pub fn value_to_text(val: &Value) -> String {
+        match val {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => parts
                 .iter()
                 .filter_map(|p| {
                     p.get("text")
@@ -483,9 +492,101 @@ impl TranscriptMessage {
                 })
                 .collect::<Vec<_>>()
                 .join("\n"),
-            Some(other) => other.to_string(),
-            None => String::new(),
+            Value::Null => String::new(),
+            other => other.to_string(),
         }
+    }
+
+    pub fn body_text(&self) -> String {
+        if let Some(t) = &self.text {
+            return t.clone();
+        }
+        self.content
+            .as_ref()
+            .map(Self::value_to_text)
+            .unwrap_or_default()
+    }
+
+    /// Resolve reasoning text, preferring backend-cleaned `display_reasoning`
+    /// (authoritative even when empty `""`) over raw `reasoning` / `reasoning_content`.
+    pub fn resolved_reasoning(&self) -> String {
+        if let Some(dr) = self.display_reasoning.as_ref().filter(|v| !v.is_null()) {
+            return Self::value_to_text(dr);
+        }
+        self.reasoning
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.reasoning_content.as_deref().filter(|s| !s.is_empty()))
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// Return backend-authorized public commentary parts only.
+    /// Never promotes raw `codex_message_items` `phase=commentary` or `phase=analysis`.
+    pub fn resolved_commentary(&self) -> Vec<String> {
+        self.display_commentary
+            .as_deref()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter(|s| !s.trim().is_empty())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Fallback final-answer extraction from `codex_message_items` when neither
+    /// `display_content` nor canonical `content`/`text` is populated.
+    /// Skips `phase=analysis` and `phase=commentary` items.
+    pub fn codex_final_fallback(&self) -> String {
+        let parsed: Option<Value> = match &self.codex_message_items {
+            Some(Value::Array(arr)) => Some(Value::Array(arr.clone())),
+            Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+            _ => None,
+        };
+        let Some(Value::Array(items)) = parsed else {
+            return String::new();
+        };
+        let mut replies = Vec::new();
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            if obj.get("type").and_then(Value::as_str) != Some("message")
+                || obj.get("role").and_then(Value::as_str) != Some("assistant")
+            {
+                continue;
+            }
+            let phase = obj
+                .get("phase")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if phase == "analysis" || phase == "commentary" {
+                continue;
+            }
+            let Some(content) = obj.get("content").and_then(Value::as_array) else {
+                continue;
+            };
+            let chunks: Vec<&str> = content
+                .iter()
+                .filter_map(|part| {
+                    let pt = part.get("type").and_then(Value::as_str)?;
+                    if pt == "output_text" || pt == "text" {
+                        part.get("text").and_then(Value::as_str)
+                    } else {
+                        None
+                    }
+                })
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            if !chunks.is_empty() {
+                replies.push(chunks.join("\n"));
+            }
+        }
+        replies.join("\n\n")
     }
 
     /// Extract image/media URLs or local paths from multimodal transcript content arrays.
@@ -1676,5 +1777,65 @@ mod tests {
         assert_eq!(merged[0].project_id.as_deref(), Some(""));
         assert_eq!(merged[0].cwd.as_deref(), Some("/repo/alpha"));
         assert_eq!(merged[0].git_repo_root.as_deref(), Some("/repo/alpha"));
+    }
+
+    #[test]
+    fn transcript_message_display_projections_and_codex_fallback() {
+        let msg = TranscriptMessage {
+            role: "assistant".into(),
+            content: Some(serde_json::json!("")),
+            reasoning: Some("**Locating design context**\n\nDev and prod only.".into()),
+            display_reasoning: Some(serde_json::json!("**Locating design context**")),
+            display_commentary: Some(vec!["Dev and prod only.".into()]),
+            codex_message_items: Some(serde_json::json!([
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "analysis",
+                    "content": [{ "type": "output_text", "text": "private analysis" }]
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "commentary",
+                    "content": [{ "type": "output_text", "text": "raw commentary" }]
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final",
+                    "content": [{ "type": "output_text", "text": "final answer" }]
+                }
+            ])),
+            ..Default::default()
+        };
+        assert_eq!(msg.resolved_reasoning(), "**Locating design context**");
+        assert_eq!(msg.resolved_commentary(), vec!["Dev and prod only."]);
+        assert_eq!(msg.codex_final_fallback(), "final answer");
+
+        // Explicit empty display_reasoning overrides raw reasoning.
+        let empty_dr = TranscriptMessage {
+            role: "assistant".into(),
+            reasoning: Some("raw".into()),
+            display_reasoning: Some(serde_json::json!("")),
+            ..Default::default()
+        };
+        assert_eq!(empty_dr.resolved_reasoning(), "");
+
+        // No display_commentary -> never promote raw codex commentary sidecars.
+        let no_dc = TranscriptMessage {
+            role: "assistant".into(),
+            codex_message_items: Some(serde_json::json!([
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "commentary",
+                    "content": [{ "type": "output_text", "text": "raw commentary" }]
+                }
+            ])),
+            ..Default::default()
+        };
+        assert!(no_dc.resolved_commentary().is_empty());
+        assert_eq!(no_dc.codex_final_fallback(), "");
     }
 }
