@@ -443,8 +443,8 @@ mod tests {
             ws_url: None,
             api_origin: None,
             profile: None,
-            ssh_host: Some("192.168.1.50".into()),
-            ssh_user: Some("Ross".into()),
+            ssh_host: Some("192.0.2.10".into()),
+            ssh_user: Some("tester".into()),
             ssh_port: Some(22),
             ssh_key_path: None,
             ssh_remote_port: None,
@@ -453,7 +453,7 @@ mod tests {
         let args =
             build_ssh_exec_args(&conn, &["hermes", "gateway", "tickets", "--serve", "--json"])
                 .unwrap();
-        assert!(args.contains(&"Ross@192.168.1.50".to_string()));
+        assert!(args.contains(&"tester@192.0.2.10".to_string()));
         assert_eq!(
             &args[args.len() - 5..],
             &["hermes", "gateway", "tickets", "--serve", "--json"]

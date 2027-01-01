@@ -961,9 +961,10 @@ fn save_remote_connection(
     };
 
     let _ = this.state.connection_registry.save();
-    if !is_oauth && !tok.is_empty() {
-        let _ = hermes_host::store_secret(&hermes_host::credential_target(&conn.id), &tok);
-    }
+    let store_error = (!is_oauth && !tok.is_empty())
+        .then(|| hermes_host::store_secret(&hermes_host::credential_target(&conn.id), &tok))
+        .and_then(Result::err)
+        .map(|e| format!("Token for {} was not saved: {e}", conn.label));
     this.state.refresh_saved_token_flags();
     this.state.conn_editor_open = false;
     this.conn_label_input.update(cx, |i, cx| i.clear(cx));
@@ -978,6 +979,11 @@ fn save_remote_connection(
         }
     } else {
         this.state.conn_status_msg = Some(format!("Saved {}", conn.label));
+        cx.notify();
+    }
+    // Set last so "Saved"/"Switched" messages do not hide the failure.
+    if store_error.is_some() {
+        this.state.conn_status_msg = store_error;
         cx.notify();
     }
 }

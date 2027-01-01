@@ -119,7 +119,7 @@ To connect Arch Linux to your main Windows 11 Hermes machine over SSH:
 
 - For contributor and agent guidelines, see [AGENTS.md](AGENTS.md).
 - `Cargo.toml` aliases `gpui` to `gpui-ce = "0.3.0"` because upstream `gpui-macros 0.3.0` calls unstable `str::trim_prefix` on stable `rustc 1.99.1`.
-- Never writes to Electron's `gateway-connections.json` or `ui-preferences.json`; remote tokens are stored in Windows Credential Manager (`Tinklight:conn:<id>`).
+- Never writes to Electron's `gateway-connections.json` or `ui-preferences.json`; remote tokens are stored in Windows Credential Manager (`Tinklight:conn:<id>`) or, on Linux, the keyring via `secret-tool` (libsecret). Without a working Linux keyring, new app-owned tokens are not saved (no plaintext fallback); existing legacy token files are still read. Connections shared with Hermes keep using its token file.
 - Pushes to `main` that pass CI automatically update the rolling `latest` GitHub pre-release; `v*` tags create full versioned releases.
 
 ## License
