@@ -47,9 +47,16 @@ pub fn render_page(
             div()
                 .w_full()
                 .min_w_0()
-                .when(view.state.active_page != ActivePage::Board, |d| {
-                    d.max_w(px(760.0))
+                .when(view.state.active_page == ActivePage::Settings, |d| {
+                    d.max_w(hermes_theme::ui_px(1080.0))
                 })
+                .when(
+                    !matches!(
+                        view.state.active_page,
+                        ActivePage::Board | ActivePage::Settings
+                    ),
+                    |d| d.max_w(hermes_theme::ui_px(860.0)),
+                )
                 .flex()
                 .flex_col()
                 .gap(px(20.0))
@@ -100,7 +107,7 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
             div()
                 .id("set-wp-none")
                 .cursor_pointer()
-                .w(px(108.0))
+                .w(hermes_theme::ui_px(112.0))
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
@@ -125,7 +132,7 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
                 .child(
                     div()
                         .w_full()
-                        .h(px(56.0))
+                        .h(hermes_theme::ui_px(58.0))
                         .rounded(px(5.0))
                         .bg(to_hsla(p.stage))
                         .border_1()
@@ -156,7 +163,7 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
             div()
                 .id(SharedString::from(format!("set-wp-{pid}")))
                 .cursor_pointer()
-                .w(px(108.0))
+                .w(hermes_theme::ui_px(112.0))
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
@@ -182,7 +189,7 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
                 .child(
                     div()
                         .w_full()
-                        .h(px(56.0))
+                        .h(hermes_theme::ui_px(58.0))
                         .rounded(px(5.0))
                         .overflow_hidden()
                         .bg(to_hsla(p.stage))
@@ -228,7 +235,7 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
             div()
                 .id(SharedString::from(format!("set-wp-custom-{ci}")))
                 .cursor_pointer()
-                .w(px(108.0))
+                .w(hermes_theme::ui_px(112.0))
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
@@ -255,7 +262,7 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
                 .child(
                     div()
                         .w_full()
-                        .h(px(56.0))
+                        .h(hermes_theme::ui_px(58.0))
                         .rounded(px(5.0))
                         .overflow_hidden()
                         .bg(to_hsla(p.stage))
@@ -325,7 +332,7 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
         div()
             .id("set-wp-upload")
             .cursor_pointer()
-            .w(px(108.0))
+            .w(hermes_theme::ui_px(112.0))
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -343,7 +350,7 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
             .child(
                 div()
                     .w_full()
-                    .h(px(56.0))
+                    .h(hermes_theme::ui_px(58.0))
                     .rounded(px(5.0))
                     .bg(to_hsla(p.surface_keycap))
                     .border_1()
@@ -384,8 +391,8 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
                     div()
                         .id("set-wp-size-info")
                         .cursor_pointer()
-                        .w(px(16.0))
-                        .h(px(16.0))
+                        .w(hermes_theme::ui_px(18.0))
+                        .h(hermes_theme::ui_px(18.0))
                         .rounded(px(999.0))
                         .bg(to_hsla(p.surface_keycap))
                         .border_1()
@@ -414,7 +421,8 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
             .gap(px(8.0))
             .child(
                 div()
-                    .w(px(76.0))
+                    .w(hermes_theme::ui_px(86.0))
+                    .flex_shrink_0()
                     .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
                     .child("Visibility"),
@@ -458,7 +466,8 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
             .gap(px(8.0))
             .child(
                 div()
-                    .w(px(76.0))
+                    .w(hermes_theme::ui_px(86.0))
+                    .flex_shrink_0()
                     .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
                     .child("Blur"),
@@ -501,7 +510,8 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
             .gap(px(8.0))
             .child(
                 div()
-                    .w(px(76.0))
+                    .w(hermes_theme::ui_px(86.0))
+                    .flex_shrink_0()
                     .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
                     .child("Scope"),
@@ -552,7 +562,8 @@ fn render_wallpaper_settings(view: &HermesAppView, cx: &mut Context<HermesAppVie
             .gap(px(8.0))
             .child(
                 div()
-                    .w(px(76.0))
+                    .w(hermes_theme::ui_px(86.0))
+                    .flex_shrink_0()
                     .text_size(hermes_theme::ui_px(TYPE_META))
                     .text_color(to_hsla(p.text_secondary))
                     .child("Auto-theme"),
@@ -808,7 +819,7 @@ fn render_settings(
                 )
                 .child(
                     div()
-                        .min_w(px(46.0))
+                        .min_w(hermes_theme::ui_px(54.0))
                         .flex()
                         .justify_center()
                         .font_family(FONT_MONO)
@@ -901,7 +912,7 @@ fn render_settings(
     ];
 
     let mut nav_col = div()
-        .w(px(200.0))
+        .w(hermes_theme::ui_px(210.0))
         .flex_shrink_0()
         .flex()
         .flex_col()
@@ -949,6 +960,8 @@ fn render_settings(
                         } else {
                             p.text_secondary
                         }))
+                        .min_w_0()
+                        .truncate()
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _win, cx| {
                             this.state.settings_tab = tab;
@@ -1018,7 +1031,7 @@ fn render_settings(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .max_w(px(760.0))
+                        .max_w(hermes_theme::ui_px(820.0))
                         .flex()
                         .flex_col()
                         .gap(px(16.0))
@@ -1096,6 +1109,8 @@ fn render_settings(
             )
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1108,6 +1123,8 @@ fn render_settings(
                     .border_color(to_hsla(p.stroke_hairline))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
@@ -1127,6 +1144,7 @@ fn render_settings(
                     .child(
                         div()
                             .id("set-bot-tint-toggle")
+                            .flex_shrink_0()
                             .cursor_pointer()
                             .px(px(12.0))
                             .py(px(5.0))
@@ -1289,7 +1307,7 @@ fn render_settings(
                                 )
                                 .child(
                                     div()
-                                        .min_w(px(50.0))
+                                        .min_w(hermes_theme::ui_px(54.0))
                                         .flex()
                                         .justify_center()
                                         .font_family(FONT_MONO)
@@ -1356,18 +1374,22 @@ fn render_settings(
             let sfx_on = view.state.prefs.sound_effects;
             d.child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .p(px(16.0))
+                    .p(px(14.0))
                     .rounded(px(10.0))
                     .bg(to_hsla(p.surface_machine))
                     .border_1()
                     .border_color(to_hsla(p.stroke_hairline))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
@@ -1388,6 +1410,7 @@ fn render_settings(
                         div()
                             .flex()
                             .flex_row()
+                            .flex_shrink_0()
                             .items_center()
                             .gap(px(6.0))
                             .child(
@@ -1445,11 +1468,15 @@ fn render_settings(
             .child({
             let smooth_on = view.state.prefs.smooth_animations;
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
-                .p(px(12.0))
-                .rounded(px(8.0))
+                .p(px(14.0))
+                .rounded(px(10.0))
                 .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
                 .gap(px(8.0))
                 .child(
                     div()
@@ -1457,9 +1484,11 @@ fn render_settings(
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(px(12.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_size(hermes_theme::ui_px(TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Smooth chat animations"),
@@ -1468,6 +1497,7 @@ fn render_settings(
                             div()
                                 .flex()
                                 .flex_row()
+                                .flex_shrink_0()
                                 .items_center()
                                 .gap(px(6.0))
                                 .child(
@@ -1533,21 +1563,29 @@ fn render_settings(
         })
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .p(px(12.0))
-                .rounded(px(8.0))
+                .gap(px(12.0))
+                .p(px(14.0))
+                .rounded(px(10.0))
                 .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_size(hermes_theme::ui_px(TYPE_BODY))
                         .child("Show message timestamps"),
                 )
                 .child(
                     div()
                         .id("set-ts-toggle")
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .px(px(10.0))
                         .py(px(4.0))
@@ -1573,15 +1611,22 @@ fn render_settings(
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .p(px(12.0))
-                .rounded(px(8.0))
+                .gap(px(12.0))
+                .p(px(14.0))
+                .rounded(px(10.0))
                 .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -1601,6 +1646,7 @@ fn render_settings(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_shrink_0()
                         .items_center()
                         .gap(px(6.0))
                         .child(
@@ -1672,7 +1718,7 @@ fn render_settings(
                 })
                 .unwrap_or_else(|| "Detecting local device…".to_string());
             let cur_mode = view.state.prefs.device_bridge_mode;
-            let mut mode_btns = div().flex().flex_row().gap(px(4.0));
+            let mut mode_btns = div().flex().flex_row().flex_shrink_0().gap(px(4.0));
             for (mi, (label, mode)) in [
                 ("Off", hermes_host::DeviceBridgeDefaultMode::Off),
                 ("Ask", hermes_host::DeviceBridgeDefaultMode::Ask),
@@ -1717,21 +1763,27 @@ fn render_settings(
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             let mut box_el = div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
                 .p(px(12.0))
                 .rounded(px(8.0))
                 .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(px(12.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.0))
@@ -1775,6 +1827,9 @@ fn render_settings(
                             .text_size(hermes_theme::ui_px(11.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .font_family(FONT_MONO)
                                     .text_color(to_hsla(p.text_secondary))
                                     .child(key),
@@ -1783,6 +1838,7 @@ fn render_settings(
                                 div()
                                     .flex()
                                     .flex_row()
+                                    .flex_shrink_0()
                                     .gap(px(4.0))
                                     .child(
                                         div()
@@ -1858,16 +1914,22 @@ fn render_settings(
                 .unwrap_or_else(|| "https://github.com/rossampro/tinklight/releases".to_string());
             let checking = view.state.app_update_checking;
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(px(12.0))
                 .p(px(12.0))
                 .rounded(px(8.0))
                 .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -1892,6 +1954,7 @@ fn render_settings(
                     div()
                         .flex()
                         .flex_row()
+                        .flex_shrink_0()
                         .gap(px(6.0))
                         .when_some(
                             if cfg!(target_os = "linux") {
@@ -1970,15 +2033,22 @@ fn render_settings(
         .when(is_behavior, |d| {
         d.child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .p(px(12.0))
-                .rounded(px(8.0))
+                .gap(px(12.0))
+                .p(px(14.0))
+                .rounded(px(10.0))
                 .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -1997,6 +2067,7 @@ fn render_settings(
                 .child(
                     div()
                         .id("set-hotkey-toggle")
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .px(px(10.0))
                         .py(px(4.0))
@@ -2027,15 +2098,22 @@ fn render_settings(
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .p(px(12.0))
-                .rounded(px(8.0))
+                .gap(px(12.0))
+                .p(px(14.0))
+                .rounded(px(10.0))
                 .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -2054,6 +2132,7 @@ fn render_settings(
                 .child(
                     div()
                         .id("set-tray-toggle")
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .px(px(10.0))
                         .py(px(4.0))
@@ -2084,15 +2163,22 @@ fn render_settings(
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .p(px(12.0))
-                .rounded(px(8.0))
+                .gap(px(12.0))
+                .p(px(14.0))
+                .rounded(px(10.0))
                 .bg(to_hsla(p.surface_machine))
+                .border_1()
+                .border_color(to_hsla(p.stroke_hairline))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -2111,6 +2197,7 @@ fn render_settings(
                 .child(
                     div()
                         .id("set-autostart-toggle")
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .px(px(10.0))
                         .py(px(4.0))
@@ -2598,6 +2685,8 @@ fn render_settings(
                         .py(px(4.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_size(hermes_theme::ui_px(TYPE_META))
                                 .child(format!(
                                     "{label} Â· {}",
@@ -2608,6 +2697,7 @@ fn render_settings(
                             div()
                                 .flex()
                                 .flex_row()
+                                .flex_shrink_0()
                                 .gap(px(6.0))
                                 .child(
                                     div()
@@ -2780,6 +2870,8 @@ fn render_settings(
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .overflow_hidden()
                         .flex()
                         .flex_col()
                         .gap(px(2.0))

@@ -8,6 +8,10 @@ use crate::state::{ActiveOverlay, ActivePage, ConnectionBanner, ProviderUsageCar
 
 pub const STATUSBAR_HEIGHT: f32 = 28.0;
 
+pub fn statusbar_height(ui_text_scale: f32) -> f32 {
+    (STATUSBAR_HEIGHT * ui_text_scale.max(1.0)).round()
+}
+
 pub fn format_statusbar_quota_chips(cards: &[ProviderUsageCard]) -> Vec<(String, f32)> {
     let mut out = Vec::new();
     for (id, label) in [
@@ -140,7 +144,7 @@ pub fn render_status_bar(
         .justify_between()
         .flex_shrink_0()
         .w_full()
-        .h(px(STATUSBAR_HEIGHT))
+        .h(px(statusbar_height(view.state.prefs.ui_text_scale)))
         .px(px(10.0))
         .bg(to_hsla(bar_bg))
         .border_t_1()
@@ -189,7 +193,7 @@ pub fn render_status_bar(
                     div()
                         .id("sb-workspace")
                         .cursor_pointer()
-                        .max_w(px(180.0))
+                        .max_w(hermes_theme::ui_px(180.0))
                         .truncate()
                         .px(px(6.0))
                         .py(px(2.0))
@@ -209,7 +213,7 @@ pub fn render_status_bar(
                 .when_some(git_branch, |d, branch| {
                     d.child(
                         div()
-                            .max_w(px(160.0))
+                            .max_w(hermes_theme::ui_px(160.0))
                             .truncate()
                             .text_color(to_hsla(p.text_brand))
                             .child(format!("@{branch}")),
@@ -218,7 +222,7 @@ pub fn render_status_bar(
                 .child(sb_sep())
                 .child(
                     div()
-                        .max_w(px(160.0))
+                        .max_w(hermes_theme::ui_px(160.0))
                         .truncate()
                         .text_color(to_hsla(p.text_quaternary))
                         .child(bot_label),
@@ -449,7 +453,7 @@ pub fn render_status_bar(
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .px(px(7.0))
                             .py(px(2.0))
                             .rounded(px(6.0))
@@ -501,7 +505,7 @@ pub fn render_status_bar(
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .gap(px(3.0))
+                                            .gap(px(5.0))
                                             .child(
                                                 div()
                                                     .w(px(5.0))
@@ -520,7 +524,7 @@ pub fn render_status_bar(
                     div()
                         .id("sb-model")
                         .cursor_pointer()
-                        .max_w(px(180.0))
+                        .max_w(hermes_theme::ui_px(180.0))
                         .truncate()
                         .px(px(7.0))
                         .py(px(2.0))
@@ -611,6 +615,14 @@ mod tests {
             banked_resets: None,
             checked_at: None,
         }
+    }
+
+    #[test]
+    fn statusbar_height_scales_above_default() {
+        assert_eq!(statusbar_height(0.85), 28.0);
+        assert_eq!(statusbar_height(1.0), 28.0);
+        assert_eq!(statusbar_height(1.3), 36.0);
+        assert_eq!(statusbar_height(1.5), 42.0);
     }
 
     #[test]

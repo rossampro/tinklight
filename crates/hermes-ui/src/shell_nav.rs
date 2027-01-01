@@ -179,11 +179,8 @@ pub fn render_global_nav(
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .w(px(if collapsed {
-            GLOBAL_NAV_COLLAPSED_WIDTH
-        } else {
-            GLOBAL_NAV_WIDTH
-        }))
+        .when(collapsed, |d| d.w(px(GLOBAL_NAV_COLLAPSED_WIDTH)))
+        .when(!collapsed, |d| d.w(hermes_theme::ui_px(GLOBAL_NAV_WIDTH)))
         .h_full()
         .px(px(if collapsed { 6.0 } else { 10.0 }))
         .py(px(10.0))

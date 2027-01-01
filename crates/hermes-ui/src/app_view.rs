@@ -26,7 +26,7 @@ use crate::primitives::{
 use crate::right_sidebar::render_right_sidebar;
 use crate::shell_nav::render_global_nav;
 use crate::shell_sidebar::render_sidebar;
-use crate::shell_statusbar::{STATUSBAR_HEIGHT, render_status_bar};
+use crate::shell_statusbar::{render_status_bar, statusbar_height};
 use crate::shell_titlebar::render_titlebar;
 use crate::state::{
     ActiveOverlay, ActivePage, AppState, ChatMessage, ConnectionBanner, RightPaneTab, SessionKey,
@@ -4373,7 +4373,10 @@ impl HermesAppView {
             };
             let top_y = (TITLEBAR_HEIGHT + 36.0 + 36.0 + tab_strip_h + err_h) as f64;
             let x = (f32::from(vp.width) - pane_w).max(0.0) as f64;
-            let h = (f32::from(vp.height) - top_y as f32 - STATUSBAR_HEIGHT).max(120.0) as f64;
+            let h = (f32::from(vp.height)
+                - top_y as f32
+                - statusbar_height(self.state.prefs.ui_text_scale))
+            .max(120.0) as f64;
             self.last_preview_bounds = Some((x, top_y, pane_w as f64, h));
             self.ensure_preview_watcher(cx);
 
