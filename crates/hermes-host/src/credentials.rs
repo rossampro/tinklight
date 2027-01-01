@@ -1,5 +1,6 @@
-//! Windows Credential Manager wrapper for remote gateway bearer tokens.
-//! Never logs or persists plaintext secrets to disk.
+//! OS credential store wrapper (Windows Credential Manager, Linux `secret-tool`)
+//! for remote gateway tokens. Never logs secrets or writes new plaintext files;
+//! legacy Linux plaintext files are still read.
 
 pub fn credential_target(connection_id: &str) -> String {
     format!("Tinklight:conn:{connection_id}")
@@ -7,6 +8,22 @@ pub fn credential_target(connection_id: &str) -> String {
 
 pub fn encode_wide_nul(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Persists a new Linux secret through `keyring`. `legacy` is the old plaintext
+/// file for the same target.
+#[cfg(any(not(windows), test))]
+fn store_with_keyring(
+    secret: &str,
+    legacy: &std::path::Path,
+    keyring: impl FnOnce(&str) -> bool,
+) -> Result<(), String> {
+    if keyring(secret) {
+        let _ = std::fs::remove_file(legacy);
+        return Ok(());
+    }
+    // Never fall back to plaintext; any legacy file stays for read-only access.
+    Err("secure keyring unavailable: install secret-tool (libsecret) and unlock your keyring".to_string())
 }
 
 #[cfg(windows)]
@@ -133,48 +150,32 @@ mod imp {
     }
 
     pub fn store_secret(target: &str, secret: &str) -> Result<(), String> {
-        if let Ok(mut child) = Command::new("secret-tool")
-            .args([
-                "store",
-                "--label",
-                target,
-                "service",
-                "tinklight",
-                "target",
-                target,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(secret.as_bytes());
-            }
-            if child.wait().is_ok_and(|s| s.success()) {
-                let stale = fallback_secret_path(target);
-                if stale.exists() {
-                    let _ = fs::remove_file(stale);
-                }
-                return Ok(());
-            }
-        }
-        let path = fallback_secret_path(target);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            }
-        }
-        fs::write(&path, secret.as_bytes()).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        super::store_with_keyring(secret, &fallback_secret_path(target), |secret| {
+            let Ok(mut child) = Command::new("secret-tool")
+                .args([
+                    "store",
+                    "--label",
+                    target,
+                    "service",
+                    "tinklight",
+                    "target",
+                    target,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                return false;
+            };
+            // Dropping stdin after the write closes the pipe; always reap the child.
+            let written = child
+                .stdin
+                .take()
+                .is_some_and(|mut stdin| stdin.write_all(secret.as_bytes()).is_ok());
+            let exited_ok = child.wait().is_ok_and(|s| s.success());
+            written && exited_ok
+        })
     }
 
     pub fn load_secret(target: &str) -> Option<String> {
@@ -222,7 +223,7 @@ pub fn credential_backend_name() -> &'static str {
         if which::which("secret-tool").is_ok() {
             "GNOME Keyring (secret-tool)"
         } else {
-            "Local file (0600)"
+            "Unavailable (install secret-tool)"
         }
     }
 }
@@ -237,6 +238,24 @@ mod tests {
             credential_target("remote-abc123"),
             "Tinklight:conn:remote-abc123"
         );
+    }
+
+    #[test]
+    fn keyring_failure_never_writes_plaintext_or_touches_legacy() {
+        let dir = std::env::temp_dir().join(format!("tl-cred-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("legacy");
+
+        assert!(store_with_keyring("synthetic-new", &legacy, |_| false).is_err());
+        assert!(!legacy.exists());
+
+        std::fs::write(&legacy, "synthetic-old").unwrap();
+        assert!(store_with_keyring("synthetic-new", &legacy, |_| false).is_err());
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "synthetic-old");
+
+        assert!(store_with_keyring("synthetic-new", &legacy, |_| true).is_ok());
+        assert!(!legacy.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

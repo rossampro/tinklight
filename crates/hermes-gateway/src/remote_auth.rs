@@ -33,7 +33,6 @@ fn oauth_keyring_target(conn_id: &str) -> String {
     format!("{}:oauth", hermes_host::credential_target(conn_id))
 }
 
-#[cfg(not(test))]
 fn serialize_token_set(set: &StoredTokenSet) -> Result<String, String> {
     let mut entry = json!({
         "accessToken": set.access_token,
@@ -122,10 +121,41 @@ fn write_oauth_token_for_conn(
     token_set: &StoredTokenSet,
 ) -> Result<(), String> {
     #[cfg(not(test))]
+    let result = write_oauth_token_with(
+        conn,
+        tokens_path,
+        raw_id,
+        token_set,
+        cfg!(windows),
+        hermes_host::store_secret,
+    );
+    // Unit tests must never reach the real OS keyring.
+    #[cfg(test)]
+    let result = {
+        let _ = conn;
+        write_stored_token_to_path(tokens_path, raw_id, token_set)
+    };
+    result
+}
+
+/// Shared Hermes connections keep using the shared token file. App-owned ones go
+/// to the OS keyring; `file_fallback` (Windows only) allows the token file if that
+/// write fails.
+fn write_oauth_token_with(
+    conn: &SavedConnection,
+    tokens_path: &Path,
+    raw_id: &str,
+    token_set: &StoredTokenSet,
+    file_fallback: bool,
+    store: impl FnOnce(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
     if shared_connection_id(conn).is_none() {
         let encoded = serialize_token_set(token_set)?;
-        if hermes_host::store_secret(&oauth_keyring_target(&conn.id), &encoded).is_ok() {
+        let Err(err) = store(&oauth_keyring_target(&conn.id), &encoded) else {
             return Ok(());
+        };
+        if !file_fallback {
+            return Err(err);
         }
         hermes_host::log_line(
             "WARN",
@@ -135,7 +165,6 @@ fn write_oauth_token_for_conn(
             ),
         );
     }
-    let _ = conn;
     write_stored_token_to_path(tokens_path, raw_id, token_set)
 }
 
@@ -1243,9 +1272,9 @@ mod tests {
     #[test]
     fn build_ws_url_with_query_param_handles_schemes_paths_and_encoding() {
         assert_eq!(
-            build_ws_url_with_query_param("https://leviathan.ts.net/", "ticket", "a+b/c=1")
+            build_ws_url_with_query_param("https://gateway.example.com/", "ticket", "a+b/c=1")
                 .unwrap(),
-            "wss://leviathan.ts.net/api/ws?ticket=a%2Bb%2Fc%3D1"
+            "wss://gateway.example.com/api/ws?ticket=a%2Bb%2Fc%3D1"
         );
         assert_eq!(
             build_ws_url_with_query_param("http://127.0.0.1:9120", "ticket", "tok_1").unwrap(),
@@ -1303,14 +1332,14 @@ mod tests {
             provider: "nous".to_string(),
             user_id: "u2".to_string(),
             login_id: Some("native:123".to_string()),
-            base_url: "https://leviathan.tail57572b.ts.net".to_string(),
+            base_url: "https://gateway.example.com".to_string(),
         };
         write_stored_token_to_path(&path, "leviathan", &updated).unwrap();
 
         let read_back = read_stored_token_from_path(
             &path,
             "leviathan",
-            "https://leviathan.tail57572b.ts.net/",
+            "https://gateway.example.com/",
         )
         .unwrap();
         assert_eq!(read_back, updated);
@@ -1339,12 +1368,12 @@ mod tests {
         assert_eq!(challenge, b64url_no_pad(&Sha256::digest(verifier.as_bytes())));
 
         let url = build_native_authorize_url(
-            "https://leviathan.tail57572b.ts.net/",
+            "https://gateway.example.com/",
             "chal_1",
             "http://127.0.0.1:41234/callback",
             "st_1",
         );
-        assert!(url.starts_with("https://leviathan.tail57572b.ts.net/auth/native/authorize?"));
+        assert!(url.starts_with("https://gateway.example.com/auth/native/authorize?"));
         assert!(url.contains("code_challenge=chal_1"));
         assert!(url.contains("code_challenge_method=S256"));
         assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback"));
@@ -1503,5 +1532,38 @@ mod tests {
             }
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oauth_keyring_failure_only_writes_file_when_allowed_or_shared() {
+        let dir = std::env::temp_dir().join(format!("tl-oauth-store-{}", std::process::id()));
+        let path = dir.join(TOKENS_FILENAME);
+        let set = StoredTokenSet {
+            access_token: "synthetic-access".into(),
+            refresh_token: "synthetic-refresh".into(),
+            expires_at: 0,
+            provider: String::new(),
+            user_id: String::new(),
+            login_id: None,
+            base_url: String::new(),
+        };
+        let mut conn = SavedConnection {
+            id: "remote-synthetic".into(),
+            ..SavedConnection::local_default()
+        };
+        conn.shared_id = None;
+        let fail = |_: &str, _: &str| Err("synthetic keyring failure".to_string());
+
+        assert!(write_oauth_token_with(&conn, &path, "id", &set, false, fail).is_err());
+        assert!(!path.exists());
+
+        assert!(write_oauth_token_with(&conn, &path, "id", &set, true, fail).is_ok());
+        assert!(path.exists());
+        fs::remove_file(&path).unwrap();
+
+        conn.shared_id = Some("synthetic-shared".into());
+        assert!(write_oauth_token_with(&conn, &path, "id", &set, false, fail).is_ok());
+        assert!(path.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
