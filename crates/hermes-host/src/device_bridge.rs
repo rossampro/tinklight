@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,7 @@ pub const DEVICE_CANNOT_RUN: i64 = 4500;
 
 pub const DEVICE_GRANT_TTL_SECS: u64 = 12 * 60 * 60;
 pub const DEVICE_EXEC_OUTPUT_CAP: usize = 1024 * 1024;
+pub const DEVICE_EXEC_DRAIN_MS: u64 = 250;
 pub const DEVICE_EXEC_TIMEOUT_EXIT: i32 = 124;
 pub const DEVICE_EXEC_CANCEL_EXIT: i32 = 130;
 
@@ -57,6 +58,8 @@ pub struct DeviceFacts {
     pub cwd: String,
     pub temp_dir: String,
     pub computer_use: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cua_driver: Option<String>,
     pub app_version: String,
 }
 
@@ -178,36 +181,182 @@ fn detect_os_and_version() -> (&'static str, String) {
     }
 }
 
-pub fn find_cua_driver() -> Option<String> {
-    let names = if cfg!(windows) {
-        ["cua-driver.exe", "cua-driver"]
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < ab.len() && j < bb.len() {
+        if ab[i].is_ascii_digit() && bb[j].is_ascii_digit() {
+            let a_start = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let b_start = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let a_num = &ab[a_start..i];
+            let b_num = &bb[b_start..j];
+            let a_trim = &a_num[a_num.iter().position(|&c| c != b'0').unwrap_or(a_num.len())..];
+            let b_trim = &b_num[b_num.iter().position(|&c| c != b'0').unwrap_or(b_num.len())..];
+            let ord = a_trim
+                .len()
+                .cmp(&b_trim.len())
+                .then_with(|| a_trim.cmp(b_trim))
+                .then_with(|| a_num.len().cmp(&b_num.len()));
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        } else {
+            let ord = ab[i].cmp(&bb[j]);
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    ab.len().cmp(&bb.len())
+}
+
+fn parent_dir_for_platform(path: &str, is_windows: bool) -> Option<&str> {
+    let sep_pos = if is_windows {
+        path.rfind(['\\', '/'])
     } else {
-        ["cua-driver", "cua-driver.exe"]
+        path.rfind('/')
     };
-    let tools_dir = crate::paths::hermes_root().join("tools");
-    if let Ok(entries) = std::fs::read_dir(&tools_dir) {
-        let mut dirs: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_dir()
-                    && p.file_name()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|n| n.starts_with("cua-driver-"))
-            })
-            .collect();
-        dirs.sort();
-        dirs.reverse();
-        for dir in dirs {
-            for name in names {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return Some(candidate.to_string_lossy().to_string());
+    let pos = sep_pos?;
+    let parent = &path[..pos];
+    if parent.is_empty() {
+        None
+    } else {
+        Some(parent)
+    }
+}
+
+fn is_stripped_device_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.contains("TOKEN")
+        || upper.contains("SECRET")
+        || upper.contains("PASSWORD")
+        || upper.contains("PASSWD")
+        || upper.contains("CREDENTIAL")
+        || upper.ends_with("_KEY")
+        || upper.starts_with("HERMES_")
+        || upper.starts_with("NPM_CONFIG_")
+        || upper.starts_with("NPM_PACKAGE_")
+        || upper.starts_with("PNPM_CONFIG_")
+        || upper.starts_with("ELECTRON_")
+}
+
+/// Sanitize environment variables for `device.exec`, prepend the chosen `cua-driver`
+/// directory to `PATH`, and add MSYS path-conversion opt-outs on Windows.
+pub fn build_device_exec_env(
+    base: impl IntoIterator<Item = (String, String)>,
+    is_windows: bool,
+    cua_driver: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = base
+        .into_iter()
+        .filter(|(k, _)| !is_stripped_device_env_key(k))
+        .collect();
+
+    if let Some(driver) = cua_driver
+        && let Some(dir) = parent_dir_for_platform(driver, is_windows)
+    {
+        let sep = if is_windows { ';' } else { ':' };
+        let prefix = format!("{dir}{sep}");
+        if let Some((_, val)) = env.iter_mut().find(|(k, _)| {
+            if is_windows {
+                k.eq_ignore_ascii_case("PATH")
+            } else {
+                k == "PATH"
+            }
+        }) {
+            if val.is_empty() {
+                *val = dir.to_string();
+            } else if val != dir && !val.starts_with(&prefix) {
+                *val = format!("{dir}{sep}{val}");
+            }
+        } else {
+            env.push(("PATH".to_string(), dir.to_string()));
+        }
+    }
+
+    if is_windows {
+        if !env
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("MSYS_NO_PATHCONV"))
+        {
+            env.push(("MSYS_NO_PATHCONV".to_string(), "1".to_string()));
+        }
+        if !env
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("MSYS2_ARG_CONV_EXCL"))
+        {
+            env.push(("MSYS2_ARG_CONV_EXCL".to_string(), "*".to_string()));
+        }
+    }
+
+    env
+}
+
+pub fn find_cua_driver() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let rel_candidates = [
+        "CuaDriver.app/Contents/MacOS/cua-driver",
+        "cua-driver",
+        "cua-driver.exe",
+    ];
+    #[cfg(windows)]
+    let rel_candidates = ["cua-driver.exe", "cua-driver"];
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let rel_candidates = ["cua-driver", "cua-driver.exe"];
+
+    let mut tool_roots = vec![crate::paths::hermes_root().join("tools")];
+    #[cfg(windows)]
+    {
+        if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
+            let fallback = PathBuf::from(local_appdata).join("hermes").join("tools");
+            if !tool_roots.iter().any(|r| r == &fallback) {
+                tool_roots.push(fallback);
+            }
+        }
+    }
+
+    for tools_dir in tool_roots {
+        if let Ok(entries) = std::fs::read_dir(&tools_dir) {
+            let mut dirs: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|n| n.starts_with("cua-driver-"))
+                })
+                .collect();
+            dirs.sort_by(|a, b| {
+                let an = a.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let bn = b.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                natural_cmp(bn, an)
+            });
+            for dir in dirs {
+                for rel in rel_candidates {
+                    let candidate = dir.join(rel);
+                    if candidate.is_file() {
+                        return Some(candidate.to_string_lossy().to_string());
+                    }
                 }
             }
         }
     }
-    for name in names {
+
+    let path_names = if cfg!(windows) {
+        ["cua-driver.exe", "cua-driver"]
+    } else {
+        ["cua-driver", "cua-driver.exe"]
+    };
+    for name in path_names {
         if let Ok(found) = which::which(name) {
             return Some(found.to_string_lossy().to_string());
         }
@@ -232,6 +381,7 @@ pub fn detect_device_facts(device_id: &str, app_version: &str) -> DeviceFacts {
     let cwd = shell_path(&home, is_windows);
     let temp_dir = shell_path(&temp, is_windows);
     let arch = std::env::consts::ARCH.to_string();
+    let cua_driver = find_cua_driver();
 
     DeviceFacts {
         device_id: device_id.to_string(),
@@ -246,7 +396,8 @@ pub fn detect_device_facts(device_id: &str, app_version: &str) -> DeviceFacts {
         shell_available,
         cwd,
         temp_dir,
-        computer_use: find_cua_driver().is_some(),
+        computer_use: cua_driver.is_some(),
+        cua_driver,
         app_version: app_version.to_string(),
     }
 }
@@ -291,11 +442,22 @@ fn quote_posix(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn script_for(command: &str, cwd: Option<&str>) -> String {
-    match cwd.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(dir) => format!("cd -- {} || exit 126\n{command}", quote_posix(dir)),
-        None => command.to_string(),
+fn script_for(command: &str, cwd: Option<&str>, cua_driver_dir_posix: Option<&str>) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(dir) = cua_driver_dir_posix
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let qdir = quote_posix(dir);
+        lines.push(format!(
+            "case \"${{PATH-}}\" in {qdir}|{qdir}:*) ;; *) export PATH={qdir}\"${{PATH:+:$PATH}}\" ;; esac"
+        ));
     }
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("cd -- {} || exit 126", quote_posix(dir)));
+    }
+    lines.push(command.to_string());
+    lines.join("\n")
 }
 
 struct DeviceGrant {
@@ -590,7 +752,7 @@ impl DeviceAuthority {
     ) -> Result<Value, (i64, String)> {
         let agent_key = Self::agent_key(connection_id, profile);
         let cancel = Arc::new(AtomicBool::new(false));
-        let shell = {
+        let (shell, home, mut cua_driver) = {
             let mut g = self
                 .inner
                 .lock()
@@ -645,20 +807,42 @@ impl DeviceAuthority {
                     cancel: cancel.clone(),
                 },
             );
-            shell
+            (shell, g.facts.home.clone(), g.facts.cua_driver.clone())
         };
         let _guard = RunningGuard {
             inner: self.inner.clone(),
             exec_id: exec_id.to_string(),
         };
 
-        let script = script_for(command, cwd);
+        if cua_driver
+            .as_deref()
+            .is_none_or(|p| !std::path::Path::new(p).is_file())
+        {
+            cua_driver = find_cua_driver();
+        }
+        let env_pairs = build_device_exec_env(
+            std::env::vars(),
+            cfg!(windows),
+            cua_driver.as_deref(),
+        );
+        let cua_dir_posix = cua_driver
+            .as_deref()
+            .and_then(|p| parent_dir_for_platform(p, cfg!(windows)))
+            .map(|d| shell_path(d, cfg!(windows)))
+            .filter(|s| !s.is_empty());
+
+        let script = script_for(command, cwd, cua_dir_posix.as_deref());
         let flag = if login { "-lc" } else { "-c" };
         let mut cmd = Command::new(&shell);
         cmd.args([flag, &script])
+            .env_clear()
+            .envs(env_pairs)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if !home.is_empty() && std::path::Path::new(&home).is_dir() {
+            cmd.current_dir(&home);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -682,37 +866,39 @@ impl DeviceAuthority {
         }
 
         let buf = Arc::new(Mutex::new(TailBuffer::new(DEVICE_EXEC_OUTPUT_CAP)));
+        let collecting = Arc::new(AtomicBool::new(true));
         let out_pipe = child.stdout.take();
         let err_pipe = child.stderr.take();
+        let initial_pipes = usize::from(out_pipe.is_some()) + usize::from(err_pipe.is_some());
+        let active_pipes = Arc::new((Mutex::new(initial_pipes), Condvar::new()));
 
-        let out_handle = out_pipe.map(|mut pipe| {
-            let b = buf.clone();
-            std::thread::spawn(move || {
-                let mut chunk = [0u8; 8192];
-                while let Ok(n) = pipe.read(&mut chunk) {
-                    if n == 0 {
-                        break;
+        let spawn_reader = |pipe: Option<Box<dyn Read + Send>>| {
+            if let Some(mut p) = pipe {
+                let b = buf.clone();
+                let col = collecting.clone();
+                let ap = active_pipes.clone();
+                std::thread::spawn(move || {
+                    let mut chunk = [0u8; 8192];
+                    while let Ok(n) = p.read(&mut chunk) {
+                        if n == 0 {
+                            break;
+                        }
+                        if col.load(Ordering::Acquire)
+                            && let Ok(mut guard) = b.lock()
+                        {
+                            guard.push(&chunk[..n]);
+                        }
                     }
-                    if let Ok(mut guard) = b.lock() {
-                        guard.push(&chunk[..n]);
+                    let (lock, cvar) = &*ap;
+                    if let Ok(mut count) = lock.lock() {
+                        *count = count.saturating_sub(1);
+                        cvar.notify_all();
                     }
-                }
-            })
-        });
-        let err_handle = err_pipe.map(|mut pipe| {
-            let b = buf.clone();
-            std::thread::spawn(move || {
-                let mut chunk = [0u8; 8192];
-                while let Ok(n) = pipe.read(&mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
-                    if let Ok(mut guard) = b.lock() {
-                        guard.push(&chunk[..n]);
-                    }
-                }
-            })
-        });
+                });
+            }
+        };
+        spawn_reader(out_pipe.map(|p| Box::new(p) as Box<dyn Read + Send>));
+        spawn_reader(err_pipe.map(|p| Box::new(p) as Box<dyn Read + Send>));
 
         let clamped_s = timeout_s.clamp(1, 86_400);
         let deadline = Instant::now() + Duration::from_secs(clamped_s);
@@ -737,12 +923,19 @@ impl DeviceAuthority {
             }
         };
 
-        if let Some(h) = out_handle {
-            let _ = h.join();
+        // Drain stdout/stderr briefly after shell exit without hanging on background daemons
+        // (such as `cua-driver serve` or `nohup ... &`) that inherit the pipes.
+        {
+            let (lock, cvar) = &*active_pipes;
+            if let Ok(count) = lock.lock() {
+                let _ = cvar.wait_timeout_while(
+                    count,
+                    Duration::from_millis(DEVICE_EXEC_DRAIN_MS),
+                    |c| *c > 0,
+                );
+            }
         }
-        if let Some(h) = err_handle {
-            let _ = h.join();
-        }
+        collecting.store(false, Ordering::Release);
 
         let (mut text, truncated) = buf
             .lock()
@@ -809,6 +1002,103 @@ mod tests {
         tb.push("é!".as_bytes()); // 3 bytes; keeps last 5 bytes cleanly
         assert!(tb.truncated);
         assert_eq!(tb.text(), "loé!");
+    }
+
+    #[test]
+    fn natural_cmp_orders_cua_driver_versions() {
+        assert_eq!(
+            natural_cmp("cua-driver-0.82.1", "cua-driver-0.9.0"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            natural_cmp("cua-driver-0.100.0", "cua-driver-0.82.1"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            natural_cmp("cua-driver-0.82.1", "cua-driver-0.82.1"),
+            std::cmp::Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn build_device_exec_env_prepends_cua_driver_strips_secrets_and_sets_msys_defaults() {
+        let win_env = build_device_exec_env(
+            vec![
+                ("Path".to_string(), r"C:\Windows\System32".to_string()),
+                ("HOME".to_string(), r"C:\Users\Ross".to_string()),
+                ("HERMES_TOKEN".to_string(), "secret".to_string()),
+                ("OPENAI_API_KEY".to_string(), "sk-123".to_string()),
+                ("APP_SECRET".to_string(), "shh".to_string()),
+                ("DB_PASSWORD".to_string(), "pw".to_string()),
+                ("npm_config_foo".to_string(), "bar".to_string()),
+            ],
+            true,
+            Some(r"C:\Users\Ross\AppData\Local\hermes\tools\cua-driver-0.82.1-win32-x64\cua-driver.exe"),
+        );
+        let win_map: HashMap<String, String> = win_env.into_iter().collect();
+        assert_eq!(
+            win_map.get("Path").map(String::as_str),
+            Some(r"C:\Users\Ross\AppData\Local\hermes\tools\cua-driver-0.82.1-win32-x64;C:\Windows\System32")
+        );
+        assert_eq!(win_map.get("MSYS_NO_PATHCONV").map(String::as_str), Some("1"));
+        assert_eq!(win_map.get("MSYS2_ARG_CONV_EXCL").map(String::as_str), Some("*"));
+        assert!(!win_map.contains_key("HERMES_TOKEN"));
+        assert!(!win_map.contains_key("OPENAI_API_KEY"));
+        assert!(!win_map.contains_key("APP_SECRET"));
+        assert!(!win_map.contains_key("DB_PASSWORD"));
+        assert!(!win_map.contains_key("npm_config_foo"));
+        assert_eq!(win_map.get("HOME").map(String::as_str), Some(r"C:\Users\Ross"));
+
+        let win_existing = build_device_exec_env(
+            vec![
+                ("MSYS_NO_PATHCONV".to_string(), "0".to_string()),
+                ("MSYS2_ARG_CONV_EXCL".to_string(), "/foo".to_string()),
+            ],
+            true,
+            None,
+        );
+        let win_existing_map: HashMap<String, String> = win_existing.into_iter().collect();
+        assert_eq!(
+            win_existing_map.get("MSYS_NO_PATHCONV").map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(
+            win_existing_map.get("MSYS2_ARG_CONV_EXCL").map(String::as_str),
+            Some("/foo")
+        );
+
+        let linux_env = build_device_exec_env(
+            vec![
+                ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+                ("HOME".to_string(), "/home/rossam".to_string()),
+            ],
+            false,
+            Some("/home/rossam/.hermes/tools/cua-driver-0.82.1-linux-x64/cua-driver"),
+        );
+        let linux_map: HashMap<String, String> = linux_env.into_iter().collect();
+        assert_eq!(
+            linux_map.get("PATH").map(String::as_str),
+            Some("/home/rossam/.hermes/tools/cua-driver-0.82.1-linux-x64:/usr/bin:/bin")
+        );
+        assert!(!linux_map.contains_key("MSYS_NO_PATHCONV"));
+        assert!(!linux_map.contains_key("MSYS2_ARG_CONV_EXCL"));
+    }
+
+    #[test]
+    fn script_for_prepends_cua_driver_path_and_cwd() {
+        let script = script_for(
+            "cua-driver status",
+            Some("/c/Users/Ross/my work"),
+            Some("/c/Users/Ross/AppData/Local/hermes/tools/cua driver"),
+        );
+        let lines: Vec<&str> = script.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[0],
+            "case \"${PATH-}\" in '/c/Users/Ross/AppData/Local/hermes/tools/cua driver'|'/c/Users/Ross/AppData/Local/hermes/tools/cua driver':*) ;; *) export PATH='/c/Users/Ross/AppData/Local/hermes/tools/cua driver'\"${PATH:+:$PATH}\" ;; esac"
+        );
+        assert_eq!(lines[1], "cd -- '/c/Users/Ross/my work' || exit 126");
+        assert_eq!(lines[2], "cua-driver status");
     }
 
     #[test]
