@@ -8690,8 +8690,10 @@ pub(crate) fn format_reasoning_display(raw: &str) -> String {
         let open = format!("<{tag}>");
         let close = format!("</{tag}>");
         if s.len() >= open.len() + close.len()
-            && s[..open.len()].eq_ignore_ascii_case(&open)
-            && s[s.len() - close.len()..].eq_ignore_ascii_case(&close)
+            && s.get(..open.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(&open))
+            && s.get(s.len() - close.len()..)
+                .is_some_and(|p| p.eq_ignore_ascii_case(&close))
         {
             s = s[open.len()..s.len() - close.len()].trim().to_string();
             break;
@@ -8749,6 +8751,20 @@ mod tests {
             Some(("Map the rust client".to_string(), Some("completed".to_string())))
         );
         assert_eq!(summarize_delegate_tool(Some("{}"), None), None);
+    }
+
+    #[test]
+    fn format_reasoning_display_handles_multibyte_utf8_boundaries() {
+        let mid = "0123456789’trailing text that is long enough";
+        assert_eq!(format_reasoning_display(mid), mid);
+
+        let tail = "012345678901234567890123456789’tail";
+        assert_eq!(format_reasoning_display(tail), tail);
+
+        assert_eq!(
+            format_reasoning_display("<Reasoning>  hello world  </REASONING>"),
+            "hello world"
+        );
     }
 
     #[test]
