@@ -614,9 +614,10 @@ const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
     flex-shrink: 0;
     font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase;
     padding: 4px 10px; border-radius: 999px;
-    background: rgba(255, 255, 255, 0.09);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    color: var(--accent); font-weight: 600;
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #f4f4ff; font-weight: 600;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
   }
   audio {
     width: 100%; height: 40px; outline: none;
@@ -640,11 +641,11 @@ const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
   const SAME_ORIGIN = __SAME_ORIGIN__;
   const ACCENT = "#__ACCENT__";
   const VIBES = {
-    off:   { label: "Off",                    bars: 0,  smooth: 0.90, gravity: 0.008, reflect: 0.0,  glow: 0,  particles: false, rainbow: false, pulse: false, bg: "none" },
-    chill: { label: "Chill Stoner Dude",      bars: 24, smooth: 0.93, gravity: 0.004, reflect: 0.22, glow: 14, particles: false, rainbow: false, pulse: false, bg: "chill" },
-    lofi:  { label: "Lo-Fi Groove",           bars: 40, smooth: 0.84, gravity: 0.010, reflect: 0.30, glow: 12, particles: false, rainbow: false, pulse: false, bg: "lofi" },
-    club:  { label: "Club Laser",             bars: 56, smooth: 0.72, gravity: 0.018, reflect: 0.45, glow: 22, particles: false, rainbow: false, pulse: true,  bg: "club" },
-    manic: { label: "Manic Pixie Dream Girl", bars: 72, smooth: 0.62, gravity: 0.024, reflect: 0.55, glow: 26, particles: true,  rainbow: true,  pulse: true,  bg: "manic" }
+    off:   { label: "Off",                    bars: 0,  rise: 0,  gravity: 0,   peakHold: 0,    peakGrav: 0,   curve: 1.5,  spread: 0.14, reflect: 0.0,  particles: false, rainbow: false, pulse: false, bg: "none" },
+    chill: { label: "Chill Stoner Dude",      bars: 24, rise: 6,  gravity: 1.5, peakHold: 0.28, peakGrav: 0.7, curve: 1.50, spread: 0.20, reflect: 0.24, particles: false, rainbow: false, pulse: false, bg: "chill" },
+    lofi:  { label: "Lo-Fi Groove",           bars: 40, rise: 11, gravity: 2.6, peakHold: 0.18, peakGrav: 1.1, curve: 1.65, spread: 0.14, reflect: 0.32, particles: false, rainbow: false, pulse: false, bg: "lofi" },
+    club:  { label: "Club Laser",             bars: 56, rise: 18, gravity: 4.0, peakHold: 0.12, peakGrav: 1.8, curve: 1.85, spread: 0.11, reflect: 0.46, particles: false, rainbow: false, pulse: true,  bg: "club" },
+    manic: { label: "Manic Pixie Dream Girl", bars: 72, rise: 24, gravity: 4.8, peakHold: 0.09, peakGrav: 2.2, curve: 1.75, spread: 0.10, reflect: 0.54, particles: true,  rainbow: true,  pulse: true,  bg: "manic" }
   };
 
   let vibeKey = VIBES["__VIBE__"] ? "__VIBE__" : "lofi";
@@ -680,8 +681,10 @@ const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
       if (!AC) return;
       audioCtx = new AC();
       analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.68;
+      analyser.fftSize = 8192;
+      analyser.minDecibels = -82;
+      analyser.maxDecibels = -18;
+      analyser.smoothingTimeConstant = 0.35;
       const src = audioCtx.createMediaElementSource(audio);
       src.connect(analyser);
       analyser.connect(audioCtx.destination);
@@ -698,10 +701,19 @@ const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
     }
   });
 
-  let bars = new Float32Array(72);
-  let peaks = new Float32Array(72);
+  const MAX_BARS = 72;
+  let bars = new Float32Array(MAX_BARS);
+  let vel = new Float32Array(MAX_BARS);
+  let rawTargets = new Float32Array(MAX_BARS);
+  let targets = new Float32Array(MAX_BARS);
+  let sortBuf = new Float32Array(MAX_BARS);
+  let peaks = new Float32Array(MAX_BARS);
+  let peakHold = new Float32Array(MAX_BARS);
+  let peakVel = new Float32Array(MAX_BARS);
   let particles = [];
+  let autoGain = 1.0;
   let t = 0;
+  let lastNow = performance.now();
 
   window.__tinkSetVibe = (next) => {
     if (!VIBES[next]) return;
@@ -709,6 +721,8 @@ const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
     badge.textContent = VIBES[vibeKey].label;
     if (vibeKey === "off") {
       particles = [];
+      vel.fill(0);
+      peakVel.fill(0);
       card.style.transform = "";
       ctx.clearRect(0, 0, width, height);
     }
@@ -733,8 +747,10 @@ const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
     ctx.restore();
   }
 
-  function frame() {
-    t += 0.016;
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+    lastNow = now;
+    t += dt;
     const cfg = VIBES[vibeKey];
     ctx.clearRect(0, 0, width, height);
 
@@ -751,58 +767,133 @@ const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
       analyser.getByteFrequencyData(freqData);
       const sr = audioCtx.sampleRate || 48000;
       const nyq = sr / 2;
-      const fMin = 30, fMax = Math.min(16000, nyq);
+      const binCount = freqData.length;
+      const fMin = 48;
+      const fMax = Math.min(15500, nyq);
+
       for (let i = 0; i < n; i++) {
         const loF = fMin * Math.pow(fMax / fMin, i / n);
         const hiF = fMin * Math.pow(fMax / fMin, (i + 1) / n);
-        let loB = Math.floor((loF / nyq) * freqData.length);
-        let hiB = Math.ceil((hiF / nyq) * freqData.length);
-        loB = Math.max(0, Math.min(freqData.length - 1, loB));
-        hiB = Math.max(loB + 1, Math.min(freqData.length, hiB));
-        let sum = 0;
-        for (let b = loB; b < hiB; b++) sum += freqData[b];
-        const raw = (sum / (hiB - loB)) / 255;
-        const boost = 0.85 + 0.55 * (i / n);
-        const target = Math.min(1, Math.pow(raw * boost, vibeKey === "chill" ? 1.15 : 0.92));
-        bars[i] = target > bars[i]
-          ? bars[i] + (target - bars[i]) * (1 - cfg.smooth * 0.55)
-          : bars[i] * cfg.smooth;
-        if (bars[i] > peaks[i]) peaks[i] = bars[i];
-        else peaks[i] = Math.max(0, peaks[i] - cfg.gravity);
-        if (i < Math.max(3, Math.floor(n * 0.14))) bass += bars[i];
+        const loPos = (loF / nyq) * (binCount - 1);
+        const hiPos = (hiF / nyq) * (binCount - 1);
+        const span = hiPos - loPos;
+
+        let raw;
+        if (span < 1.5) {
+          // Low bass bars: interpolate smoothly between adjacent FFT bins (no staircase plateau).
+          const cPos = Math.max(0, Math.min(binCount - 1, (loPos + hiPos) * 0.5));
+          const i0 = Math.floor(cPos);
+          const i1 = Math.min(binCount - 1, i0 + 1);
+          const frac = cPos - i0;
+          raw = ((freqData[i0] * (1 - frac)) + (freqData[i1] * frac)) / 255;
+        } else {
+          const b0 = Math.max(0, Math.min(binCount - 1, Math.floor(loPos)));
+          const b1 = Math.max(b0 + 1, Math.min(binCount, Math.ceil(hiPos)));
+          let sum = 0, mx = 0;
+          for (let b = b0; b < b1; b++) {
+            const v = freqData[b];
+            sum += v;
+            if (v > mx) mx = v;
+          }
+          const avg = sum / (b1 - b0);
+          raw = (0.65 * mx + 0.35 * avg) / 255;
+        }
+
+        // Gentle perceptual EQ tilt: tame sub-bass dominance, lift mids & highs so everything dances.
+        const tilt = 0.72 + 0.46 * Math.pow(i / Math.max(1, n - 1), 0.75);
+        const v = raw * tilt;
+        rawTargets[i] = v;
+        sortBuf[i] = v;
       }
-      bass /= Math.max(3, Math.floor(n * 0.14));
-    } else {
-      const amp = playing ? 0.42 : 0.10;
+
+      // CAVA-style auto-sensitivity (AGC) anchored to the 92nd percentile of this frame.
+      const frameSlice = sortBuf.subarray(0, n);
+      frameSlice.sort();
+      const refIdx = Math.min(n - 1, Math.floor(n * 0.92));
+      const refLevel = frameSlice[refIdx];
+      if (refLevel > 0.04) {
+        const desired = Math.max(0.55, Math.min(2.2, 0.84 / refLevel));
+        const rate = desired < autoGain ? 5.0 : 0.75;
+        autoGain += (desired - autoGain) * (1 - Math.exp(-dt * rate));
+      } else {
+        autoGain += (1.0 - autoGain) * (1 - Math.exp(-dt * 0.5));
+      }
+
       for (let i = 0; i < n; i++) {
-        const wave = 0.5 + 0.5 * Math.sin(t * (vibeKey === "manic" ? 5.2 : 1.7) + i * 0.34);
-        const env = Math.sin((i / Math.max(1, n - 1)) * Math.PI);
-        const target = amp * (0.25 + 0.75 * wave) * (0.4 + 0.6 * env);
-        bars[i] = bars[i] * cfg.smooth + target * (1 - cfg.smooth);
-        peaks[i] = Math.max(bars[i], peaks[i] - cfg.gravity);
+        const scaled = Math.min(1, rawTargets[i] * autoGain);
+        rawTargets[i] = Math.pow(scaled, cfg.curve);
       }
-      bass = playing ? 0.28 + 0.12 * Math.sin(t * 2.4) : 0.05;
+    } else {
+      const amp = playing ? 0.48 : 0.10;
+      const spd = vibeKey === "manic" ? 4.8 : vibeKey === "club" ? 3.2 : vibeKey === "chill" ? 1.1 : 1.8;
+      for (let i = 0; i < n; i++) {
+        const wave = 0.5 + 0.5 * Math.sin(t * spd + i * 0.36);
+        const ripple = 0.5 + 0.5 * Math.cos(t * (spd * 0.63) - i * 0.21);
+        const env = Math.sin((i / Math.max(1, n - 1)) * Math.PI);
+        rawTargets[i] = amp * (0.20 + 0.80 * wave * (0.55 + 0.45 * ripple)) * (0.35 + 0.65 * env);
+      }
     }
+
+    // Light 3-tap Monstercat spatial smoothing for fluid neighboring bar motion.
+    const sp = cfg.spread;
+    const ctr = 1 - sp * 2;
+    for (let i = 0; i < n; i++) {
+      const l = i > 0 ? rawTargets[i - 1] : rawTargets[i];
+      const r = i < n - 1 ? rawTargets[i + 1] : rawTargets[i];
+      targets[i] = Math.min(1, l * sp + rawTargets[i] * ctr + r * sp);
+    }
+
+    // Delta-time driven CAVA physics (exponential rise + gravity-accelerated fall).
+    const riseAlpha = 1 - Math.exp(-dt * cfg.rise);
+    const bassCount = Math.max(3, Math.floor(n * 0.16));
+    for (let i = 0; i < n; i++) {
+      const target = targets[i];
+      if (target >= bars[i]) {
+        bars[i] += (target - bars[i]) * riseAlpha;
+        vel[i] = 0;
+      } else {
+        vel[i] += cfg.gravity * dt;
+        bars[i] -= vel[i] * dt;
+        if (bars[i] <= target) {
+          bars[i] = target;
+          vel[i] = 0;
+        }
+      }
+
+      if (bars[i] >= peaks[i]) {
+        peaks[i] = bars[i];
+        peakHold[i] = cfg.peakHold;
+        peakVel[i] = 0;
+      } else if (peakHold[i] > 0) {
+        peakHold[i] = Math.max(0, peakHold[i] - dt);
+      } else {
+        peakVel[i] += cfg.peakGrav * dt;
+        peaks[i] = Math.max(bars[i], peaks[i] - peakVel[i] * dt);
+      }
+
+      if (i < bassCount) bass += bars[i];
+    }
+    bass /= bassCount;
 
     // Backdrop mood
     if (cfg.bg === "chill") {
       const g = ctx.createRadialGradient(width * 0.5, height * 0.5, 20, width * 0.5, height * 0.5, Math.max(width, height) * 0.7);
-      g.addColorStop(0, `rgba(56, 189, 248, ${0.10 + bass * 0.10})`);
-      g.addColorStop(0.55, `rgba(79, 70, 229, ${0.09 + bass * 0.08})`);
+      g.addColorStop(0, `rgba(56, 189, 248, ${0.10 + bass * 0.12})`);
+      g.addColorStop(0.55, `rgba(79, 70, 229, ${0.09 + bass * 0.09})`);
       g.addColorStop(1, "rgba(8, 8, 18, 0)");
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, width, height);
     } else if (cfg.bg === "lofi") {
       const g = ctx.createRadialGradient(width * 0.5, height * 0.58, 20, width * 0.5, height * 0.58, Math.max(width, height) * 0.65);
-      g.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, ${0.14 + bass * 0.14})`);
+      g.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, ${0.14 + bass * 0.16})`);
       g.addColorStop(1, "rgba(8, 8, 18, 0)");
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, width, height);
     } else if (cfg.bg === "club") {
-      const r = Math.max(width, height) * (0.55 + bass * 0.25);
+      const r = Math.max(width, height) * (0.52 + bass * 0.28);
       const g = ctx.createRadialGradient(width * 0.5, height * 0.5, 10, width * 0.5, height * 0.5, r);
-      g.addColorStop(0, `rgba(236, 72, 153, ${0.18 + bass * 0.26})`);
-      g.addColorStop(0.45, `rgba(124, 58, 237, ${0.14 + bass * 0.18})`);
+      g.addColorStop(0, `rgba(236, 72, 153, ${0.16 + bass * 0.28})`);
+      g.addColorStop(0.45, `rgba(124, 58, 237, ${0.12 + bass * 0.20})`);
       g.addColorStop(1, "rgba(6, 6, 16, 0)");
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, width, height);
@@ -812,63 +903,84 @@ const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
       const h3 = (h1 + 240) % 360;
       const cx1 = width * (0.5 + 0.22 * Math.cos(t * 0.9));
       const cy1 = height * (0.5 + 0.18 * Math.sin(t * 1.1));
-      const g1 = ctx.createRadialGradient(cx1, cy1, 10, cx1, cy1, Math.max(width, height) * (0.62 + bass * 0.2));
-      g1.addColorStop(0, `hsla(${h1}, 95%, 68%, ${0.24 + bass * 0.24})`);
-      g1.addColorStop(0.45, `hsla(${h2}, 90%, 62%, ${0.14 + bass * 0.14})`);
+      const g1 = ctx.createRadialGradient(cx1, cy1, 10, cx1, cy1, Math.max(width, height) * (0.60 + bass * 0.22));
+      g1.addColorStop(0, `hsla(${h1}, 95%, 68%, ${0.22 + bass * 0.24})`);
+      g1.addColorStop(0.45, `hsla(${h2}, 90%, 62%, ${0.12 + bass * 0.16})`);
       g1.addColorStop(1, `hsla(${h3}, 85%, 52%, 0)`);
       ctx.fillStyle = g1;
       ctx.fillRect(0, 0, width, height);
     }
 
     if (cfg.pulse) {
-      const sc = 1 + bass * (vibeKey === "manic" ? 0.045 : 0.022);
+      const sc = 1 + bass * (vibeKey === "manic" ? 0.042 : 0.022);
       card.style.transform = `scale(${sc.toFixed(4)})`;
     } else {
       card.style.transform = "";
     }
 
-    // CAVA bars
+    // CAVA bars (no per-bar shadowBlur for locked 60fps+ rendering)
     const padX = Math.max(20, width * 0.05);
     const usableW = Math.max(100, width - padX * 2);
     const step = usableW / n;
     const gap = Math.max(2, step * (vibeKey === "chill" ? 0.28 : 0.22));
     const barW = Math.max(2, step - gap);
     const baseY = height * 0.78;
-    const maxH = height * (vibeKey === "chill" ? 0.42 : vibeKey === "manic" ? 0.62 : 0.52);
+    const maxH = height * (vibeKey === "chill" ? 0.44 : vibeKey === "manic" ? 0.62 : 0.54);
 
-    ctx.shadowBlur = cfg.glow;
+    // Single cheap ambient glow band along the baseline instead of 72 shadowBlur passes
+    const bandGlow = ctx.createLinearGradient(0, baseY - maxH * 0.28, 0, baseY + 12);
+    if (cfg.rainbow) {
+      bandGlow.addColorStop(0, "rgba(0, 0, 0, 0)");
+      bandGlow.addColorStop(0.75, `hsla(${(t * 90) % 360}, 92%, 65%, ${0.09 + bass * 0.12})`);
+      bandGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+    } else if (vibeKey === "club") {
+      bandGlow.addColorStop(0, "rgba(0, 0, 0, 0)");
+      bandGlow.addColorStop(0.75, `rgba(236, 72, 153, ${0.10 + bass * 0.14})`);
+      bandGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+    } else if (vibeKey === "chill") {
+      bandGlow.addColorStop(0, "rgba(0, 0, 0, 0)");
+      bandGlow.addColorStop(0.75, `rgba(45, 212, 191, ${0.08 + bass * 0.09})`);
+      bandGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+    } else {
+      bandGlow.addColorStop(0, "rgba(0, 0, 0, 0)");
+      bandGlow.addColorStop(0.75, `rgba(${ar}, ${ag}, ${ab}, ${0.08 + bass * 0.10})`);
+      bandGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+    }
+    ctx.fillStyle = bandGlow;
+    ctx.fillRect(padX, baseY - maxH * 0.28, usableW, maxH * 0.28 + 12);
+
+    const staticGrad = vibeKey === "chill"
+      ? (() => {
+          const g = ctx.createLinearGradient(0, baseY, 0, baseY - maxH);
+          g.addColorStop(0, "rgba(99, 102, 241, 0.72)");
+          g.addColorStop(1, "rgba(45, 212, 191, 0.94)");
+          return g;
+        })()
+      : vibeKey === "club"
+      ? (() => {
+          const g = ctx.createLinearGradient(0, baseY, 0, baseY - maxH);
+          g.addColorStop(0, "rgba(124, 58, 237, 0.88)");
+          g.addColorStop(0.55, "rgba(236, 72, 153, 0.95)");
+          g.addColorStop(1, "rgba(34, 211, 238, 0.98)");
+          return g;
+        })()
+      : (() => {
+          const g = ctx.createLinearGradient(0, baseY, 0, baseY - maxH);
+          g.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.82)`);
+          g.addColorStop(1, "rgba(103, 232, 249, 0.95)");
+          return g;
+        })();
+
+    const rad = Math.min(barW / 2, vibeKey === "chill" ? 10 : 5);
     for (let i = 0; i < n; i++) {
       const val = bars[i];
       const h = Math.max(3, val * maxH);
       const x = padX + i * step + gap * 0.5;
       const y = baseY - h;
-      let fillStyle;
-      if (cfg.rainbow) {
-        const hue = (i * (360 / n) + t * 140) % 360;
-        fillStyle = `hsl(${hue.toFixed(1)}, 95%, 68%)`;
-        ctx.shadowColor = fillStyle;
-      } else if (vibeKey === "chill") {
-        const g = ctx.createLinearGradient(0, baseY, 0, y);
-        g.addColorStop(0, "rgba(99, 102, 241, 0.55)");
-        g.addColorStop(1, "rgba(45, 212, 191, 0.85)");
-        fillStyle = g;
-        ctx.shadowColor = "rgba(45, 212, 191, 0.6)";
-      } else if (vibeKey === "club") {
-        const g = ctx.createLinearGradient(0, baseY, 0, y);
-        g.addColorStop(0, "rgba(124, 58, 237, 0.85)");
-        g.addColorStop(0.55, "rgba(236, 72, 153, 0.92)");
-        g.addColorStop(1, "rgba(34, 211, 238, 0.96)");
-        fillStyle = g;
-        ctx.shadowColor = "rgba(236, 72, 153, 0.75)";
-      } else {
-        const g = ctx.createLinearGradient(0, baseY, 0, y);
-        g.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
-        g.addColorStop(1, "rgba(103, 232, 249, 0.92)");
-        fillStyle = g;
-        ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.65)`;
-      }
+      const fillStyle = cfg.rainbow
+        ? `hsl(${((i * (360 / n) + t * 140) % 360).toFixed(1)}, 95%, 68%)`
+        : staticGrad;
 
-      const rad = Math.min(barW / 2, vibeKey === "chill" ? 10 : 5);
       ctx.fillStyle = fillStyle;
       ctx.beginPath();
       ctx.roundRect(x, y, barW, h, rad);
@@ -876,43 +988,38 @@ const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
 
       // Mirror reflection
       if (cfg.reflect > 0) {
-        ctx.save();
-        ctx.shadowBlur = 0;
-        ctx.globalAlpha = cfg.reflect * 0.45;
+        ctx.globalAlpha = cfg.reflect * 0.42;
         const rh = h * 0.34;
         ctx.beginPath();
         ctx.roundRect(x, baseY + 4, barW, rh, rad);
         ctx.fill();
-        ctx.restore();
+        ctx.globalAlpha = 1;
       }
 
       // Peak cap
-      const pkY = baseY - Math.max(4, peaks[i] * maxH) - 4;
-      if (peaks[i] > 0.04) {
-        ctx.save();
-        ctx.shadowBlur = 0;
-        ctx.globalAlpha = vibeKey === "chill" ? 0.55 : 0.9;
+      if (peaks[i] > 0.03) {
+        const pkY = baseY - Math.max(4, peaks[i] * maxH) - 4;
+        ctx.globalAlpha = vibeKey === "chill" ? 0.55 : 0.92;
         ctx.fillStyle = cfg.rainbow ? "#fff6ff" : "#ffffff";
         ctx.fillRect(x, pkY, barW, 2.5);
-        ctx.restore();
+        ctx.globalAlpha = 1;
       }
     }
-    ctx.shadowBlur = 0;
 
-    // Sparkles for Manic Pixie Dream Girl
+    // Sparkles for Manic Pixie Dream Girl (dt-scaled for silky motion)
     if (cfg.particles) {
-      if (bass > 0.22 && particles.length < 90) {
-        const spawn = Math.min(5, 1 + Math.floor(bass * 6));
+      if (bass > 0.24 && particles.length < 75 && Math.random() < bass * 1.4) {
+        const spawn = Math.min(3, 1 + Math.floor(bass * 3));
         for (let k = 0; k < spawn; k++) {
           const hue = (t * 180 + Math.random() * 140) % 360;
           particles.push({
             x: Math.random() * width,
             y: baseY - Math.random() * maxH * 0.8,
-            vx: (Math.random() - 0.5) * 3.8,
-            vy: -1.4 - Math.random() * (3.5 + bass * 3.5),
-            r: 4 + Math.random() * 8,
+            vx: (Math.random() - 0.5) * 190,
+            vy: -75 - Math.random() * (180 + bass * 160),
+            r: 4 + Math.random() * 7,
             rot: Math.random() * Math.PI,
-            vr: (Math.random() - 0.5) * 0.16,
+            vr: (Math.random() - 0.5) * 7.5,
             life: 1.0,
             color: `hsl(${hue.toFixed(0)}, 100%, 78%)`
           });
@@ -920,11 +1027,11 @@ const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
       }
       for (let i = particles.length - 1; i >= 0; i--) {
         const p = particles[i];
-        p.x += p.vx;
-        p.y += p.vy;
-        p.vy += 0.03;
-        p.rot += p.vr;
-        p.life -= 0.018;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 120 * dt;
+        p.rot += p.vr * dt;
+        p.life -= dt * 1.05;
         if (p.life <= 0) {
           particles.splice(i, 1);
         } else {
@@ -1420,6 +1527,8 @@ mod tests {
         assert!(resp.contains("<audio id=\"player\" controls autoplay"));
         assert!(resp.contains("<canvas id=\"viz\">"));
         assert!(resp.contains("createAnalyser"));
+        assert!(resp.contains("fftSize = 8192"));
+        assert!(resp.contains("minDecibels"));
         assert!(resp.contains("__tinkSetVibe"));
         assert!(resp.contains("let vibeKey = VIBES[\"manic\"]"));
         assert!(resp.contains("#ff66aa"));
