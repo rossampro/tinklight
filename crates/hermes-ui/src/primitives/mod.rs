@@ -14,8 +14,8 @@ pub use icons::{PortalIcon, SPINNER_FRAME_COUNT, render_icon, render_spinner, sp
 pub use markdown::{
     CopyCallback, FileOpenCallback, ImageClickCallback, MarkdownItems, SessionOpenCallback,
     VideoClickCallback, extract_markdown_items, extract_remote_image_refs,
-    extract_remote_image_urls, render_collapsible_image_card, render_highlighted_code,
-    render_image_card, render_markdown, render_markdown_with_callbacks,
+    extract_remote_image_urls, render_audio_card, render_collapsible_image_card,
+    render_highlighted_code, render_image_card, render_markdown, render_markdown_with_callbacks,
     render_markdown_with_file_cb, render_video_card, resolve_image_source,
 };
 pub use selectable_text::{

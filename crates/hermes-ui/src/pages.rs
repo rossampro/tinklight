@@ -1466,6 +1466,81 @@ fn render_settings(
                     ),
             )
             .child({
+                let cur_vibe = view.state.prefs.audio_visualizer;
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .p(px(14.0))
+                    .rounded(px(10.0))
+                    .bg(to_hsla(p.surface_machine))
+                    .border_1()
+                    .border_color(to_hsla(p.stroke_hairline))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(TYPE_BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Audio visualizer"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(hermes_theme::ui_px(11.0))
+                                    .text_color(to_hsla(p.text_tertiary))
+                                    .child("CAVA-style spectrum behind in-app audio playback — from mellow sway to full chaos."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .children(crate::state::AudioVisualizerMode::ALL.iter().map(
+                                |&mode| {
+                                    let active = cur_vibe == mode;
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "set-aud-vibe-{}",
+                                            mode.slug()
+                                        )))
+                                        .cursor_pointer()
+                                        .px(px(10.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(to_hsla(if active {
+                                            p.surface_brand_selected
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .border_1()
+                                        .border_color(to_hsla(if active {
+                                            p.stroke_brand
+                                        } else {
+                                            p.stroke_hairline
+                                        }))
+                                        .text_size(hermes_theme::ui_px(TYPE_META))
+                                        .text_color(to_hsla(if active {
+                                            p.text_primary
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.set_audio_visualizer(mode, cx);
+                                        }))
+                                        .child(mode.label())
+                                },
+                            )),
+                    )
+            })
+            .child({
             let smooth_on = view.state.prefs.smooth_animations;
             div()
                 .w_full()

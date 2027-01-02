@@ -1973,7 +1973,7 @@ async fn stage_attachments(
 
     for att in attachments {
         match att {
-            PendingAttachment::PastedImage { name, ext, bytes } => {
+            PendingAttachment::PastedImage { name, ext, bytes, .. } => {
                 if bytes.len() > MAX_IMAGE_BYTES {
                     log_line("WARN", &format!("pasted image {name} exceeds 16 MB limit"));
                     continue;

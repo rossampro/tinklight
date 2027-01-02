@@ -1433,6 +1433,60 @@ fn render_video_player_modal(
                                 ),
                         ),
                 )
+                .when(vp_state.is_audio, |d| {
+                    let cur_vibe = view.state.prefs.audio_visualizer;
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .w_full()
+                            .h(px(36.0))
+                            .flex_shrink_0()
+                            .px(px(12.0))
+                            .bg(to_hsla(p.sidebar))
+                            .border_b_1()
+                            .border_color(to_hsla(p.stroke_divider))
+                            .overflow_hidden()
+                            .children(crate::state::AudioVisualizerMode::ALL.iter().map(
+                                |&mode| {
+                                    let active = cur_vibe == mode;
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "aud-vibe-{}",
+                                            mode.slug()
+                                        )))
+                                        .cursor_pointer()
+                                        .flex_shrink_0()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded_full()
+                                        .bg(to_hsla(if active {
+                                            p.surface_brand
+                                        } else {
+                                            p.surface_keycap
+                                        }))
+                                        .text_size(hermes_theme::ui_px(11.0))
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(to_hsla(if active {
+                                            p.text_on_brand
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .hover(move |s| s.bg(hover))
+                                        .on_click(cx.listener(move |this, _, _win, cx| {
+                                            this.set_audio_visualizer(mode, cx);
+                                        }))
+                                        .child(mode.label())
+                                },
+                            )),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()

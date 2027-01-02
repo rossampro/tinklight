@@ -781,11 +781,11 @@ impl HermesAppView {
                     let count = this.state.attached_files.len() + 1;
                     this.state
                         .attached_files
-                        .push(crate::bridge::PendingAttachment::PastedImage {
-                            name: format!("pasted-{count}.{ext}"),
-                            ext: ext.clone(),
-                            bytes: bytes.clone(),
-                        });
+                        .push(crate::bridge::PendingAttachment::pasted_image(
+                            format!("pasted-{count}.{ext}"),
+                            ext.clone(),
+                            bytes.clone(),
+                        ));
                     cx.notify();
                 }
                 TextInputAction::PasteFiles(paths) => {
@@ -4465,10 +4465,11 @@ impl HermesAppView {
             let vp = window.viewport_size();
             let (mx, my, mw, mh) =
                 crate::overlays::video_modal_rect(f32::from(vp.width), f32::from(vp.height));
+            let header_h = if vp_state.is_audio { 80.0 } else { 44.0 };
             let vx = (mx + 1.0) as f64;
-            let vy = (my + 44.0) as f64;
+            let vy = (my + header_h) as f64;
             let vw = (mw - 2.0).max(10.0) as f64;
-            let vh = (mh - 45.0).max(10.0) as f64;
+            let vh = (mh - header_h - 1.0).max(10.0) as f64;
             self.last_video_bounds = Some((vx, vy, vw, vh));
             if let Some(wv) = &self.video_webview {
                 if wv.url().as_deref() != Some(vp_state.player_url.as_str()) {
@@ -4715,14 +4716,20 @@ impl HermesAppView {
                 return;
             }
         };
+        let is_audio = local_path
+            .as_ref()
+            .is_some_and(|p| hermes_host::is_audio_ext(&p.to_string_lossy()))
+            || remote_url
+                .as_ref()
+                .is_some_and(|u| hermes_host::is_audio_ext(u));
         let reg = if let Some(ref p) = local_path {
-            if hermes_host::is_audio_ext(&p.to_string_lossy()) {
+            if is_audio {
                 srv.register_local_audio(p)
             } else {
                 srv.register_local_video(p)
             }
         } else if let Some(ref u) = remote_url {
-            if hermes_host::is_audio_ext(u) {
+            if is_audio {
                 srv.register_remote_audio(u)
             } else {
                 srv.register_remote_video(u)
@@ -4730,7 +4737,7 @@ impl HermesAppView {
         } else {
             return;
         };
-        let Ok(player_url) = reg else {
+        let Ok(mut player_url) = reg else {
             if let Some(ref p) = local_path {
                 let _ = hermes_host::open_local_file(p);
             } else if let Some(ref u) = remote_url {
@@ -4738,13 +4745,46 @@ impl HermesAppView {
             }
             return;
         };
+        if is_audio {
+            let accent = self.state.palette.surface_brand;
+            let hex = format!(
+                "{:02x}{:02x}{:02x}",
+                (accent.color.red.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (accent.color.green.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (accent.color.blue.clamp(0.0, 1.0) * 255.0).round() as u8,
+            );
+            player_url = format!(
+                "{player_url}?vibe={}&accent={hex}",
+                self.state.prefs.audio_visualizer.slug()
+            );
+        }
         self.state.video_player = Some(crate::state::VideoPlayerState {
             label,
             player_url,
             local_path,
             remote_url,
+            is_audio,
         });
         self.open_overlay(ActiveOverlay::VideoPlayer, window, cx);
+    }
+
+    pub fn set_audio_visualizer(
+        &mut self,
+        mode: crate::state::AudioVisualizerMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.prefs.audio_visualizer = mode;
+        self.state.prefs.save();
+        if self.state.video_player.as_ref().is_some_and(|v| v.is_audio)
+            && let Some(wv) = &self.video_webview
+        {
+            let js = format!(
+                "window.__tinkSetVibe && window.__tinkSetVibe('{}');",
+                mode.slug()
+            );
+            let _ = wv.evaluate_script_with_callback(&js, |_| {});
+        }
+        cx.notify();
     }
 
     fn try_handle_desktop_bridge_request(
@@ -7812,12 +7852,17 @@ impl HermesAppView {
             .unwrap_or((false, crate::state::BusyInputMode::Queue, 0));
         if is_running && busy_mode != crate::state::BusyInputMode::Queue {
             let display_text = format_prompt_display_text(&trimmed, &attachments);
+            let (media_paths, inline_images) = extract_user_message_media(&attachments);
             let optimistic_msg_id = self
                 .state
                 .transcripts
                 .entry(key.clone())
                 .or_default()
-                .append_steered_user_message(display_text);
+                .append_steered_user_message_with_media(
+                    display_text,
+                    media_paths,
+                    inline_images,
+                );
             if self.state.drafts.remove(&key.session_id).is_some() {
                 self.state.save_persisted_drafts();
             }
@@ -7838,9 +7883,14 @@ impl HermesAppView {
             return;
         }
         if !is_running {
+            let (media_paths, inline_images) = extract_user_message_media(&attachments);
             let tr = self.state.transcripts.entry(key.clone()).or_default();
             let display_text = format_prompt_display_text(&trimmed, &attachments);
-            tr.messages.push(ChatMessage::user(display_text));
+            tr.messages.push(ChatMessage::user_with_media(
+                display_text,
+                media_paths,
+                inline_images,
+            ));
             tr.running = true;
             tr.failed = false;
             tr.ensure_streaming_assistant();
@@ -8636,15 +8686,64 @@ fn parse_slash_mutation_route(input: &str) -> Option<SlashMutationRoute> {
     }
 }
 
+fn extract_user_message_media(
+    attachments: &[crate::bridge::PendingAttachment],
+) -> (Vec<String>, Vec<crate::state::InlineImagePreview>) {
+    let mut media_paths = Vec::new();
+    let mut inline_images = Vec::new();
+    for att in attachments {
+        match att {
+            crate::bridge::PendingAttachment::PastedImage {
+                name,
+                preview: Some(prev),
+                ..
+            } => {
+                inline_images.push(crate::state::InlineImagePreview {
+                    label: name.clone(),
+                    source: gpui::ImageSource::Image(prev.0.clone()),
+                });
+            }
+            crate::bridge::PendingAttachment::FilePath(path) => {
+                let p = std::path::Path::new(path);
+                let is_img = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .and_then(crate::bridge::image_format_from_ext)
+                    .is_some();
+                if (is_img || hermes_host::is_video_ext(path) || hermes_host::is_audio_ext(path))
+                    && p.is_file()
+                {
+                    media_paths.push(path.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    (media_paths, inline_images)
+}
+
 fn format_prompt_display_text(text: &str, attachments: &[crate::bridge::PendingAttachment]) -> String {
-    if attachments.is_empty() {
+    let non_visual: Vec<String> = attachments
+        .iter()
+        .filter(|a| match a {
+            crate::bridge::PendingAttachment::PastedImage { preview, .. } => preview.is_none(),
+            crate::bridge::PendingAttachment::FilePath(path) => {
+                let p = std::path::Path::new(path);
+                let is_img = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .and_then(crate::bridge::image_format_from_ext)
+                    .is_some();
+                !((is_img || hermes_host::is_video_ext(path) || hermes_host::is_audio_ext(path))
+                    && p.is_file())
+            }
+        })
+        .map(|a| format!("[Attachment: {}]", a.display_name()))
+        .collect();
+    if non_visual.is_empty() {
         text.to_string()
     } else {
-        let refs = attachments
-            .iter()
-            .map(|a| format!("[Attachment: {}]", a.display_name()))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let refs = non_visual.join("\n");
         if text.is_empty() {
             refs
         } else {

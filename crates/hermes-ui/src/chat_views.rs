@@ -14,10 +14,10 @@ use crate::app_view::HermesAppView;
 use crate::primitives::{
     FileOpenCallback, ImageClickCallback, PortalIcon, SelectFocusCallback, SessionOpenCallback,
     StreamRevealState, VideoClickCallback, make_tooltip, render_animated_chevron,
-    render_collapsible_image_card, render_icon, render_image_card, render_markdown,
-    render_markdown_with_callbacks, render_selectable_text, render_smooth_spinner,
-    render_streaming_pulse, render_thinking_wave, render_video_card, resolve_image_source,
-    wrap_smooth_scroll,
+    render_audio_card, render_collapsible_image_card, render_icon, render_image_card,
+    render_markdown, render_markdown_with_callbacks, render_selectable_text,
+    render_smooth_spinner, render_streaming_pulse, render_thinking_wave, render_video_card,
+    resolve_image_source, wrap_smooth_scroll,
 };
 use crate::state::{ChatMessage, MessageRole, PendingRequest, extract_html_code_block};
 
@@ -547,8 +547,66 @@ fn render_message_row(
                     });
                 })
             };
+            for (ii, img) in msg.inline_images.iter().enumerate() {
+                has_media = true;
+                let ck = format!("user-inline-img-{}-{ii}", msg.id);
+                let is_collapsed = view_entity
+                    .read(cx)
+                    .state
+                    .collapsed_images
+                    .contains(&ck);
+                let ve_tgl = view_entity.clone();
+                let mid_tgl = msg.id.clone();
+                let ck_tgl = ck.clone();
+                let on_tgl = std::rc::Rc::new(move |_win: &mut Window, cx: &mut gpui::App| {
+                    ve_tgl.update(cx, |v, cx| v.toggle_image_collapsed(&mid_tgl, &ck_tgl, cx));
+                });
+                extra_media = extra_media.child(render_collapsible_image_card(
+                    img.source.clone(),
+                    img.label.clone(),
+                    None,
+                    None,
+                    p,
+                    format!("user-inline-img-open-{}-{ii}", msg.id),
+                    Some(on_img_u.clone()),
+                    is_collapsed,
+                    Some(on_tgl),
+                ));
+            }
             for (mi, raw_media) in msg.media_paths.iter().enumerate() {
-                if hermes_host::is_video_ext(raw_media) {
+                if hermes_host::is_audio_ext(raw_media) {
+                    let pth = std::path::PathBuf::from(raw_media);
+                    let (local_path, remote_url, label) = if pth.is_file() {
+                        let lbl = pth
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("audio")
+                            .to_string();
+                        (Some(pth), None, lbl)
+                    } else if raw_media.starts_with("http://") || raw_media.starts_with("https://")
+                    {
+                        let lbl = raw_media
+                            .split(['?', '#'])
+                            .next()
+                            .unwrap_or(raw_media)
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or("audio")
+                            .to_string();
+                        (None, Some(raw_media.clone()), lbl)
+                    } else {
+                        continue;
+                    };
+                    has_media = true;
+                    extra_media = extra_media.child(render_audio_card(
+                        label,
+                        local_path,
+                        remote_url,
+                        p,
+                        format!("user-aud-{}-{mi}", msg.id),
+                        Some(on_vid_u.clone()),
+                    ));
+                } else if hermes_host::is_video_ext(raw_media) {
                     let pth = std::path::PathBuf::from(raw_media);
                     let (local_path, remote_url, label) = if pth.is_file() {
                         let lbl = pth
@@ -650,7 +708,9 @@ fn render_message_row(
                     .items_end()
                     .w_full()
                     .gap(px(3.0))
-                    .when(!msg.text.is_empty(), |d| d.child(bubble))
+                    .when(!msg.text.trim().is_empty() || is_selecting || !has_media, |d| {
+                        d.child(bubble)
+                    })
                     .when_some(user_session_pills, |d, pills| d.child(pills))
                     .when(has_media, |d| d.child(extra_media))
                     .child(
@@ -1528,7 +1588,39 @@ fn render_message_row(
 
             for (mi, raw_media) in msg.media_paths.iter().enumerate() {
                 if !text_mentions_media_path(&msg.text, raw_media) {
-                    if hermes_host::is_video_ext(raw_media) {
+                    if hermes_host::is_audio_ext(raw_media) {
+                        let pth = std::path::PathBuf::from(raw_media);
+                        let (local_path, remote_url, label) = if pth.is_file() {
+                            let lbl = pth
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("audio")
+                                .to_string();
+                            (Some(pth), None, lbl)
+                        } else if raw_media.starts_with("http://")
+                            || raw_media.starts_with("https://")
+                        {
+                            let lbl = raw_media
+                                .split(['?', '#'])
+                                .next()
+                                .unwrap_or(raw_media)
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or("audio")
+                                .to_string();
+                            (None, Some(raw_media.clone()), lbl)
+                        } else {
+                            continue;
+                        };
+                        body = body.child(render_audio_card(
+                            label,
+                            local_path,
+                            remote_url,
+                            p,
+                            format!("asst-aud-{}-{mi}", msg.id),
+                            Some(on_vid_a.clone()),
+                        ));
+                    } else if hermes_host::is_video_ext(raw_media) {
                         let pth = std::path::PathBuf::from(raw_media);
                         let (local_path, remote_url, label) = if pth.is_file() {
                             let lbl = pth
@@ -6278,39 +6370,111 @@ pub fn render_composer(
             .flex()
             .flex_row()
             .flex_wrap()
+            .items_end()
             .w_full()
             .max_w(px(780.0))
             .min_w_0()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .mb(px(6.0));
         for (i, att) in view.state.attached_files.iter().enumerate() {
             let name = att.display_name();
-            strip = strip.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(10.0))
-                    .py(px(3.0))
-                    .rounded_full()
-                    .bg(to_hsla(p.surface_machine))
-                    .text_size(hermes_theme::ui_px(TYPE_META))
-                    .text_color(to_hsla(p.text_secondary))
-                    .child(name)
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("rm-att-{i}")))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _win, cx| {
-                                if i < this.state.attached_files.len() {
-                                    this.state.attached_files.remove(i);
-                                    cx.notify();
-                                }
-                            }))
-                            .child("×"),
-                    ),
-            );
+            if let Some(img_src) = att.image_source() {
+                let img_src_click = img_src.clone();
+                let name_click = name.clone();
+                let local_path = att.local_path();
+                let border_hover = to_hsla(p.stroke_brand);
+                strip = strip.child(
+                    div()
+                        .id(SharedString::from(format!("att-thumb-{i}")))
+                        .relative()
+                        .cursor_pointer()
+                        .w(px(72.0))
+                        .h(px(72.0))
+                        .flex_shrink_0()
+                        .rounded(px(10.0))
+                        .overflow_hidden()
+                        .bg(to_hsla(p.surface_machine))
+                        .border_1()
+                        .border_color(to_hsla(p.stroke_hairline))
+                        .hover(move |s| s.border_color(border_hover))
+                        .tooltip(make_tooltip(
+                            Some(name),
+                            vec!["Click to preview full size".to_string()],
+                            *p,
+                        ))
+                        .on_click(cx.listener(move |this, _, win, cx| {
+                            this.open_image_lightbox(
+                                img_src_click.clone(),
+                                name_click.clone(),
+                                local_path.clone(),
+                                None,
+                                win,
+                                cx,
+                            );
+                        }))
+                        .child(
+                            gpui::img(img_src)
+                                .w_full()
+                                .h_full()
+                                .object_fit(gpui::ObjectFit::Cover),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("rm-att-{i}")))
+                                .absolute()
+                                .top(px(4.0))
+                                .right(px(4.0))
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(gpui::rgba(0x000000c0))
+                                .text_size(px(11.0))
+                                .text_color(gpui::rgb(0xffffff))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    cx.stop_propagation();
+                                    if i < this.state.attached_files.len() {
+                                        this.state.attached_files.remove(i);
+                                        cx.notify();
+                                    }
+                                }))
+                                .child("×"),
+                        ),
+                );
+            } else {
+                strip = strip.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .py(px(3.0))
+                        .rounded_full()
+                        .bg(to_hsla(p.surface_machine))
+                        .text_size(hermes_theme::ui_px(TYPE_META))
+                        .text_color(to_hsla(p.text_secondary))
+                        .child(name)
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("rm-att-{i}")))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _win, cx| {
+                                    if i < this.state.attached_files.len() {
+                                        this.state.attached_files.remove(i);
+                                        cx.notify();
+                                    }
+                                }))
+                                .child("×"),
+                        ),
+                );
+            }
         }
         wrapper = wrapper.child(strip);
     }

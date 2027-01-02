@@ -276,6 +276,48 @@ pub fn clamp_ui_text_scale(scale: f32) -> f32 {
     stepped.clamp(UI_TEXT_SCALE_MIN, UI_TEXT_SCALE_MAX)
 }
 
+/// Visualizer style behind in-app audio playback.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioVisualizerMode {
+    Off,
+    ChillStonerDude,
+    #[default]
+    LoFiGroove,
+    ClubLaser,
+    ManicPixieDreamGirl,
+}
+
+impl AudioVisualizerMode {
+    pub const ALL: &'static [Self] = &[
+        Self::Off,
+        Self::ChillStonerDude,
+        Self::LoFiGroove,
+        Self::ClubLaser,
+        Self::ManicPixieDreamGirl,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::ChillStonerDude => "Chill Stoner Dude",
+            Self::LoFiGroove => "Lo-Fi Groove",
+            Self::ClubLaser => "Club Laser",
+            Self::ManicPixieDreamGirl => "Manic Pixie Dream Girl",
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::ChillStonerDude => "chill",
+            Self::LoFiGroove => "lofi",
+            Self::ClubLaser => "club",
+            Self::ManicPixieDreamGirl => "manic",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiPreferences {
     #[serde(default)]
@@ -318,6 +360,8 @@ pub struct UiPreferences {
     pub bot_accent_tint: bool,
     #[serde(default = "default_true")]
     pub sound_effects: bool,
+    #[serde(default)]
+    pub audio_visualizer: AudioVisualizerMode,
     #[serde(default)]
     pub minimize_to_tray: bool,
     #[serde(default)]
@@ -392,6 +436,7 @@ impl Default for UiPreferences {
             smooth_animations: true,
             bot_accent_tint: true,
             sound_effects: true,
+            audio_visualizer: AudioVisualizerMode::LoFiGroove,
             minimize_to_tray: false,
             launch_at_login: false,
             wallpaper: WallpaperSource::None,
@@ -546,6 +591,20 @@ pub enum MessageRole {
     ReviewNote,
 }
 
+#[derive(Clone)]
+pub struct InlineImagePreview {
+    pub label: String,
+    pub source: gpui::ImageSource,
+}
+
+impl std::fmt::Debug for InlineImagePreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InlineImagePreview")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatMessage {
     pub id: String,
@@ -555,6 +614,7 @@ pub struct ChatMessage {
     pub notice_title: Option<String>,
     pub notice_expanded: bool,
     pub media_paths: Vec<String>,
+    pub inline_images: Vec<InlineImagePreview>,
     pub thinking: String,
     pub thinking_expanded: bool,
     pub tools: Vec<ToolCallItem>,
@@ -573,6 +633,14 @@ impl ChatMessage {
     }
 
     pub fn user(text: String) -> Self {
+        Self::user_with_media(text, Vec::new(), Vec::new())
+    }
+
+    pub fn user_with_media(
+        text: String,
+        media_paths: Vec<String>,
+        inline_images: Vec<InlineImagePreview>,
+    ) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             row_id: None,
@@ -580,7 +648,8 @@ impl ChatMessage {
             text,
             notice_title: None,
             notice_expanded: false,
-            media_paths: Vec::new(),
+            media_paths,
+            inline_images,
             thinking: String::new(),
             thinking_expanded: false,
             tools: Vec::new(),
@@ -603,6 +672,7 @@ impl ChatMessage {
             notice_title: Some(title),
             notice_expanded: false,
             media_paths: Vec::new(),
+            inline_images: Vec::new(),
             thinking: String::new(),
             thinking_expanded: false,
             tools: Vec::new(),
@@ -639,6 +709,7 @@ impl ChatMessage {
             notice_title: Some(label),
             notice_expanded: false,
             media_paths: Vec::new(),
+            inline_images: Vec::new(),
             thinking: String::new(),
             thinking_expanded: false,
             tools: Vec::new(),
@@ -661,6 +732,7 @@ impl ChatMessage {
             notice_title: None,
             notice_expanded: false,
             media_paths: Vec::new(),
+            inline_images: Vec::new(),
             thinking: String::new(),
             thinking_expanded: false,
             tools: Vec::new(),
@@ -683,6 +755,7 @@ impl ChatMessage {
             notice_title: None,
             notice_expanded: false,
             media_paths: Vec::new(),
+            inline_images: Vec::new(),
             thinking: String::new(),
             thinking_expanded: false,
             tools: Vec::new(),
@@ -799,6 +872,7 @@ impl ChatMessage {
             notice_title,
             notice_expanded: false,
             media_paths,
+            inline_images: Vec::new(),
             thinking,
             thinking_expanded: false,
             tools: Vec::new(),
@@ -2103,8 +2177,17 @@ impl TranscriptState {
     }
 
     pub fn append_steered_user_message(&mut self, display_text: String) -> String {
+        self.append_steered_user_message_with_media(display_text, Vec::new(), Vec::new())
+    }
+
+    pub fn append_steered_user_message_with_media(
+        &mut self,
+        display_text: String,
+        media_paths: Vec<String>,
+        inline_images: Vec<InlineImagePreview>,
+    ) -> String {
         self.finish_streaming_placeholder();
-        let msg = ChatMessage::user(display_text);
+        let msg = ChatMessage::user_with_media(display_text, media_paths, inline_images);
         let id = msg.id.clone();
         self.messages.push(msg);
         self.running = true;
@@ -2573,6 +2656,7 @@ pub struct VideoPlayerState {
     pub player_url: String,
     pub local_path: Option<PathBuf>,
     pub remote_url: Option<String>,
+    pub is_audio: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7564,6 +7648,16 @@ mod tests {
         let cf_end = st.transcripts[&key].effective_context_fill().unwrap();
         assert_eq!(cf_end.used, 60_000);
         assert!((cf_end.percent - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn audio_visualizer_mode_default_and_serde_roundtrip() {
+        assert_eq!(AudioVisualizerMode::default(), AudioVisualizerMode::LoFiGroove);
+        for mode in AudioVisualizerMode::ALL {
+            let json = serde_json::to_string(mode).unwrap();
+            let back: AudioVisualizerMode = serde_json::from_str(&json).unwrap();
+            assert_eq!(&back, mode);
+        }
     }
 
     #[test]

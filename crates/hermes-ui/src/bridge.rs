@@ -18,6 +18,29 @@ pub struct AppUpdateInfo {
     pub sha256sums_url: Option<String>,
 }
 
+/// Map a file extension to a GPUI `ImageFormat` for thumbnail previews.
+pub fn image_format_from_ext(ext: &str) -> Option<gpui::ImageFormat> {
+    match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "png" => Some(gpui::ImageFormat::Png),
+        "jpg" | "jpeg" => Some(gpui::ImageFormat::Jpeg),
+        "webp" => Some(gpui::ImageFormat::Webp),
+        "gif" => Some(gpui::ImageFormat::Gif),
+        "bmp" => Some(gpui::ImageFormat::Bmp),
+        _ => None,
+    }
+}
+
+/// Cached `Arc<gpui::Image>` wrapper (`Send + Sync`) with a lightweight `Debug` impl so
+/// `PendingAttachment` and `AppCommand` remain `Debug + Send`.
+#[derive(Clone)]
+pub struct CachedImagePreview(pub std::sync::Arc<gpui::Image>);
+
+impl std::fmt::Debug for CachedImagePreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CachedImagePreview(..)")
+    }
+}
+
 /// Pending composer attachment: either a local path or raw pasted clipboard image bytes.
 #[derive(Debug, Clone)]
 pub enum PendingAttachment {
@@ -26,10 +49,26 @@ pub enum PendingAttachment {
         name: String,
         ext: String,
         bytes: Vec<u8>,
+        preview: Option<CachedImagePreview>,
     },
 }
 
 impl PendingAttachment {
+    pub fn pasted_image(name: String, ext: String, bytes: Vec<u8>) -> Self {
+        let preview = image_format_from_ext(&ext).map(|fmt| {
+            CachedImagePreview(std::sync::Arc::new(gpui::Image::from_bytes(
+                fmt,
+                bytes.clone(),
+            )))
+        });
+        Self::PastedImage {
+            name,
+            ext,
+            bytes,
+            preview,
+        }
+    }
+
     pub fn display_name(&self) -> String {
         match self {
             Self::FilePath(path) => std::path::Path::new(path)
@@ -39,6 +78,32 @@ impl PendingAttachment {
                 .to_string(),
             Self::PastedImage { name, .. } => name.clone(),
         }
+    }
+
+    pub fn image_source(&self) -> Option<gpui::ImageSource> {
+        match self {
+            Self::PastedImage { preview, .. } => preview
+                .as_ref()
+                .map(|p| gpui::ImageSource::Image(p.0.clone())),
+            Self::FilePath(path) => {
+                let p = std::path::Path::new(path);
+                let ext = p.extension().and_then(|s| s.to_str())?;
+                image_format_from_ext(ext)?;
+                p.is_file()
+                    .then(|| gpui::ImageSource::from(p.to_path_buf()))
+            }
+        }
+    }
+
+    pub fn local_path(&self) -> Option<std::path::PathBuf> {
+        match self {
+            Self::FilePath(path) => Some(std::path::PathBuf::from(path)),
+            Self::PastedImage { .. } => None,
+        }
+    }
+
+    pub fn is_visual_image(&self) -> bool {
+        self.image_source().is_some()
     }
 }
 

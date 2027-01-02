@@ -535,32 +535,419 @@ fn build_player_html(src: &str) -> String {
     )
 }
 
-fn build_audio_html(src: &str) -> String {
-    let escaped = escape_html_attr(src);
-    format!(
-        r#"<!doctype html>
+fn parse_audio_query(raw_path: &str) -> (&'static str, String) {
+    let mut vibe = "lofi";
+    let mut accent = "8b5cf6".to_string();
+    if let Some((_, query)) = raw_path.split_once('?') {
+        for pair in query.split('&') {
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            match k {
+                "vibe" => {
+                    vibe = match v {
+                        "off" => "off",
+                        "chill" => "chill",
+                        "lofi" => "lofi",
+                        "club" => "club",
+                        "manic" => "manic",
+                        _ => "lofi",
+                    };
+                }
+                "accent" => {
+                    let clean = v.trim_start_matches('#');
+                    if clean.len() == 6 && clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        accent = clean.to_ascii_lowercase();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (vibe, accent)
+}
+
+const AUDIO_PLAYER_TEMPLATE: &str = r##"<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
 <style>
-  html, body {{
-    margin: 0; padding: 24px; width: 100%; height: 100%; box-sizing: border-box;
-    background: #0d0d1c; color: #f2f2f2; font-family: system-ui, sans-serif;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
-  }}
-  .badge {{
-    font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase;
-    color: #8585ff; font-weight: 600;
-  }}
-  audio {{ width: min(560px, 90vw); }}
+  :root {
+    --accent: #__ACCENT__;
+  }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; box-sizing: border-box;
+    background: #080812; color: #f4f4f8;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+  canvas#viz {
+    position: fixed; inset: 0; width: 100%; height: 100%; display: block;
+  }
+  .stage {
+    position: relative; z-index: 2; width: 100%; height: 100%;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px; box-sizing: border-box;
+  }
+  .card {
+    width: min(600px, 92vw);
+    padding: 22px 24px;
+    border-radius: 18px;
+    background: rgba(12, 12, 24, 0.56);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    display: flex; flex-direction: column; gap: 14px;
+    transition: transform 80ms ease-out, border-color 220ms ease;
+    will-change: transform;
+  }
+  .meta {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .title {
+    font-size: 15px; font-weight: 600; color: #f7f7fb;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .badge {
+    flex-shrink: 0;
+    font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase;
+    padding: 4px 10px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: var(--accent); font-weight: 600;
+  }
+  audio {
+    width: 100%; height: 40px; outline: none;
+    border-radius: 10px;
+  }
 </style>
 </head>
 <body>
-  <div class="badge">Audio Playback</div>
-  <audio controls autoplay src="{escaped}"></audio>
+  <canvas id="viz"></canvas>
+  <div class="stage">
+    <div class="card" id="card">
+      <div class="meta">
+        <div class="title">__TITLE__</div>
+        <div class="badge" id="vibe-badge">Lo-Fi Groove</div>
+      </div>
+      <audio id="player" controls autoplay src="__SRC__"></audio>
+    </div>
+  </div>
+<script>
+(() => {
+  const SAME_ORIGIN = __SAME_ORIGIN__;
+  const ACCENT = "#__ACCENT__";
+  const VIBES = {
+    off:   { label: "Off",                    bars: 0,  smooth: 0.90, gravity: 0.008, reflect: 0.0,  glow: 0,  particles: false, rainbow: false, pulse: false, bg: "none" },
+    chill: { label: "Chill Stoner Dude",      bars: 24, smooth: 0.93, gravity: 0.004, reflect: 0.22, glow: 14, particles: false, rainbow: false, pulse: false, bg: "chill" },
+    lofi:  { label: "Lo-Fi Groove",           bars: 40, smooth: 0.84, gravity: 0.010, reflect: 0.30, glow: 12, particles: false, rainbow: false, pulse: false, bg: "lofi" },
+    club:  { label: "Club Laser",             bars: 56, smooth: 0.72, gravity: 0.018, reflect: 0.45, glow: 22, particles: false, rainbow: false, pulse: true,  bg: "club" },
+    manic: { label: "Manic Pixie Dream Girl", bars: 72, smooth: 0.62, gravity: 0.024, reflect: 0.55, glow: 26, particles: true,  rainbow: true,  pulse: true,  bg: "manic" }
+  };
+
+  let vibeKey = VIBES["__VIBE__"] ? "__VIBE__" : "lofi";
+  const canvas = document.getElementById("viz");
+  const ctx = canvas.getContext("2d");
+  const audio = document.getElementById("player");
+  const badge = document.getElementById("vibe-badge");
+  const card = document.getElementById("card");
+
+  function hexToRgb(h) {
+    const n = parseInt(h.replace("#", ""), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const [ar, ag, ab] = hexToRgb(ACCENT);
+
+  let width = 1, height = 1, dpr = 1;
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = Math.max(1, window.innerWidth);
+    height = Math.max(1, window.innerHeight);
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  let audioCtx = null, analyser = null, freqData = null, sourceReady = false;
+  function ensureAudio() {
+    if (!SAME_ORIGIN || sourceReady) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.68;
+      const src = audioCtx.createMediaElementSource(audio);
+      src.connect(analyser);
+      analyser.connect(audioCtx.destination);
+      freqData = new Uint8Array(analyser.frequencyBinCount);
+      sourceReady = true;
+    } catch (_) {
+      sourceReady = false;
+    }
+  }
+  audio.addEventListener("play", () => {
+    ensureAudio();
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+  });
+
+  let bars = new Float32Array(72);
+  let peaks = new Float32Array(72);
+  let particles = [];
+  let t = 0;
+
+  window.__tinkSetVibe = (next) => {
+    if (!VIBES[next]) return;
+    vibeKey = next;
+    badge.textContent = VIBES[vibeKey].label;
+    if (vibeKey === "off") {
+      particles = [];
+      card.style.transform = "";
+      ctx.clearRect(0, 0, width, height);
+    }
+  };
+  badge.textContent = VIBES[vibeKey].label;
+
+  function drawStar(x, y, r, rot, color, alpha) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const rad = i % 2 === 0 ? r : r * 0.34;
+      const ang = (Math.PI / 4) * i;
+      if (i === 0) ctx.moveTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+      else ctx.lineTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function frame() {
+    t += 0.016;
+    const cfg = VIBES[vibeKey];
+    ctx.clearRect(0, 0, width, height);
+
+    if (vibeKey === "off") {
+      requestAnimationFrame(frame);
+      return;
+    }
+
+    let bass = 0;
+    const n = cfg.bars;
+    const playing = !audio.paused && !audio.ended;
+    const hasLive = sourceReady && analyser && freqData && playing;
+    if (hasLive) {
+      analyser.getByteFrequencyData(freqData);
+      const sr = audioCtx.sampleRate || 48000;
+      const nyq = sr / 2;
+      const fMin = 30, fMax = Math.min(16000, nyq);
+      for (let i = 0; i < n; i++) {
+        const loF = fMin * Math.pow(fMax / fMin, i / n);
+        const hiF = fMin * Math.pow(fMax / fMin, (i + 1) / n);
+        let loB = Math.floor((loF / nyq) * freqData.length);
+        let hiB = Math.ceil((hiF / nyq) * freqData.length);
+        loB = Math.max(0, Math.min(freqData.length - 1, loB));
+        hiB = Math.max(loB + 1, Math.min(freqData.length, hiB));
+        let sum = 0;
+        for (let b = loB; b < hiB; b++) sum += freqData[b];
+        const raw = (sum / (hiB - loB)) / 255;
+        const boost = 0.85 + 0.55 * (i / n);
+        const target = Math.min(1, Math.pow(raw * boost, vibeKey === "chill" ? 1.15 : 0.92));
+        bars[i] = target > bars[i]
+          ? bars[i] + (target - bars[i]) * (1 - cfg.smooth * 0.55)
+          : bars[i] * cfg.smooth;
+        if (bars[i] > peaks[i]) peaks[i] = bars[i];
+        else peaks[i] = Math.max(0, peaks[i] - cfg.gravity);
+        if (i < Math.max(3, Math.floor(n * 0.14))) bass += bars[i];
+      }
+      bass /= Math.max(3, Math.floor(n * 0.14));
+    } else {
+      const amp = playing ? 0.42 : 0.10;
+      for (let i = 0; i < n; i++) {
+        const wave = 0.5 + 0.5 * Math.sin(t * (vibeKey === "manic" ? 5.2 : 1.7) + i * 0.34);
+        const env = Math.sin((i / Math.max(1, n - 1)) * Math.PI);
+        const target = amp * (0.25 + 0.75 * wave) * (0.4 + 0.6 * env);
+        bars[i] = bars[i] * cfg.smooth + target * (1 - cfg.smooth);
+        peaks[i] = Math.max(bars[i], peaks[i] - cfg.gravity);
+      }
+      bass = playing ? 0.28 + 0.12 * Math.sin(t * 2.4) : 0.05;
+    }
+
+    // Backdrop mood
+    if (cfg.bg === "chill") {
+      const g = ctx.createRadialGradient(width * 0.5, height * 0.5, 20, width * 0.5, height * 0.5, Math.max(width, height) * 0.7);
+      g.addColorStop(0, `rgba(56, 189, 248, ${0.10 + bass * 0.10})`);
+      g.addColorStop(0.55, `rgba(79, 70, 229, ${0.09 + bass * 0.08})`);
+      g.addColorStop(1, "rgba(8, 8, 18, 0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, width, height);
+    } else if (cfg.bg === "lofi") {
+      const g = ctx.createRadialGradient(width * 0.5, height * 0.58, 20, width * 0.5, height * 0.58, Math.max(width, height) * 0.65);
+      g.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, ${0.14 + bass * 0.14})`);
+      g.addColorStop(1, "rgba(8, 8, 18, 0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, width, height);
+    } else if (cfg.bg === "club") {
+      const r = Math.max(width, height) * (0.55 + bass * 0.25);
+      const g = ctx.createRadialGradient(width * 0.5, height * 0.5, 10, width * 0.5, height * 0.5, r);
+      g.addColorStop(0, `rgba(236, 72, 153, ${0.18 + bass * 0.26})`);
+      g.addColorStop(0.45, `rgba(124, 58, 237, ${0.14 + bass * 0.18})`);
+      g.addColorStop(1, "rgba(6, 6, 16, 0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, width, height);
+    } else if (cfg.bg === "manic") {
+      const h1 = (t * 65) % 360;
+      const h2 = (h1 + 120) % 360;
+      const h3 = (h1 + 240) % 360;
+      const cx1 = width * (0.5 + 0.22 * Math.cos(t * 0.9));
+      const cy1 = height * (0.5 + 0.18 * Math.sin(t * 1.1));
+      const g1 = ctx.createRadialGradient(cx1, cy1, 10, cx1, cy1, Math.max(width, height) * (0.62 + bass * 0.2));
+      g1.addColorStop(0, `hsla(${h1}, 95%, 68%, ${0.24 + bass * 0.24})`);
+      g1.addColorStop(0.45, `hsla(${h2}, 90%, 62%, ${0.14 + bass * 0.14})`);
+      g1.addColorStop(1, `hsla(${h3}, 85%, 52%, 0)`);
+      ctx.fillStyle = g1;
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    if (cfg.pulse) {
+      const sc = 1 + bass * (vibeKey === "manic" ? 0.045 : 0.022);
+      card.style.transform = `scale(${sc.toFixed(4)})`;
+    } else {
+      card.style.transform = "";
+    }
+
+    // CAVA bars
+    const padX = Math.max(20, width * 0.05);
+    const usableW = Math.max(100, width - padX * 2);
+    const step = usableW / n;
+    const gap = Math.max(2, step * (vibeKey === "chill" ? 0.28 : 0.22));
+    const barW = Math.max(2, step - gap);
+    const baseY = height * 0.78;
+    const maxH = height * (vibeKey === "chill" ? 0.42 : vibeKey === "manic" ? 0.62 : 0.52);
+
+    ctx.shadowBlur = cfg.glow;
+    for (let i = 0; i < n; i++) {
+      const val = bars[i];
+      const h = Math.max(3, val * maxH);
+      const x = padX + i * step + gap * 0.5;
+      const y = baseY - h;
+      let fillStyle;
+      if (cfg.rainbow) {
+        const hue = (i * (360 / n) + t * 140) % 360;
+        fillStyle = `hsl(${hue.toFixed(1)}, 95%, 68%)`;
+        ctx.shadowColor = fillStyle;
+      } else if (vibeKey === "chill") {
+        const g = ctx.createLinearGradient(0, baseY, 0, y);
+        g.addColorStop(0, "rgba(99, 102, 241, 0.55)");
+        g.addColorStop(1, "rgba(45, 212, 191, 0.85)");
+        fillStyle = g;
+        ctx.shadowColor = "rgba(45, 212, 191, 0.6)";
+      } else if (vibeKey === "club") {
+        const g = ctx.createLinearGradient(0, baseY, 0, y);
+        g.addColorStop(0, "rgba(124, 58, 237, 0.85)");
+        g.addColorStop(0.55, "rgba(236, 72, 153, 0.92)");
+        g.addColorStop(1, "rgba(34, 211, 238, 0.96)");
+        fillStyle = g;
+        ctx.shadowColor = "rgba(236, 72, 153, 0.75)";
+      } else {
+        const g = ctx.createLinearGradient(0, baseY, 0, y);
+        g.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
+        g.addColorStop(1, "rgba(103, 232, 249, 0.92)");
+        fillStyle = g;
+        ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.65)`;
+      }
+
+      const rad = Math.min(barW / 2, vibeKey === "chill" ? 10 : 5);
+      ctx.fillStyle = fillStyle;
+      ctx.beginPath();
+      ctx.roundRect(x, y, barW, h, rad);
+      ctx.fill();
+
+      // Mirror reflection
+      if (cfg.reflect > 0) {
+        ctx.save();
+        ctx.shadowBlur = 0;
+        ctx.globalAlpha = cfg.reflect * 0.45;
+        const rh = h * 0.34;
+        ctx.beginPath();
+        ctx.roundRect(x, baseY + 4, barW, rh, rad);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Peak cap
+      const pkY = baseY - Math.max(4, peaks[i] * maxH) - 4;
+      if (peaks[i] > 0.04) {
+        ctx.save();
+        ctx.shadowBlur = 0;
+        ctx.globalAlpha = vibeKey === "chill" ? 0.55 : 0.9;
+        ctx.fillStyle = cfg.rainbow ? "#fff6ff" : "#ffffff";
+        ctx.fillRect(x, pkY, barW, 2.5);
+        ctx.restore();
+      }
+    }
+    ctx.shadowBlur = 0;
+
+    // Sparkles for Manic Pixie Dream Girl
+    if (cfg.particles) {
+      if (bass > 0.22 && particles.length < 90) {
+        const spawn = Math.min(5, 1 + Math.floor(bass * 6));
+        for (let k = 0; k < spawn; k++) {
+          const hue = (t * 180 + Math.random() * 140) % 360;
+          particles.push({
+            x: Math.random() * width,
+            y: baseY - Math.random() * maxH * 0.8,
+            vx: (Math.random() - 0.5) * 3.8,
+            vy: -1.4 - Math.random() * (3.5 + bass * 3.5),
+            r: 4 + Math.random() * 8,
+            rot: Math.random() * Math.PI,
+            vr: (Math.random() - 0.5) * 0.16,
+            life: 1.0,
+            color: `hsl(${hue.toFixed(0)}, 100%, 78%)`
+          });
+        }
+      }
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.03;
+        p.rot += p.vr;
+        p.life -= 0.018;
+        if (p.life <= 0) {
+          particles.splice(i, 1);
+        } else {
+          drawStar(p.x, p.y, p.r * p.life, p.rot, p.color, Math.min(1, p.life));
+        }
+      }
+    }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
 </body>
-</html>"#
-    )
+</html>"##;
+
+fn build_audio_html(src: &str, same_origin: bool, vibe: &str, accent_hex: &str, title: &str) -> String {
+    AUDIO_PLAYER_TEMPLATE
+        .replace("__SRC__", &escape_html_attr(src))
+        .replace("__SAME_ORIGIN__", if same_origin { "true" } else { "false" })
+        .replace("__VIBE__", vibe)
+        .replace("__ACCENT__", accent_hex)
+        .replace("__TITLE__", &escape_html_attr(title))
 }
 
 fn write_simple_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8], head_only: bool) {
@@ -646,15 +1033,34 @@ fn handle_connection(stream: TcpStream, entries: &Arc<Mutex<HashMap<String, Medi
             write_simple_response(&mut writer, "404 Not Found", "text/plain", b"Not found", head_only);
             return;
         };
-        let src = match entry {
-            MediaEntry::LocalFile(_) => format!("/media/{token}"),
-            MediaEntry::RemoteUrl(url) => url,
+        let (src, same_origin, title) = match entry {
+            MediaEntry::LocalFile(p) => {
+                let name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Audio")
+                    .to_string();
+                (format!("/media/{token}"), true, name)
+            }
+            MediaEntry::RemoteUrl(url) => {
+                let name = url
+                    .split(['?', '#'])
+                    .next()
+                    .unwrap_or(&url)
+                    .rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Audio")
+                    .to_string();
+                (url, false, name)
+            }
             MediaEntry::PreviewDir { .. } => {
                 write_simple_response(&mut writer, "404 Not Found", "text/plain", b"Not found", head_only);
                 return;
             }
         };
-        let html = build_audio_html(&src);
+        let (vibe, accent) = parse_audio_query(raw_path);
+        let html = build_audio_html(&src, same_origin, vibe, &accent, &title);
         write_simple_response(
             &mut writer,
             "200 OK",
@@ -1003,11 +1409,29 @@ mod tests {
         let token = url.rsplit('/').next().unwrap();
         let addr = format!("127.0.0.1:{}", srv.port());
         let mut s = TcpStream::connect(&addr).unwrap();
-        write!(s, "GET /audio/{token} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();
+        write!(
+            s,
+            "GET /audio/{token}?vibe=manic&accent=ff66aa HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
         let mut resp = String::new();
         s.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 200 OK"));
-        assert!(resp.contains("<audio controls autoplay"));
+        assert!(resp.contains("<audio id=\"player\" controls autoplay"));
+        assert!(resp.contains("<canvas id=\"viz\">"));
+        assert!(resp.contains("createAnalyser"));
+        assert!(resp.contains("__tinkSetVibe"));
+        assert!(resp.contains("let vibeKey = VIBES[\"manic\"]"));
+        assert!(resp.contains("#ff66aa"));
+
+        assert_eq!(
+            parse_audio_query("/audio/tok?vibe=invalid&accent=zzz"),
+            ("lofi", "8b5cf6".to_string())
+        );
+        assert_eq!(
+            parse_audio_query("/audio/tok?vibe=chill&accent=112233"),
+            ("chill", "112233".to_string())
+        );
 
         let _ = std::fs::remove_file(&mp3);
         let _ = std::fs::remove_dir(&dir);

@@ -806,6 +806,7 @@ mod tests {
             notice_title: None,
             notice_expanded: false,
             media_paths: Vec::new(),
+            inline_images: Vec::new(),
             thinking: String::new(),
             thinking_expanded: false,
             tools: Vec::new(),
