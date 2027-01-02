@@ -1293,6 +1293,79 @@ impl SessionControlState {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ContextFillState {
+    pub used: u64,
+    pub max: u64,
+    pub percent: f32,
+}
+
+impl ContextFillState {
+    /// Parse context-window usage from `session.usage`, `message.complete`, `session.info`,
+    /// or `session.resume` payloads (handles both nested `usage.{context_used,context_max,context_percent}`
+    /// and top-level `{context_tokens,context_length,config_context_length,last_prompt_tokens}`).
+    pub fn parse_from_value(v: &Value) -> Option<Self> {
+        let nested = v.get("usage").filter(|u| u.is_object());
+        let get_u64 = |keys: &[&str]| -> Option<u64> {
+            for k in keys {
+                if let Some(val) = nested.and_then(|u| u.get(*k)).and_then(Value::as_u64) {
+                    return Some(val);
+                }
+                if let Some(val) = v.get(*k).and_then(Value::as_u64) {
+                    return Some(val);
+                }
+            }
+            None
+        };
+        let get_f64 = |keys: &[&str]| -> Option<f64> {
+            for k in keys {
+                if let Some(val) = nested.and_then(|u| u.get(*k)).and_then(Value::as_f64) {
+                    return Some(val);
+                }
+                if let Some(val) = v.get(*k).and_then(Value::as_f64) {
+                    return Some(val);
+                }
+            }
+            None
+        };
+
+        let used = get_u64(&["context_used", "context_tokens", "last_prompt_tokens"]).unwrap_or(0);
+        let max = get_u64(&["context_max", "context_length", "config_context_length"]).unwrap_or(0);
+        let explicit_pct = get_f64(&["context_percent"]);
+
+        if max == 0 && explicit_pct.is_none() {
+            return None;
+        }
+        let pct = explicit_pct
+            .map(|p| p as f32)
+            .unwrap_or_else(|| (used as f32 / max as f32) * 100.0)
+            .clamp(0.0, 100.0);
+        Some(Self {
+            used,
+            max,
+            percent: pct,
+        })
+    }
+}
+
+pub fn extract_token_totals(v: &Value) -> Option<(u64, u64)> {
+    let nested = v.get("usage").filter(|u| u.is_object());
+    let get_u64 = |keys: &[&str]| -> Option<u64> {
+        for k in keys {
+            if let Some(val) = nested.and_then(|u| u.get(*k)).and_then(Value::as_u64) {
+                return Some(val);
+            }
+            if let Some(val) = v.get(*k).and_then(Value::as_u64) {
+                return Some(val);
+            }
+        }
+        None
+    };
+    let inp = get_u64(&["input_tokens", "input", "prompt_tokens", "prompt"])?;
+    let out = get_u64(&["output_tokens", "output", "completion_tokens", "completion"])?;
+    Some((inp, out))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ContextBreakdownState {
     pub context_used: u64,
@@ -1922,6 +1995,7 @@ pub struct TranscriptState {
     pub reasoning_effort_wire: Option<String>,
     pub last_non_none_effort: Option<String>,
     pub total_tokens: Option<(u64, u64)>,
+    pub context_fill: Option<ContextFillState>,
     pub title: Option<String>,
     pub pending_requests: Vec<PendingRequest>,
     pub pending_connection: Option<PendingConnectionOp>,
@@ -1967,6 +2041,19 @@ pub fn compute_attention(
 }
 
 impl TranscriptState {
+    pub fn effective_context_fill(&self) -> Option<ContextFillState> {
+        self.context_fill.or_else(|| {
+            self.context_breakdown
+                .as_ref()
+                .filter(|b| b.context_max > 0)
+                .map(|b| ContextFillState {
+                    used: b.context_used,
+                    max: b.context_max,
+                    percent: b.context_percent.clamp(0.0, 100.0),
+                })
+        })
+    }
+
     pub fn attention(&self) -> AttentionLevel {
         let has_approval = self
             .pending_requests
@@ -4172,6 +4259,15 @@ impl AppState {
             if let Some(p) = &info.provider {
                 self.active_provider = p.clone();
             }
+            if !info.extra.is_empty() {
+                let extra_val = Value::Object(info.extra.clone());
+                if let Some(cf) = ContextFillState::parse_from_value(&extra_val) {
+                    tr.context_fill = Some(cf);
+                }
+                if let Some(tot) = extract_token_totals(&extra_val) {
+                    tr.total_tokens = Some(tot);
+                }
+            }
         }
         tr.messages = res
             .messages
@@ -4258,6 +4354,15 @@ impl AppState {
             if let Some(t) = info.title.as_deref().filter(|s| !s.trim().is_empty()) {
                 tr.title = Some(t.to_string());
             }
+            if !info.extra.is_empty() {
+                let extra_val = Value::Object(info.extra.clone());
+                if let Some(cf) = ContextFillState::parse_from_value(&extra_val) {
+                    tr.context_fill = Some(cf);
+                }
+                if let Some(tot) = extract_token_totals(&extra_val) {
+                    tr.total_tokens = Some(tot);
+                }
+            }
         }
         tr.pending_requests.retain(|r| r.handle.is_some());
         let mut has_prompts = false;
@@ -4329,6 +4434,15 @@ impl AppState {
             }
             if let Some(p) = &info.provider {
                 self.active_provider = p.clone();
+            }
+            if !info.extra.is_empty() {
+                let extra_val = Value::Object(info.extra.clone());
+                if let Some(cf) = ContextFillState::parse_from_value(&extra_val) {
+                    tr.context_fill = Some(cf);
+                }
+                if let Some(tot) = extract_token_totals(&extra_val) {
+                    tr.total_tokens = Some(tot);
+                }
             }
         }
         tr.pending_requests.retain(|r| r.handle.is_some());
@@ -4959,6 +5073,14 @@ impl AppState {
                                 msg.usage_summary = Some(format!("{i} in / {o} out"));
                                 tr.total_tokens = Some((i, o));
                             }
+                            if let Some(cf) = ContextFillState::parse_from_value(&u) {
+                                tr.context_fill = Some(cf);
+                            }
+                        }
+                        if tr.context_fill.is_none()
+                            && let Some(cf) = ContextFillState::parse_from_value(&raw)
+                        {
+                            tr.context_fill = Some(cf);
                         }
                     }
                     if let Some(bb) = raw
@@ -5013,14 +5135,19 @@ impl AppState {
             GatewayEvent::SessionUsage {
                 input_tokens,
                 output_tokens,
-                ..
+                raw,
             } => {
-                if let Some(sid) = env.session_id
-                    && let (Some(i), Some(o)) = (input_tokens, output_tokens)
-                {
+                if let Some(sid) = env.session_id {
                     let key = self.find_or_default_key(&sid);
                     let tr = self.transcripts.entry(key).or_default();
-                    tr.total_tokens = Some((i, o));
+                    if let (Some(i), Some(o)) = (input_tokens, output_tokens) {
+                        tr.total_tokens = Some((i, o));
+                    } else if let Some(tot) = extract_token_totals(&raw) {
+                        tr.total_tokens = Some(tot);
+                    }
+                    if let Some(cf) = ContextFillState::parse_from_value(&raw) {
+                        tr.context_fill = Some(cf);
+                    }
                 }
             }
             GatewayEvent::SessionTitle { session_id, title } => {
@@ -5081,6 +5208,12 @@ impl AppState {
                     }
                     if let Some(eg) = raw.get("execution_generation").and_then(Value::as_u64) {
                         tr.execution_generation = tr.execution_generation.max(eg);
+                    }
+                    if let Some(cf) = ContextFillState::parse_from_value(&raw) {
+                        tr.context_fill = Some(cf);
+                    }
+                    if let Some(tot) = extract_token_totals(&raw) {
+                        tr.total_tokens = Some(tot);
                     }
                     if let Some(pending) = raw.get("pending").and_then(Value::as_array) {
                         tr.queued_prompts =
@@ -7326,6 +7459,111 @@ mod tests {
         assert!(!st.is_session_on_screen(Some("s-primary")));
         assert!(!st.is_session_on_screen(Some("s-split")));
         assert!(!st.is_session_on_screen(None));
+    }
+
+    #[test]
+    fn context_fill_parses_nested_and_top_level_session_usage() {
+        let mut st = AppState::default();
+        let key = SessionKey::new("local", "default", "s-ctx");
+        st.open_or_focus_tab(key.clone(), "Ctx".into());
+
+        // Nested usage object from gateway session.usage
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "session.usage".into(),
+            session_id: Some("s-ctx".into()),
+            seq: Some(1),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::SessionUsage {
+                input_tokens: None,
+                output_tokens: None,
+                raw: serde_json::json!({
+                    "usage": {
+                        "context_used": 42_000,
+                        "context_max": 200_000,
+                        "context_percent": 21,
+                        "input": 1_200,
+                        "output": 380
+                    }
+                }),
+            },
+        });
+        assert_eq!(st.transcripts[&key].total_tokens, Some((1_200, 380)));
+        assert_eq!(
+            st.transcripts[&key].effective_context_fill(),
+            Some(ContextFillState {
+                used: 42_000,
+                max: 200_000,
+                percent: 21.0,
+            })
+        );
+
+        // Top-level fields without explicit context_percent
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "session.usage".into(),
+            session_id: Some("s-ctx".into()),
+            seq: Some(2),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::SessionUsage {
+                input_tokens: Some(329_500),
+                output_tokens: Some(33_900),
+                raw: serde_json::json!({
+                    "context_tokens": 150_000,
+                    "context_length": 200_000
+                }),
+            },
+        });
+        assert_eq!(st.transcripts[&key].total_tokens, Some((329_500, 33_900)));
+        let cf = st.transcripts[&key].effective_context_fill().unwrap();
+        assert_eq!(cf.used, 150_000);
+        assert_eq!(cf.max, 200_000);
+        assert!((cf.percent - 75.0).abs() < 0.01);
+
+        // SessionInfo updates context_fill
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "session.info".into(),
+            session_id: Some("s-ctx".into()),
+            seq: Some(3),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::SessionInfo {
+                raw: serde_json::json!({
+                    "context_used": 180_000,
+                    "context_max": 200_000,
+                    "context_percent": 90
+                }),
+            },
+        });
+        assert_eq!(
+            st.transcripts[&key].effective_context_fill().unwrap().percent,
+            90.0
+        );
+
+        // MessageComplete updates context_fill
+        st.apply_gateway_event(GatewayEventEnvelope {
+            event_type: "message.complete".into(),
+            session_id: Some("s-ctx".into()),
+            seq: Some(4),
+            execution_generation: None,
+            timestamp: None,
+            event: GatewayEvent::MessageComplete {
+                text: Some("done".into()),
+                reasoning: None,
+                status: Some("ok".into()),
+                error: None,
+                usage: Some(serde_json::json!({
+                    "input_tokens": 500,
+                    "output_tokens": 50,
+                    "context_used": 60_000,
+                    "context_max": 200_000
+                })),
+                raw: serde_json::json!({}),
+            },
+        });
+        let cf_end = st.transcripts[&key].effective_context_fill().unwrap();
+        assert_eq!(cf_end.used, 60_000);
+        assert!((cf_end.percent - 30.0).abs() < 0.01);
     }
 
     #[test]

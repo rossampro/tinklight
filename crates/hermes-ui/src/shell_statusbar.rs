@@ -91,6 +91,7 @@ pub fn render_status_bar(
     let live_subagents = tr
         .map(|t| t.subagents.iter().filter(|s| s.is_live()).count())
         .unwrap_or(0);
+    let context_fill = tr.and_then(|t| t.effective_context_fill());
     let tokens = tr.and_then(|t| t.total_tokens);
     let effort_label = crate::state::reasoning_pill_label(
         tr.and_then(|t| t.reasoning_effort.as_deref()),
@@ -321,11 +322,96 @@ pub fn render_status_bar(
                         )
                     },
                 )
+                .when_some(context_fill, |d, cf| {
+                    let bar_color = if cf.percent >= 85.0 {
+                        p.status_error
+                    } else if cf.percent >= 70.0 {
+                        p.status_attention
+                    } else {
+                        p.surface_brand
+                    };
+                    let pct_color = if cf.percent >= 85.0 {
+                        p.text_danger
+                    } else if cf.percent >= 70.0 {
+                        p.status_attention
+                    } else {
+                        p.text_secondary
+                    };
+                    let lines = if cf.max > 0 {
+                        vec![
+                            format!(
+                                "{} / {} tok ({:.0}%)",
+                                fmt_tokens(cf.used),
+                                fmt_tokens(cf.max),
+                                cf.percent
+                            ),
+                            "Click for breakdown & compress".to_string(),
+                        ]
+                    } else {
+                        vec![
+                            format!("{:.0}% full", cf.percent),
+                            "Click for breakdown & compress".to_string(),
+                        ]
+                    };
+                    d.child(
+                        div()
+                            .id("sb-context")
+                            .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .hover(move |s| s.bg(hover))
+                            .tooltip(make_tooltip(Some("Context window".into()), lines, *p))
+                            .on_click(cx.listener(|this, _, _win, cx| {
+                                this.state.active_page = ActivePage::Chat;
+                                this.state.context_popover_open = true;
+                                if let Some(key) = this.state.active_key().cloned() {
+                                    let _ = this.cmd_tx.send(
+                                        crate::bridge::AppCommand::FetchContextBreakdown {
+                                            profile: key.profile,
+                                            session_id: key.session_id,
+                                        },
+                                    );
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .w(px(28.0))
+                                    .h(px(4.0))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(to_hsla(p.surface_keycap))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative((cf.percent / 100.0).clamp(0.03, 1.0)))
+                                            .rounded_full()
+                                            .bg(to_hsla(bar_color)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_color(to_hsla(pct_color))
+                                    .child(format!("Ctx {:.0}%", cf.percent)),
+                            ),
+                    )
+                })
                 .when_some(tokens, |d, (inp, out)| {
                     d.child(
                         div()
+                            .id("sb-session-tokens")
                             .text_color(to_hsla(p.text_quaternary))
-                            .child(format!("{} / {} tok", fmt_tokens(inp), fmt_tokens(out))),
+                            .tooltip(make_tooltip(
+                                Some("Session token totals".into()),
+                                vec![format!("{inp} input · {out} output")],
+                                *p,
+                            ))
+                            .child(format!("{} in · {} out", fmt_tokens(inp), fmt_tokens(out))),
                     )
                 })
                 .child(sb_sep())

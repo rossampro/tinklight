@@ -6754,13 +6754,8 @@ pub fn render_composer(
                                     "Thinking: Off".to_string()
                                 };
                                 let menu_open = view.state.reasoning_menu_open;
-                                let tokens_lbl = tr.and_then(|t| t.total_tokens).map(|(i, o)| {
-                                    format!(
-                                        "{}/{} tok",
-                                        crate::usage_page::format_token_count(i),
-                                        crate::usage_page::format_token_count(o)
-                                    )
-                                });
+                                let context_fill = tr.and_then(|t| t.effective_context_fill());
+                                let tokens_pair = tr.and_then(|t| t.total_tokens);
                                 d.when(caps.supports_reasoning, |d| {
                                     d.child(
                                         div()
@@ -6972,18 +6967,34 @@ pub fn render_composer(
                                         .id("composer-compact")
                                         .cursor_pointer()
                                         .flex()
+                                        .flex_row()
                                         .items_center()
+                                        .gap(px(6.0))
                                         .h(px(26.0))
                                         .px(px(8.0))
                                         .rounded(px(8.0))
                                         .text_size(hermes_theme::ui_px(TYPE_META))
                                         .text_color(to_hsla(p.text_tertiary))
                                         .hover(move |s| s.bg(hover))
-                                        .tooltip(make_tooltip(
-                                            Some("Context breakdown & compress".into()),
-                                            vec![],
-                                            *p,
-                                        ))
+                                        .tooltip({
+                                            let lines = match context_fill {
+                                                Some(cf) if cf.max > 0 => vec![
+                                                    format!(
+                                                        "{} / {} tok ({:.0}% full)",
+                                                        crate::usage_page::format_token_count(cf.used),
+                                                        crate::usage_page::format_token_count(cf.max),
+                                                        cf.percent
+                                                    ),
+                                                    "Click for breakdown & compress".to_string(),
+                                                ],
+                                                Some(cf) => vec![
+                                                    format!("{:.0}% full", cf.percent),
+                                                    "Click for breakdown & compress".to_string(),
+                                                ],
+                                                None => vec!["Click for breakdown & compress".to_string()],
+                                            };
+                                            make_tooltip(Some("Context window".into()), lines, *p)
+                                        })
                                         .on_click(cx.listener(|this, _, _win, cx| {
                                             this.state.context_popover_open =
                                                 !this.state.context_popover_open;
@@ -6999,15 +7010,67 @@ pub fn render_composer(
                                             }
                                             cx.notify();
                                         }))
-                                        .child("Context"),
+                                        .child("Context")
+                                        .when_some(context_fill, |d, cf| {
+                                            let bar_color = if cf.percent >= 85.0 {
+                                                p.status_error
+                                            } else if cf.percent >= 70.0 {
+                                                p.status_attention
+                                            } else {
+                                                p.surface_brand
+                                            };
+                                            let pct_color = if cf.percent >= 85.0 {
+                                                p.text_danger
+                                            } else if cf.percent >= 70.0 {
+                                                p.status_attention
+                                            } else {
+                                                p.text_secondary
+                                            };
+                                            d.child(
+                                                div()
+                                                    .w(px(34.0))
+                                                    .h(px(4.0))
+                                                    .rounded_full()
+                                                    .overflow_hidden()
+                                                    .bg(to_hsla(p.surface_keycap))
+                                                    .child(
+                                                        div()
+                                                            .h_full()
+                                                            .w(gpui::relative(
+                                                                (cf.percent / 100.0).clamp(0.03, 1.0),
+                                                            ))
+                                                            .rounded_full()
+                                                            .bg(to_hsla(bar_color)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(FONT_MONO)
+                                                    .text_size(hermes_theme::ui_px(11.0))
+                                                    .text_color(to_hsla(pct_color))
+                                                    .child(format!("{:.0}%", cf.percent)),
+                                            )
+                                        }),
                                 )
-                                .when_some(tokens_lbl, |d, lbl| {
+                                .when_some(tokens_pair, |d, (i, o)| {
                                     d.child(
                                         div()
+                                            .id("composer-session-tokens")
                                             .font_family(FONT_MONO)
                                             .text_size(hermes_theme::ui_px(11.0))
                                             .text_color(to_hsla(p.text_quaternary))
-                                            .child(lbl),
+                                            .tooltip(make_tooltip(
+                                                Some("Session token totals".into()),
+                                                vec![format!(
+                                                    "{i} input · {o} output (cumulative across turns)"
+                                                )],
+                                                *p,
+                                            ))
+                                            .child(format!(
+                                                "{} in · {} out",
+                                                crate::usage_page::format_token_count(i),
+                                                crate::usage_page::format_token_count(o)
+                                            )),
                                     )
                                 })
                             }),

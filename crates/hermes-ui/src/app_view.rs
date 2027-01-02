@@ -1683,8 +1683,15 @@ impl HermesAppView {
             } => {
                 let key = SessionKey::new(self.state.connection_id.clone(), &profile, &session_id);
                 let tr = self.state.transcripts.entry(key).or_default();
-                tr.context_breakdown =
-                    Some(crate::state::ContextBreakdownState::from_value(&breakdown));
+                let cb = crate::state::ContextBreakdownState::from_value(&breakdown);
+                if cb.context_max > 0 {
+                    tr.context_fill = Some(crate::state::ContextFillState {
+                        used: cb.context_used,
+                        max: cb.context_max,
+                        percent: cb.context_percent.clamp(0.0, 100.0),
+                    });
+                }
+                tr.context_breakdown = Some(cb);
             }
             GatewayUiUpdate::SessionFlagsLoaded {
                 profile,
